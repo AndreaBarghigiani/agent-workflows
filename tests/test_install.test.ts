@@ -2288,6 +2288,9 @@ describe('DistributionTests', () => {
   const DELIVER_MILESTONE = join(
     ROOT, '.agents/skills/deliver-milestone/SKILL.md',
   );
+  const TRIAGE_ISSUES = join(
+    ROOT, '.agents/skills/triage-issues/SKILL.md',
+  );
 
   test('test_deliver_milestone_is_an_installed_toolkit_skill', () => {
     const [installed, referenceOnly] = installer.toolkit(ROOT);
@@ -2299,6 +2302,18 @@ describe('DistributionTests', () => {
     const frontmatter = readText(DELIVER_MILESTONE).split('---', 3)[1];
     assert.ok(!frontmatter.includes('distribution:'));
     assert.ok(frontmatter.includes('name: deliver-milestone'));
+  });
+
+  test('test_triage_issues_is_an_installed_toolkit_skill', () => {
+    const [installed, referenceOnly] = installer.toolkit(ROOT);
+    assert.ok(installed.includes('triage-issues'));
+    assert.ok(!referenceOnly.includes('triage-issues'));
+  });
+
+  test('test_triage_issues_frontmatter_is_installable', () => {
+    const frontmatter = readText(TRIAGE_ISSUES).split('---', 3)[1];
+    assert.ok(!frontmatter.includes('distribution:'));
+    assert.ok(frontmatter.includes('name: triage-issues'));
   });
 });
 
