@@ -14,7 +14,7 @@ Use current evidence, not inference. Cite the issue body, a dated comment, an op
    - A clear implementation approach is helpful but is not a substitute for verifiable acceptance criteria.
 
 2. **No product, UX, design, or architecture decision is open.**
-   - Scan the body and comments for “TBD”, “to settle in review”, “open question”, unresolved alternatives, and questions directed at or asked by the owner without an answer.
+   - Scan the body and comments for “TBD”, “to settle in review”, “open question”, implicit design placeholders (such as “(name may change)”, open-ended lists, or unpinned cross-issue schemas/contracts), unresolved alternatives, and questions directed at or asked by the owner without an answer.
    - A settled decision needs evidence: the issue text itself, a later comment, or accepted project documentation. Do not treat silence as settlement.
    - Small implementation choices that are already delegated to the implementer by project rules do not count as open product or architecture decisions.
 
@@ -68,10 +68,10 @@ gh repo view OWNER/REPO --json nameWithOwner,url
 Inspect only account, host, and scope information. Never copy token values or credential-bearing output. When a Projects scheme is declared, use `gh project item-list` with an explicit limit as both the project access check and the candidate-selection and field read:
 
 ```bash
-gh project item-list PROJECT_NUMBER --owner OWNER --limit 200 --format json
+gh project item-list PROJECT_NUMBER --owner OWNER --query "is:issue is:open" --limit 200 --format json
 ```
 
-Filter returned items to open issues belonging to `OWNER/REPO`, then select and rank candidates using the declared status field (including custom status field names) and any declared priority field (such as `Priority`). Do not rely on `gh issue view --json projectItems` for custom Projects fields or priority ordering, because `projectItems` only exposes the built-in `status` field.
+Filter returned items to issues belonging to `OWNER/REPO`, then select and rank candidates using the declared status field (including custom status field names) and any declared priority field (such as `Priority`). Because `gh project item-list` item `content` omits `state`, `--query "is:issue is:open"` (backed up by `state` from `gh issue view`) ensures closed issues still sitting in a Ready or Backlog column are excluded and reduces truncation risk. Do not rely on `gh issue view --json projectItems` for custom Projects fields or priority ordering, because `projectItems` only exposes the built-in `status` field.
 
 An authentication or permission failure here is evidence for a missing `read:project` (or `project`) scope or project access; disclose the exact failure class without inferring which credential fix is needed. Token displays differ by token type, so absence of a scope string in `gh auth status` is not proof by itself.
 
@@ -86,7 +86,7 @@ Read each candidate with relationships and comments:
 
 ```bash
 gh issue view NUMBER --repo OWNER/REPO --json \
-  number,title,url,body,comments,labels,milestone,parent,subIssues,blockedBy,blocking,projectItems
+  number,title,url,state,body,comments,labels,milestone,parent,subIssues,blockedBy,blocking,projectItems
 ```
 
 Find open PRs that explicitly close or reference issues. `closingIssuesReferences` is the strongest signal; also scan titles, bodies and branch names for `#NUMBER` or the bare issue number in a conventional branch prefix:
@@ -94,6 +94,13 @@ Find open PRs that explicitly close or reference issues. `closingIssuesReference
 ```bash
 gh pr list --repo OWNER/REPO --state open --limit 200 --json \
   number,title,url,body,headRefName,headRepositoryOwner,closingIssuesReferences,createdAt
+```
+
+Check recently merged PRs as well to distinguish stale squash-merged branches from active work in progress and to spot unreconciled `Refs #N` deliveries that need `reconcile-issues-after-merge`:
+
+```bash
+gh pr list --repo OWNER/REPO --state merged --limit 50 --json \
+  number,title,url,body,headRefName,closingIssuesReferences,mergedAt
 ```
 
 List branch names for number-based matching. Use only read operations:
@@ -118,11 +125,11 @@ gh api graphql \
   }'
 ```
 
-**Truncation disclosure:** Every bounded list read (`gh project item-list --limit 200`, `gh issue list --limit 200`, `gh pr list --limit 200`, and `linkedBranches(first: 20)`) can truncate large sets. Whenever any query returns a count equal to its limit (or `items.length < totalCount` in `gh project item-list --format json`), raise the limit or paginate if practical; if results may still be incomplete, name the exact truncated read in `Disclosed gaps`. Never treat a truncated open-PR or branch query as proof that no work in progress exists; if coverage for a candidate is incomplete, do not classify that candidate as `autonomous`.
+**Truncation disclosure:** Every bounded list read (`gh project item-list --limit 200`, `gh issue list --limit 200`, `gh pr list --state open --limit 200`, `gh pr list --state merged --limit 50`, and `linkedBranches(first: 20)`) can truncate large sets. Whenever any query returns a count equal to its limit (or `items.length < totalCount` in `gh project item-list --format json`), raise the limit or paginate if practical; if results may still be incomplete, name the exact truncated read in `Disclosed gaps`. Never treat a truncated open-PR or branch query as proof that no work in progress exists; if coverage for a candidate is incomplete, do not classify that candidate as `autonomous`.
 
 Treat branch names such as `123-fix-crash`, `fix/123-crash`, or `user/123-fix` as matches. Do not match an incidental substring inside a longer number. If linked-branch data is unavailable in the installed GitHub interface or token scope, rely on explicit references and branch-name matches and disclose uncertainty when material.
 
-Inspect comments for a `deliver-issue` verified handoff. A verified comment is one explicitly reporting the completed delivery with evidence, typically containing the handoff sections and check results required by `deliver-issue`; an ordinary implementation note, unchecked checkbox, or merge reference is not enough. Record the comment URL or date in the reason when it affects classification.
+Inspect comments for a `deliver-issue` verified handoff. A completed verified comment explicitly reports finished delivery with evidence (typically containing the handoff sections and check results required by `deliver-issue`). Distinguish that from a verified partial delivery comment (for example, a verified slice noting remaining work or “Keep the issue open”), which still signals active/partial delivery that excludes the issue from `autonomous-only` and appears in `overview` with its remaining work noted, rather than a completed delivery awaiting merge or `reconcile-issues-after-merge`. An ordinary implementation note, unchecked checkbox, or bare merge reference is not enough. Record the comment URL or date in the reason when it affects classification.
 
 Check blocked-by, parent, and sub-issue relationships from `gh issue view` JSON. Also follow explicit textual dependency links when they are unambiguous. Do not mutate tracker metadata to “fix” missing or stale relationships during triage.
 
