@@ -9,6 +9,11 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Added
+
+- `triage-issues`: a read-only issue-triage skill that answers what can be worked on right now and how much human involvement each issue needs. It supports overview and autonomous-only modes selected from the request, reads a Projects-status-field or label scheme from the consumer's `AGENTS.md` with a disclosed all-open-issues fallback, applies an evidence-backed three-tier rubric, and ships with a supporting reference containing safe inspection patterns, output examples, and consumer `AGENTS.md` examples.
+- `deliver-issue` now recognizes plan approval given explicitly in advance in the owner's request with stated limits, such as a scheduled task prompt. A material departure from those limits stops the issue and is reported rather than proceeding silently.
+
 ## [0.2.1] - 2026-11-27
 
 ### Fixed

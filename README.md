@@ -11,6 +11,7 @@ to pin exact SHAs. See the [release versioning policy](docs/skill-distribution.m
 
 - [How the pieces fit together](#how-the-pieces-fit-together)
 - [Skills](#skills)
+  - [triage-issues](#triage-issues)
   - [shape-issue](#shape-issue)
   - [deliver-issue](#deliver-issue)
   - [deliver-milestone](#deliver-milestone)
@@ -48,12 +49,15 @@ A skill teaches the agent when and how to use a capability. An MCP tool performs
 
 ## Skills
 
-The project workflow skills travel with the pinned submodule. Six cover issue work; the others cover collaboration, releases, project setup, memory setup, MCP configuration, routine updates, and third-party skill adoption. Basic Memory's own skills are installed from upstream by each memory-enabled project. Integration references stay consumer-owned and load on demand; the former `add-integration` and `use-integration` skills are retired — see the [integration reference guide](docs/integrations.md).
+The project workflow skills travel with the pinned submodule. Seven cover issue work; the others cover collaboration, releases, project setup, memory setup, MCP configuration, routine updates, and third-party skill adoption. Basic Memory's own skills are installed from upstream by each memory-enabled project. Integration references stay consumer-owned and load on demand; the former `add-integration` and `use-integration` skills are retired — see the [integration reference guide](docs/integrations.md).
 
-The issue skills have different scopes. Use `implement-issue` for a bounded change when the issue scope is already agreed. Use `deliver-issue` when you want the whole issue carried through planning, implementation, independent review and verified handoff. `deliver-issue` coordinates the implementation and review skills; it does not replace them. Use `shape-issue` first if the requested outcome still needs definition, or `review-issue` alone when you only need an independent review. `deliver-milestone` coordinates a GitHub milestone's issues, each delivered through a fresh `deliver-issue` coordinator.
+The issue skills have different scopes. Use `triage-issues` when you first need a read-only picture of what can be worked on and how much human involvement each issue needs; its report informs the caller and never starts shaping or delivery. Use `implement-issue` for a bounded change when the issue scope is already agreed. Use `deliver-issue` when you want the whole issue carried through planning, implementation, independent review and verified handoff. `deliver-issue` coordinates the implementation and review skills; it does not replace them. Use `shape-issue` first if the requested outcome still needs definition, or `review-issue` alone when you only need an independent review. `deliver-milestone` coordinates a GitHub milestone's issues, each delivered through a fresh `deliver-issue` coordinator.
 
 ```mermaid
 flowchart LR
+    T[What can be worked on now?] --> R[triage-issues read-only report]
+    R -. caller chooses next step .-> B
+    R -. caller chooses accepted issue .-> D
     A[Outcome needs definition] --> B[shape-issue]
     B --> C[Accepted issue scope]
     C --> D[deliver-issue coordinator]
@@ -67,7 +71,22 @@ flowchart LR
     N --> D
 ```
 
-Choose **deliver** for end-to-end coordination, **implement** for scoped coding work, and **review** for assessment without implementation. For a whole GitHub milestone, **deliver-milestone** assesses and schedules its issues, then coordinates each through a fresh `deliver-issue` child.
+Choose **triage** for read-only visibility before deciding what to start, **deliver** for end-to-end coordination, **implement** for scoped coding work, and **review** for assessment without implementation. For a whole GitHub milestone, **deliver-milestone** assesses and schedules its issues, then coordinates each through a fresh `deliver-issue` child.
+
+### `triage-issues`
+
+Classify one repository's open issues by the human involvement they need right now. The skill is strictly read-only: it records evidence and suggested next steps, while the caller decides whether to shape, deliver, or leave an issue alone. Overview mode reports every tier and marks in-progress and parent items; autonomous-only mode reports only issues an agent can complete without a human, ranked.
+
+**Example overview request:**
+> “Triage this repository and show what I can work on right now. Group ready and backlog issues by human involvement, mark anything already in progress, and include the smallest next step for each collaborative item.”
+
+**Example autonomous-only request:**
+> “Run triage-issues in autonomous-only mode for this repository. Return only issues an agent can complete without a human, ranked most suitable first, with evidence and disclosed gaps.”
+
+**Example scheduled-task request pairing triage with delivery:**
+> “First run triage-issues in autonomous-only mode for this repository and report the ranked list. Then, as the caller, select the top-ranked issue and run deliver-issue on exactly that issue. I approve the delivery plan in advance only within these limits: work at most 1 issue in this run; create one branch and open a reviewed PR against main; post only the workflow's verified issue comment; never merge, close issues, change labels, status, milestones or assignees, push to main, deploy, or touch release/infrastructure settings. If a new decision or any material departure from these limits is needed, stop and report it.”
+
+[Read the skill](.agents/skills/triage-issues/SKILL.md) and the [rubric and AGENTS.md examples](.agents/skills/triage-issues/references/rubric.md).
 
 ### `shape-issue`
 
