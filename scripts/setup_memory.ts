@@ -28,6 +28,7 @@ import {
   repair_command,
 } from './install.ts';
 import {
+  CLAUDE_LOCAL_SETTINGS,
   CONNECTION_CLIENTS,
   CONNECTION_IGNORE,
   CONNECTION_MARKER,
@@ -36,15 +37,18 @@ import {
   alignmentFailures,
   atomic,
   checkConnections,
+  claudeAutoMemoryWarnings,
   connectionClients,
   connectionGuidance,
   connectionIgnoreEvidence,
   connectionProfile,
   contained,
   defaultProfilePath,
+  inspectClaudeAutoMemory,
   jsonDumps,
   jsonDumpsDefault,
   leftoverDiagnostics,
+  planClaudeAutoMemory,
   planConnectionFiles,
   pruneCleanedOwnership,
   readState,
@@ -52,7 +56,10 @@ import {
   shadowReport,
   tomlLoads,
 } from './memory_connections.ts';
-import type { Plan } from './memory_connections.ts';
+import type {
+  ClaudeAutoMemoryReport,
+  Plan,
+} from './memory_connections.ts';
 import { runGit } from './lib/git.ts';
 import { pyDecodeUtf8, readText } from './lib/pyio.ts';
 import {
@@ -427,12 +434,18 @@ export function config_data(data: unknown): unknown {
     ) ||
     !keySubset(
       data,
-      new Set(['schema_version', 'project', 'memory', 'connection']),
+      new Set([
+        'schema_version',
+        'project',
+        'memory',
+        'connection',
+        'claude',
+      ]),
     )
   ) {
     throw new ValueError(
       'Expected schema_version, project and memory tables' +
-        ' (plus an optional connection table)',
+        ' (plus optional connection and claude tables)',
     );
   }
   const version = dictGet(data, 'schema_version');
@@ -525,7 +538,25 @@ export function config_data(data: unknown): unknown {
       throw new ValueError('Duplicate connection client');
     }
   }
+  const claude = dictGetOr(data, 'claude', undefined);
+  if (claude !== undefined && claude !== null) {
+    if (!isDict(claude) || !keySetEquals(claude, new Set(['auto_memory']))) {
+      throw new ValueError('Expected [claude] with only an auto_memory value');
+    }
+    if (dictGet(claude, 'auto_memory') !== 'off') {
+      throw new ValueError(
+        'Expected claude.auto_memory = "off"; "off" is the only' +
+          ' supported Claude auto-memory opt-in',
+      );
+    }
+  }
   return data;
+}
+
+/** Whether reviewed routing records the Claude auto-memory opt-out. */
+export function claudeAutoMemoryOptedIn(data: Dict): boolean {
+  const claude = dictGetOr(data, 'claude', undefined);
+  return isDict(claude) && dictGet(claude, 'auto_memory') === 'off';
 }
 
 export function routing_diagnostic(origin: string, error: unknown): string {
@@ -991,6 +1022,7 @@ export interface SetupOptions {
   check?: boolean;
   share_config?: boolean;
   claude_skills?: boolean;
+  claude_auto_memory?: string | null;
   profile?: string | null;
   home?: string | null;
 }
@@ -1029,6 +1061,21 @@ export interface SetupPreflight {
   reconcileRepair: string;
   connState: Dict;
   connection: [string[], string, Dict | null, Plan[], Dict] | null;
+  /** The effective Claude auto-memory opt-in for this run: recorded in
+   * the reviewed routing or passed as --claude-auto-memory off, and only
+   * applicable with the Claude adapter (--claude-skills). */
+  autoMemoryOff: boolean;
+  /** The planned `autoMemoryEnabled: false` merge, or null when the
+   * opt-in does not apply (never opted in, or no Claude adapter). */
+  autoMemoryPlan: {
+    state: string;
+    path: string;
+    content: string | null;
+  } | null;
+  /** The inspectable Claude settings layers plus the session env var,
+   * for the --check warnings; null without --claude-skills. */
+  autoMemoryReport: ClaudeAutoMemoryReport | null;
+  autoMemoryRepair: string;
   /** The 'Missing machine connection profile' refusal captured for the
    * caller instead of thrown: setup() rethrows it unchanged while a
    * read-only caller — the update planner — surfaces an absent profile
@@ -1060,6 +1107,7 @@ export function setup_preflight(
     check = false,
     share_config = false,
     claude_skills = false,
+    claude_auto_memory = null,
     profile = null,
     home = null,
     library_has = (name: string) =>
@@ -1121,6 +1169,28 @@ export function setup_preflight(
         ' migration.md). Local artifact state only; this does not assess' +
         ' MCP connectivity.',
     );
+  }
+  // --claude-auto-memory off records the opt-in in the reviewed routing
+  // itself so update reruns keep it: append the [claude] table unless it
+  // is already recorded. It applies only with the Claude adapter.
+  if (claude_auto_memory !== null) {
+    if (claude_auto_memory !== 'off') {
+      throw new ValueError(
+        `Expected --claude-auto-memory off; got` +
+          ` ${pyRepr(claude_auto_memory)}`,
+      );
+    }
+    if (!claude_skills) {
+      throw new ValueError(
+        '--claude-auto-memory requires --claude-skills; the opt-in' +
+          ' applies only to a consumer that selects the Claude adapter',
+      );
+    }
+    if (!dictHas(parse_routing(content, origin), 'claude')) {
+      content +=
+        (content.endsWith('\n') ? '\n' : '\n\n') +
+        '[claude]\nauto_memory = "off"\n';
+    }
   }
   const parsed = parse_routing(content, origin);
   let data: Dict;
@@ -1291,6 +1361,28 @@ export function setup_preflight(
       }
     }
   }
+  // The Claude auto-memory opt-in applies only with the Claude adapter:
+  // plan the .claude/settings.local.json merge here, and inspect the
+  // higher-precedence layers for the --check warnings, so every refusal —
+  // a tracked file, invalid JSON, an explicit `autoMemoryEnabled: true` —
+  // lands before any write. A recorded opt-in without --claude-skills is
+  // inert: the file is never written for a non-Claude consumer.
+  const recordedAutoMemory = claudeAutoMemoryOptedIn(data);
+  const autoMemoryOff =
+    claude_skills && (recordedAutoMemory || claude_auto_memory === 'off');
+  const autoMemoryReport = claude_skills
+    ? inspectClaudeAutoMemory(root, home ?? undefined)
+    : null;
+  const autoMemoryPlan = autoMemoryOff ? planClaudeAutoMemory(root) : null;
+  const autoMemoryRepair = repair_command(
+    source,
+    root,
+    'setup_memory.py',
+    [
+      ...memoryOptions,
+      ...(recordedAutoMemory ? [] : ['--claude-auto-memory', 'off']),
+    ],
+  );
   if (missingProfileError === null) {
     // Preflight destinations before editing instructions or config.
     memory_skill_destinations(source, root, library_has, names);
@@ -1360,6 +1452,18 @@ export function setup_preflight(
           connection[4],
         );
       }
+      if (autoMemoryPlan !== null && autoMemoryPlan.state !== 'current') {
+        const detail =
+          autoMemoryPlan.state === 'missing'
+            ? `${CLAUDE_LOCAL_SETTINGS} is missing`
+            : `${CLAUDE_LOCAL_SETTINGS} does not set` +
+              ' `autoMemoryEnabled: false`';
+        throw new ValueError(
+          'Claude auto memory is not disabled for this checkout:' +
+            ` ${detail}; the opt-in expects \`autoMemoryEnabled: false\`.` +
+            ` Repair from the consumer root: \`${autoMemoryRepair}\``,
+        );
+      }
     }
   }
   return {
@@ -1384,6 +1488,10 @@ export function setup_preflight(
     reconcileRepair,
     connState,
     connection,
+    autoMemoryOff,
+    autoMemoryPlan,
+    autoMemoryReport,
+    autoMemoryRepair,
     missingProfileError,
   };
 }
@@ -1406,6 +1514,14 @@ export function setup(
     memory_options: pre.memoryOptions,
     install_options: claude_skills ? ['--claude-skills'] : [],
   });
+  // Auto-memory warnings ride the result both ways: an opted-in run warns
+  // about the higher-precedence sources that outrank the file it writes,
+  // while --check additionally reports a still-enabled auto memory to a
+  // consumer that never opted in.
+  const autoWarnings =
+    pre.autoMemoryReport !== null && (pre.autoMemoryOff || check)
+      ? claudeAutoMemoryWarnings(pre.autoMemoryReport, pre.autoMemoryOff)
+      : [];
   if (check) {
     install(pre.source, pre.root, {
       skills: pre.names,
@@ -1413,16 +1529,30 @@ export function setup(
       claude_skills,
       memory_options: pre.memoryOptions,
     });
-    return { root: pre.root, ...Object.fromEntries(dictItems(pre.data)) };
+    const checked: Record<string, unknown> = {
+      root: pre.root,
+      ...Object.fromEntries(dictItems(pre.data)),
+    };
+    if (autoWarnings.length) checked['warnings'] = autoWarnings;
+    return checked;
   }
   if (pre.updatedIgnore !== pre.ignore) {
     atomic(pre.ignorePath, pre.updatedIgnore);
   }
-  if (!existsSync(pre.target)) atomic(pre.target, pre.content);
+  const currentRouting = existsSync(pre.target)
+    ? readText(pre.target)
+    : null;
+  if (currentRouting !== pre.content) atomic(pre.target, pre.content);
   if (pre.currentInstructions !== pre.generated) {
     atomic(pre.instructions, pre.generated);
   }
   if (pre.updated !== pre.existing) atomic(pre.agents, pre.updated);
+  if (
+    pre.autoMemoryPlan !== null &&
+    pre.autoMemoryPlan.state !== 'current'
+  ) {
+    atomic(pre.autoMemoryPlan.path, pre.autoMemoryPlan.content as string);
+  }
   install(pre.source, pre.root, { skills: pre.names, claude_skills });
   if (pre.connection === null) {
     pruneCleanedOwnership(pre.root, [], pre.connState, true);
@@ -1444,7 +1574,10 @@ export function setup(
       pre.connection[4],
     );
     outcome['rendered_connections'] = written;
+    warnings.push(...autoWarnings);
     if (warnings.length) outcome['warnings'] = warnings;
+  } else if (autoWarnings.length) {
+    outcome['warnings'] = autoWarnings;
   }
   return outcome;
 }
@@ -1456,7 +1589,8 @@ export function setup(
 const PROG = 'agent-workflows.ts setup_memory';
 const USAGE =
   `usage: ${PROG} [-h] --project PROJECT [--portable PORTABLE] [--check]\n` +
-  '                       [--claude-skills] [--share-config] [--profile PROFILE]';
+  '                       [--claude-skills] [--claude-auto-memory off]\n' +
+  '                       [--share-config] [--profile PROFILE]';
 
 const HELP_TEXT =
   `${USAGE}\n` +
@@ -1470,6 +1604,12 @@ const HELP_TEXT =
   '  --portable PORTABLE\n' +
   '  --check\n' +
   '  --claude-skills      Also link the memory capability into .claude/skills\n' +
+  '  --claude-auto-memory off\n' +
+  '                       Record the Claude auto-memory opt-out in\n' +
+  '                       .agents/memory/config.toml and merge\n' +
+  '                       "autoMemoryEnabled": false into the untracked\n' +
+  '                       .claude/settings.local.json (requires\n' +
+  '                       --claude-skills)\n' +
   '  --share-config       Do not add the local memory directory ignore; never\n' +
   '                       stages files or removes existing ignores\n' +
   '  --profile PROFILE    Machine connection profile override (default:\n' +
@@ -1493,7 +1633,7 @@ function parserError(message: string): never {
 interface OptionSpec {
   names: string[];
   dest: 'help' | 'project' | 'portable' | 'check' | 'claude_skills' |
-    'share_config' | 'profile';
+    'claude_auto_memory' | 'share_config' | 'profile';
   takesValue: boolean;
 }
 
@@ -1503,6 +1643,11 @@ const OPTIONS: OptionSpec[] = [
   { names: ['--portable'], dest: 'portable', takesValue: true },
   { names: ['--check'], dest: 'check', takesValue: false },
   { names: ['--claude-skills'], dest: 'claude_skills', takesValue: false },
+  {
+    names: ['--claude-auto-memory'],
+    dest: 'claude_auto_memory',
+    takesValue: true,
+  },
   { names: ['--share-config'], dest: 'share_config', takesValue: false },
   { names: ['--profile'], dest: 'profile', takesValue: true },
 ];
@@ -1654,6 +1799,21 @@ function runMain(argv: string[]): number {
   if (extras.length) {
     parserError(`unrecognized arguments: ${extras.join(' ')}`);
   }
+  if (
+    values.claude_auto_memory !== undefined &&
+    values.claude_auto_memory !== 'off'
+  ) {
+    parserError(
+      'argument --claude-auto-memory: invalid choice:' +
+        ` ${pyRepr(values.claude_auto_memory)} (choose from 'off')`,
+    );
+  }
+  if (
+    values.claude_auto_memory !== undefined &&
+    values.claude_skills !== true
+  ) {
+    parserError('argument --claude-auto-memory: requires --claude-skills');
+  }
   try {
     const result = setup(libraryRoot(), values.project as string, {
       portable:
@@ -1663,6 +1823,10 @@ function runMain(argv: string[]): number {
       check: values.check === true,
       share_config: values.share_config === true,
       claude_skills: values.claude_skills === true,
+      claude_auto_memory:
+        values.claude_auto_memory !== undefined
+          ? (values.claude_auto_memory as string)
+          : null,
       profile:
         values.profile !== undefined
           ? purePath(values.profile as string)

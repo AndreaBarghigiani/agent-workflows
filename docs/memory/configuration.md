@@ -39,6 +39,12 @@ mcp_server = "basic_memory"
 # Optional: generate git-ignored project-scope client connections (opt-in).
 # [connection]
 # clients = ["claude", "codex", "opencode"]
+
+# Optional: Claude Code auto-memory opt-out recorded by
+# `setup_memory --claude-skills --claude-auto-memory off` (opt-in; the
+# helper appends this table itself — do not hand-edit other keys).
+# [claude]
+# auto_memory = "off"
 ```
 
 Use an existing Basic Memory project identity, not a guessed folder name. A
@@ -55,6 +61,15 @@ project-scope connection files for the listed clients; the endpoint and
 credential reference come from the machine-local connection profile, never
 from routing. See [project-scope client connections](connections.md). Without
 the table nothing is rendered and behavior is unchanged.
+
+The optional `[claude]` table records the Claude Code auto-memory opt-out:
+`auto_memory = "off"` is the only supported key and the helper appends it.
+With the Claude adapter selected, setup and update reruns merge
+`autoMemoryEnabled: false` into the untracked
+`.claude/settings.local.json` and `--check` reports the effective setting;
+without `--claude-skills` the record is inert and writes nothing. See the
+[Claude Code guide](../claude.md#claude-auto-memory) for precedence,
+refusals, and the session-level override.
 
 Once routing is configured, agents use those scopes without asking the user to
 choose a project again. Pass the project explicitly on scoped tools rather than

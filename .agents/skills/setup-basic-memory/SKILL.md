@@ -101,6 +101,16 @@ notes, stages, or commits.
 For Claude consumers, pass `--claude-skills` to both the `setup_memory.ts`
 setup and `--check` commands to mirror this skill into `.claude/skills`.
 This is separate from the toolkit installer flag and does not configure MCP.
+An owner who wants Claude Code's own auto memory off in this checkout can
+add `--claude-auto-memory off`: the helper records the choice in the
+reviewed routing (`[claude] auto_memory = "off"`, so reruns replay it) and
+merges `autoMemoryEnabled: false` into the untracked
+`.claude/settings.local.json`, preserving unrelated content and refusing a
+tracked file, invalid JSON, or an explicit `autoMemoryEnabled: true`.
+`--check` reports the effective setting plus any higher-precedence winner
+(managed settings, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, uninspectable runtime
+sources). See [Claude auto memory](../../../docs/claude.md#claude-auto-memory)
+for precedence and the documented-versus-observed boundary.
 
 
 Use the shared [installation and Basic Memory readiness reporting contract](../setup-basic-memory/references/readiness-reporting.md) for handoffs. Report observed local and live evidence separately; an update requires no live memory probe.

@@ -1689,6 +1689,52 @@ describe('FollowUpTests', () => {
     );
   });
 
+  test('test_recorded_claude_auto_memory_optin_is_noted', () => {
+    // A consumer whose reviewed routing records [claude]
+    // auto_memory = "off" replays the opt-in through the ordinary
+    // setup_memory follow-up — no flag — when the Claude adapter
+    // applies; the plan note says what the rerun will do.
+    enableMemory();
+    writeText(
+      join(ctx.project, '.agents/memory/config.toml'),
+      ROUTING_TOML + '[claude]\nauto_memory = "off"\n',
+    );
+    mkdirSync(join(ctx.project, '.claude/skills'), { recursive: true });
+    symlinkSync(
+      '../../.agent-workflows/.agents/skills/shape-issue',
+      join(ctx.project, '.claude/skills/shape-issue'),
+    );
+    const document = plan();
+    assert.equal(
+      document.status,
+      'ready',
+      JSON.stringify(document.stops ?? document.owner_questions),
+    );
+    assert.equal(decision(document, '--claude-skills').applies, true);
+    const note = document.notes.find((entry) =>
+      entry.includes('auto-memory opt-in'),
+    );
+    assert.ok(note, document.notes.join('\n'));
+    assert.ok(note.includes('settings.local.json'), note);
+    assert.ok(note.includes('auto_memory = "off"'), note);
+    const setup = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('setup_memory'),
+    );
+    assert.ok(setup, 'expected a setup_memory follow-up');
+    assert.ok(!setup.commands[0].includes('--claude-auto-memory'));
+    // Without the Claude adapter the record stays inert and unremarked.
+    rmSync(join(ctx.project, '.claude/skills'), {
+      recursive: true,
+      force: true,
+    });
+    const plain = plan();
+    assert.equal(plain.status, 'ready');
+    assert.ok(
+      !plain.notes.some((entry) => entry.includes('auto-memory')),
+      plain.notes.join('\n'),
+    );
+  });
+
   test('test_update_setup_memory_followup_replaces_previous_policy_block', () => {
     rmSync(ctx.tmp, { recursive: true, force: true });
     buildFixture({ dispatcher: true });
