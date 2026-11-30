@@ -69,6 +69,16 @@ mcp_server = "basic_memory"
 `;
 const CONNECTIONS =
   '[connection]\nclients = ["claude", "codex", "opencode"]\n';
+const PREVIOUS_MEMORY_BLOCK =
+  '<!-- agent-workflows:memory:start -->\n' +
+  '## Development memory\n\n' +
+  'Read `.agents/memory/config.md` before using Basic Memory in this checkout.\n' +
+  '<!-- agent-workflows:memory:end -->';
+const EXPECTED_MEMORY_BLOCK =
+  '<!-- agent-workflows:memory:start -->\n' +
+  '## Development memory\n\n' +
+  'Save project decisions, findings, and handoffs to Basic Memory. Read `.agents/memory/config.md` before saving. If Basic Memory is unavailable, report the note as unsaved in the handoff and do not fall back to client-native memory.\n' +
+  '<!-- agent-workflows:memory:end -->';
 const ENDPOINT = 'https://memory.tailnet.example/mcp';
 const ENV_NAME = 'BASIC_MEMORY_API_TOKEN';
 const PROFILE = `schema_version = 1
@@ -459,6 +469,8 @@ test('test_native_setup_is_local_idempotent_and_does_not_stage', withConsumer((c
   }
   const agents = readText(join(c.root, 'AGENTS.md'));
   assert.equal(agents.split(setup.START).length - 1, 1);
+  assert.equal(setup.BLOCK, EXPECTED_MEMORY_BLOCK);
+  assert.ok(agents.includes(EXPECTED_MEMORY_BLOCK));
   assert.ok(!agents.includes('agent-workflows:worktrees'));
   for (const name of setup.DEFAULT_SKILLS) {
     assert.ok(isSym(join(c.root, '.agents/skills', name)));
@@ -626,6 +638,84 @@ test('test_check_identifies_each_missing_memory_artifact', withConsumer((c) => {
     /Missing memory policy block in AGENTS\.md \(markers `<!-- agent-workflows:memory:start -->`\/`<!-- agent-workflows:memory:end -->`\).*setup_memory --project \./,
   );
   assertTreeEqual(snapshot(c.root), before);
+}));
+
+test('test_previous_memory_policy_block_is_outdated_and_replaced', withConsumer((c) => {
+  apply(c, { portable: CONFIG });
+  cpSync(join(ROOT, 'scripts'), join(c.source, 'scripts'), {
+    recursive: true,
+  });
+  cpSync(join(ROOT, 'bin'), join(c.source, 'bin'), { recursive: true });
+  const agents = join(c.root, 'AGENTS.md');
+  const currentAgents = readText(agents);
+  assert.ok(currentAgents.includes(EXPECTED_MEMORY_BLOCK));
+  writeText(
+    agents,
+    currentAgents.replace(EXPECTED_MEMORY_BLOCK, PREVIOUS_MEMORY_BLOCK),
+  );
+  const before = snapshot(c.root);
+  const result = spawnSync(
+    process.execPath,
+    [join(c.source, 'scripts/setup_memory.ts'), '--project', c.root, '--check'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(
+    result.stdout,
+    /The memory policy block is outdated in AGENTS\.md/,
+  );
+  assert.ok(
+    result.stdout.includes(
+      `(markers \`${setup.START}\`/\`${setup.END}\`)`,
+    ),
+    result.stdout,
+  );
+  assert.ok(
+    result.stdout.includes(
+      'Repair from the consumer root: `node ' +
+        '.agent-workflows/bin/agent-workflows.ts setup_memory --project .`',
+    ),
+    result.stdout,
+  );
+  assert.ok(!result.stdout.includes('Missing memory policy block'));
+  assert.ok(!result.stdout.includes('needs reviewed migration'));
+  assertTreeEqual(snapshot(c.root), before);
+  assert.equal(
+    readText(agents),
+    currentAgents.replace(EXPECTED_MEMORY_BLOCK, PREVIOUS_MEMORY_BLOCK),
+  );
+  apply(c);
+  assert.equal(readText(agents), currentAgents);
+  const after = snapshot(c.root);
+  apply(c, { check: true });
+  assertTreeEqual(snapshot(c.root), after);
+}));
+
+test('test_customized_and_malformed_memory_policy_blocks_refuse_without_rewrite', withConsumer((c) => {
+  apply(c, { portable: CONFIG });
+  const agents = join(c.root, 'AGENTS.md');
+  const customized = setup.START + '\ncustom policy\n' + setup.END;
+  const duplicated =
+    setup.START + '\none\n' + setup.END + '\n' +
+    setup.START + '\ntwo\n' + setup.END;
+  const misordered = setup.END + '\nwrong order\n' + setup.START;
+  for (const text of [customized, duplicated, misordered]) {
+    writeText(agents, text);
+    const before = snapshot(c.root);
+    const expected = text === customized
+      ? `Existing memory policy block in AGENTS.md` +
+        ` (markers \`${setup.START}\`/\`${setup.END}\`)` +
+        ' needs reviewed migration; see docs/memory/migration.md'
+      : `Malformed memory policy block in AGENTS.md` +
+        ` (markers \`${setup.START}\`/\`${setup.END}\`); preserve and review`;
+    for (const check of [false, true]) {
+      const error = throwsRegex(() => apply(c, { check }));
+      assert.equal(error.message, expected);
+      assertTreeEqual(snapshot(c.root), before);
+      assert.equal(readText(agents), text);
+    }
+  }
 }));
 
 test('test_check_identifies_missing_ignore_entry_and_memory_links', withConsumer((c) => {

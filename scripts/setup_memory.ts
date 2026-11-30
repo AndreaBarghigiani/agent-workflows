@@ -381,10 +381,17 @@ function errorText(error: unknown): string {
 
 export const START = '<!-- agent-workflows:memory:start -->';
 export const END = '<!-- agent-workflows:memory:end -->';
-export const BLOCK =
+const PREVIOUS_BLOCK =
   START +
   '\n## Development memory\n\nRead `.agents/memory/config.md` before using' +
   ' Basic Memory in this checkout.\n' +
+  END;
+export const BLOCK =
+  START +
+  '\n## Development memory\n\nSave project decisions, findings, and handoffs' +
+  ' to Basic Memory. Read `.agents/memory/config.md` before saving. If Basic' +
+  ' Memory is unavailable, report the note as unsaved in the handoff and do' +
+  ' not fall back to client-native memory.\n' +
   END;
 export const DEFAULT_SKILLS = [...MEMORY_SKILLS];
 // The capture paragraph generated while the library vendored upstream skills.
@@ -921,18 +928,18 @@ export function memory_agents_policy(existing: string, path: string): string {
         ` (markers \`${START}\`/\`${END}\`); preserve and review`,
     );
   }
-  const current = existing.slice(
-    existing.indexOf(START),
-    existing.indexOf(END) + END.length,
-  );
-  if (current !== BLOCK) {
-    throw new ValueError(
-      `Existing memory policy block in ${path}` +
-        ` (markers \`${START}\`/\`${END}\`) needs reviewed migration;` +
-        ' see docs/memory/migration.md',
-    );
+  const start = existing.indexOf(START);
+  const end = existing.indexOf(END) + END.length;
+  const current = existing.slice(start, end);
+  if (current === BLOCK) return existing;
+  if (current === PREVIOUS_BLOCK) {
+    return existing.slice(0, start) + BLOCK + existing.slice(end);
   }
-  return existing;
+  throw new ValueError(
+    `Existing memory policy block in ${path}` +
+      ` (markers \`${START}\`/\`${END}\`) needs reviewed migration;` +
+      ' see docs/memory/migration.md',
+  );
 }
 
 export function memory_skill_destinations(
@@ -1312,6 +1319,13 @@ export function setup_preflight(
         );
       }
       if (updated !== existing) {
+        if (existing.includes(START)) {
+          throw new ValueError(
+            `The memory policy block is outdated in ${relative(root, agents)}` +
+              ` (markers \`${START}\`/\`${END}\`). Repair from the consumer root:` +
+              ` \`${memoryRepair}\``,
+          );
+        }
         throw new ValueError(
           `Missing memory policy block in ${relative(root, agents)}` +
             ` (markers \`${START}\`/\`${END}\`). Repair from the consumer root:` +
