@@ -22,27 +22,8 @@
  * at the consumer's recorded pin (see consumer_pin).
  *
  * On a Git consumer worktree root, a successful mutating install finishes by
- * writing the clone-local setting `submodule.recurse=true` in the shared
- * `.git/config`. It is not staged, committed, or written to `.gitmodules`.
- * Another clone stays unset until install or update runs there. Each worktree
- * has its own submodule checkout, so a pull in one worktree moves only that
- * worktree's submodule. Self-installation and non-Git projects are outside
- * that contract. `--check` verifies that the local value is exactly the single
- * string `true` without writing Git config. With Git 2.56, pull, checkout,
- * switch, reset, restore, fetch, grep, push and read-tree recurse into
- * initialized submodules. Clone, ls-files and `git worktree add` do not.
- * `branch` recurses only when `submodule.propagateBranches` is also enabled,
- * which this install does not set. When `push.recurseSubmodules` is unset,
- * push defaults to `--recurse-submodules=on-demand`. A recursive branch
- * checkout without `--force` refuses when it would overwrite local changes
- * in the submodule. A path checkout such as
- * `git checkout <commit> -- <submodule>` can overwrite them without
- * `--force`. `git reset --hard` can still overwrite them. Recursive grep
- * still searches a dirty submodule. The setting
- * neither initializes nor moves a submodule checkout. A fresh clone and a
- * newly added worktree can still need one `git submodule update --init`. A
- * checkout already behind the recorded gitlink still needs one
- * `git submodule update`.
+ * writing the clone-local setting `submodule.recurse=true` after preflight.
+ * `--check` accepts only the exact string `true`.
  */
 import { antigravitySetupNotice } from './lib/antigravity_setup.ts';
 import { createHash } from 'node:crypto';
@@ -1481,11 +1462,8 @@ export function consumer_pin(
  * An applicable Git consumer returns every local value in stored order;
  * the empty array means unset. Only exactly `['true']` is current.
  *
- * Git 2.56 reads config while discovering a repository. A checkout that
- * has `.git` but whose discovery fails is unreadable, not a non-Git
- * project. A config read exits 1 with empty stderr when the key is
- * absent; the same reader can exit 1 with a permission warning, and that
- * warning is not an unset key.
+ * A checkout that has `.git` but whose discovery fails is unreadable, not
+ * a non-Git project. Exit 1 is unset only when stderr is empty.
  */
 function read_submodule_recurse(
   resolvedSource: string,
