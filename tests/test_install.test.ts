@@ -13,6 +13,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  chmodSync,
   readFileSync,
   readlinkSync,
   readdirSync,
@@ -132,6 +133,35 @@ function gitOk(root: string, ...args: string[]): string {
     `git -C ${root} ${args.join(' ')}: ${result.stderr}`,
   );
   return (result.stdout as string).trim();
+}
+
+function localConfigValues(root: string, key: string): string[] | null {
+  const result = spawnSync('git', [
+    '-C', root, 'config', '--local', '--get-all', '-z', key,
+  ], { encoding: 'utf8' });
+  if (result.status === 1) return null;
+  assert.equal(
+    result.status,
+    0,
+    `git -C ${root} config --local --get-all -z ${key}: ${result.stderr}`,
+  );
+  const values = (result.stdout as string).split('\0');
+  if (values.length && values[values.length - 1] === '') values.pop();
+  return values;
+}
+
+function setLocalConfig(root: string, key: string, value: string | null): void {
+  if (value === null) {
+    const result = spawnSync('git', [
+      '-C', root, 'config', '--local', '--unset-all', key,
+    ], { encoding: 'utf8' });
+    assert.ok(
+      result.status === 0 || result.status === 5,
+      `git -C ${root} config --local --unset-all ${key}: ${result.stderr}`,
+    );
+  } else {
+    gitOk(root, 'config', '--local', key, value);
+  }
 }
 
 function commit(root: string, message: string): void {
@@ -295,6 +325,18 @@ describe('InstallTests', () => {
     writeText(join(ctx.project, 'AGENTS.md'), '# Consumer rules\n');
     install({ memory: 'declined' });
     assert.equal(installer.read_capabilities(ctx.project), 'declined');
+  });
+
+  test('test_non_git_project_never_reads_or_writes_git_config', () => {
+    const calls: string[][] = [];
+    const runGitImpl = (root: string, args: string[]): GitResult => {
+      calls.push(args);
+      return runGit(root, args);
+    };
+    install({ runGitImpl });
+    install({ check: true, runGitImpl });
+    assert.ok(!calls.some((args) => args[0] === 'config'));
+    assert.ok(!existsSync(join(ctx.project, '.git')));
   });
 
   test('test_stale_library_link_is_refused_not_removed', () => {
@@ -1920,6 +1962,53 @@ describe('SkillsMigrationTests', () => {
     assert.equal(result.status, 0, result.stderr);
   });
 
+  test('test_cli_check_reports_submodule_recurse_without_writing', () => {
+    gitOk(ctx.project, 'init', '-q');
+    let result = runCli('--project', ctx.project);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(
+      localConfigValues(ctx.project, 'submodule.recurse'),
+      ['true'],
+    );
+    for (const value of [null, 'false', 'yes', 'on', '1', ' true ']) {
+      setLocalConfig(ctx.project, 'submodule.recurse', value);
+      const before = readFileSync(join(ctx.project, '.git/config'));
+      result = runCli('--project', ctx.project, '--check');
+      assert.equal(result.status, 1, result.stdout);
+      assert.ok(result.stderr.includes('submodule.recurse'), result.stderr);
+      assert.ok(
+        result.stderr.includes('git config --local submodule.recurse true'),
+        result.stderr,
+      );
+      assert.ok(
+        result.stderr.includes(
+          value === null ? 'unset' : `set to '${value}'`,
+        ),
+        result.stderr,
+      );
+      assert.deepEqual(readFileSync(join(ctx.project, '.git/config')), before);
+    }
+    setLocalConfig(ctx.project, 'submodule.recurse', 'true');
+    result = runCli('--project', ctx.project, '--check');
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test('test_help_documents_submodule_recurse_and_on_demand_push', () => {
+    const result = runCli('--help');
+    assert.equal(result.status, 0);
+    assert.ok(result.stdout.includes('submodule.recurse=true'));
+    assert.ok(result.stdout.includes('--recurse-submodules=on-demand'));
+    assert.ok(result.stdout.includes('not staged'));
+    assert.ok(result.stdout.includes('written to `.gitmodules`'));
+    assert.ok(result.stdout.includes('own submodule checkout'));
+    assert.ok(result.stdout.includes('branch checkout without'));
+    assert.ok(result.stdout.includes('`--force` refuses'));
+    assert.ok(result.stdout.includes('path checkout'));
+    assert.ok(result.stdout.includes('`git reset --hard` can still'));
+    assert.ok(result.stdout.includes('git submodule update --init'));
+    assert.ok(result.stdout.includes('still needs one `git submodule update`'));
+  });
+
   test('test_memory_skills_constant_is_shared_source_of_truth', () => {
     assert.deepEqual(installer.MEMORY_SKILLS, ['setup-basic-memory']);
     assert.deepEqual(installer.RETIRED_MEMORY_SKILLS, [
@@ -2102,6 +2191,99 @@ describe('PinnedSubmoduleTests', () => {
     return result.status === 0 ? (result.stdout as string).trim() : null;
   }
 
+  function recurseValues(root = ctx.project): string[] | null {
+    return localConfigValues(root, 'submodule.recurse');
+  }
+
+  function setRecurse(value: string | null, root = ctx.project): void {
+    setLocalConfig(root, 'submodule.recurse', value);
+  }
+
+  test('test_install_sets_local_submodule_recurse_once', () => {
+    const gitmodules = readFileSync(join(ctx.project, '.gitmodules'));
+    const output = install();
+    assert.ok(output.includes('configured: local Git submodule.recurse=true'));
+    assert.deepEqual(recurseValues(), ['true']);
+    assert.deepEqual(readFileSync(join(ctx.project, '.gitmodules')), gitmodules);
+    const configBefore = readFileSync(join(ctx.project, '.git/config'));
+    const again = install();
+    assert.ok(again.includes('checked: local Git submodule.recurse=true'));
+    assert.ok(!again.includes('configured: local Git submodule.recurse=true'));
+    assert.deepEqual(recurseValues(), ['true']);
+    assert.deepEqual(readFileSync(join(ctx.project, '.git/config')), configBefore);
+    assert.deepEqual(readFileSync(join(ctx.project, '.gitmodules')), gitmodules);
+  });
+
+  test('test_non_true_submodule_recurse_values_are_normalized', () => {
+    install();
+    for (const value of ['false', 'yes', 'on', '1', ' true ']) {
+      setRecurse(value);
+      const output = install();
+      assert.ok(output.includes('configured: local Git submodule.recurse=true'));
+      assert.deepEqual(recurseValues(), ['true']);
+    }
+  });
+
+  test('test_multiple_submodule_recurse_entries_are_replaced', () => {
+    install();
+    setRecurse(null);
+    gitOk(ctx.project, 'config', '--local', '--add', 'submodule.recurse', 'yes');
+    gitOk(ctx.project, 'config', '--local', '--add', 'submodule.recurse', 'true');
+    const error = throwsRegex(
+      () => install({ check: true }),
+      /submodule\.recurse.*multiple entries \['yes', 'true'].*--replace-all submodule\.recurse true/,
+    );
+    assert.ok(error.message.includes('git config --local'));
+    assert.deepEqual(recurseValues(), ['yes', 'true']);
+    install();
+    assert.deepEqual(recurseValues(), ['true']);
+  });
+
+  test('test_check_reports_submodule_recurse_without_writing', () => {
+    install();
+    for (const value of [null, 'false', 'yes', 'on', '1', ' true ']) {
+      setRecurse(value);
+      const before = readFileSync(join(ctx.project, '.git/config'));
+      const state = value === null ? 'unset' : `set to '${value}'`;
+      const error = throwsRegex(
+        () => install({ check: true }),
+        /submodule\.recurse.*git config --local submodule\.recurse true/,
+      );
+      assert.ok(error.message.includes(state), error.message);
+      assert.deepEqual(readFileSync(join(ctx.project, '.git/config')), before);
+      assert.deepEqual(
+        recurseValues(),
+        value === null ? null : [value],
+      );
+    }
+    setRecurse('true');
+    install({ check: true });
+  });
+
+  test('test_linked_worktree_shares_submodule_recurse_and_second_clone_does_not', () => {
+    const linked = join(ctx.base, 'consumer-linked');
+    gitOk(ctx.project, 'worktree', 'add', '-q', linked, 'HEAD');
+    gitOk(
+      linked,
+      '-c', 'protocol.file.allow=always',
+      'submodule', 'update', '-q', '--init', '.agent-workflows',
+    );
+    const linkedSource = join(linked, '.agent-workflows');
+    assert.equal(recurseValues(), null);
+    const output = captureStdout(() =>
+      installer.install(linkedSource, linked),
+    );
+    assert.ok(output.includes('configured: local Git submodule.recurse=true'));
+    assert.deepEqual(recurseValues(), ['true']);
+    captureStdout(() =>
+      installer.install(linkedSource, linked, { check: true }),
+    );
+    assert.deepEqual(localConfigValues(linked, 'submodule.recurse'), ['true']);
+    const clone = join(ctx.base, 'consumer-second');
+    gitOk(ctx.base, 'clone', '-q', ctx.project, clone);
+    assert.equal(localConfigValues(clone, 'submodule.recurse'), null);
+  });
+
   test('test_attached_submodule_at_pin_detaches_in_place', () => {
     const output = install();
     assert.ok(output.includes(`detached: .agent-workflows at ${ctx.pin}`));
@@ -2145,17 +2327,129 @@ describe('PinnedSubmoduleTests', () => {
     assert.deepEqual(readFileSync(join(ctx.project, 'AGENTS.md')), before);
   });
 
+  test('test_unreadable_submodule_recurse_config_stops_before_writes', () => {
+    const runGitImpl = (root: string, args: string[]): GitResult => {
+      if (args[0] === 'config' && args.includes('--get-all')) {
+        return { status: 128, stdout: '', stderr: 'config unreadable' };
+      }
+      return runGit(root, args);
+    };
+    throwsRegex(
+      () => install({ runGitImpl }),
+      /Could not read local Git configuration submodule\.recurse/,
+    );
+    assert.equal(branch(), 'refs/heads/reviewed');
+    assert.ok(!existsSync(join(ctx.project, '.agents')));
+  });
+
+  test('test_config_read_warning_is_not_an_unset_value', () => {
+    // Git's missing-key result is exit 1 with empty stderr. The same reader
+    // exits 1 with a permission warning for an explicit inaccessible file,
+    // so a warning is not evidence that submodule.recurse is unset.
+    const runGitImpl = (root: string, args: string[]): GitResult => {
+      if (args[0] === 'config' && args.includes('--get-all')) {
+        return {
+          status: 1,
+          stdout: '',
+          stderr: "warning: unable to access '.git/config': Permission denied\n",
+        };
+      }
+      return runGit(root, args);
+    };
+    throwsRegex(
+      () => install({ runGitImpl }),
+      /Could not read local Git configuration submodule\.recurse/,
+    );
+    assert.equal(recurseValues(), null);
+    assert.ok(!existsSync(join(ctx.project, '.agents')));
+  });
+
+  test('test_malformed_local_config_stops_discovery_before_writes', () => {
+    const configPath = join(ctx.project, '.git/config');
+    const before = readFileSync(configPath);
+    writeFileSync(configPath, Buffer.concat([
+      before,
+      Buffer.from('not a config line\n'),
+    ]));
+    throwsRegex(
+      () => install(),
+      /Could not read local Git configuration submodule\.recurse/,
+    );
+    assert.deepEqual(readFileSync(configPath), Buffer.concat([
+      before,
+      Buffer.from('not a config line\n'),
+    ]));
+    assert.ok(!existsSync(join(ctx.project, '.agents')));
+    assert.equal(branch(), 'refs/heads/reviewed');
+  });
+
+  test('test_inaccessible_local_config_stops_discovery_before_writes', () => {
+    const configPath = join(ctx.project, '.git/config');
+    chmodSync(configPath, 0);
+    try {
+      throwsRegex(
+        () => install(),
+        /Could not read local Git configuration submodule\.recurse/,
+      );
+      assert.ok(!existsSync(join(ctx.project, '.agents')));
+      assert.equal(branch(), 'refs/heads/reviewed');
+    } finally {
+      chmodSync(configPath, 0o644);
+    }
+  });
+
+  test('test_check_refuses_unreadable_config_after_a_successful_install', () => {
+    install();
+    const configPath = join(ctx.project, '.git/config');
+    const installed = readFileSync(configPath);
+    const warn = (root: string, args: string[]): GitResult => {
+      if (args[0] === 'config' && args.includes('--get-all')) {
+        return {
+          status: 1,
+          stdout: '',
+          stderr: "warning: unable to access '.git/config': Permission denied\n",
+        };
+      }
+      return runGit(root, args);
+    };
+    throwsRegex(
+      () => install({ check: true, runGitImpl: warn }),
+      /Could not read local Git configuration submodule\.recurse/,
+    );
+    throwsRegex(
+      () => install({ runGitImpl: warn }),
+      /Could not read local Git configuration submodule\.recurse/,
+    );
+    assert.deepEqual(readFileSync(configPath), installed);
+
+    writeFileSync(configPath, Buffer.concat([
+      installed,
+      Buffer.from('not a config line\n'),
+    ]));
+    throwsRegex(
+      () => install({ check: true }),
+      /Could not read local Git configuration submodule\.recurse/,
+    );
+    assert.deepEqual(readFileSync(configPath), Buffer.concat([
+      installed,
+      Buffer.from('not a config line\n'),
+    ]));
+    assert.equal(branch(), null);
+  });
+
   test('test_dirty_submodule_stops_before_mutation', () => {
     const untracked = join(ctx.source, 'untracked.txt');
     writeText(untracked, 'local\n');
     throwsRegex(() => install(), /is dirty/);
     assert.equal(branch(), 'refs/heads/reviewed');
     assert.ok(!existsSync(join(ctx.project, '.agents')));
+    assert.equal(recurseValues(), null);
     unlinkSync(untracked);
     const tracked = join(ctx.source, 'docs/worktrees.md');
     const original = readFileSync(tracked);
     writeText(tracked, 'edited\n');
     throwsRegex(() => install({ check: true }), /is dirty/);
+    assert.equal(recurseValues(), null);
     writeFileSync(tracked, original);
   });
 
@@ -2169,6 +2463,7 @@ describe('PinnedSubmoduleTests', () => {
     throwsRegex(() => install(), /ahead of the recorded pin.*preserve/);
     assert.equal(head(), local);
     assert.ok(!existsSync(join(ctx.project, '.agents')));
+    assert.equal(recurseValues(), null);
     assert.deepEqual(readFileSync(join(ctx.project, 'AGENTS.md')), before);
   });
 
@@ -2177,11 +2472,13 @@ describe('PinnedSubmoduleTests', () => {
     throwsRegex(() => install(), /differs from the consumer's recorded pin/);
     assert.equal(head(), ctx.baseSha);
     assert.ok(!existsSync(join(ctx.project, '.agents')));
+    assert.equal(recurseValues(), null);
     // Attachment at another commit is a pin difference, not a detach.
     gitOk(ctx.source, 'checkout', '-qB', 'older', ctx.baseSha);
     throwsRegex(() => install(), /differs from the consumer's recorded pin/);
     assert.equal(branch(), 'refs/heads/older');
     assert.equal(head(), ctx.baseSha);
+    assert.equal(recurseValues(), null);
   });
 
   test('test_reviewed_target_adoption_verifies_after_staging_the_pin', () => {
@@ -2208,6 +2505,7 @@ describe('PinnedSubmoduleTests', () => {
   test('test_uninitialized_registered_submodule_reports_actionably', () => {
     gitOk(ctx.project, 'submodule', 'deinit', '-q', '--force', '.agent-workflows');
     throwsRegex(() => install(), /registered but uninitialized/);
+    assert.equal(recurseValues(), null);
   });
 
   test('test_corrupt_submodule_index_stops_before_writes', () => {
@@ -2250,6 +2548,7 @@ describe('PinnedSubmoduleTests', () => {
       () => install({ linkHook }),
       /did not verify detached/,
     );
+    assert.equal(recurseValues(), null);
   });
 
   test('test_branch_inspection_error_stops_before_writes', () => {
@@ -2279,6 +2578,13 @@ describe('PinnedSubmoduleTests', () => {
     writeText(join(clone, 'AGENTS.md'), '# Library\n');
     captureStdout(() => installer.install(clone, clone));
     assert.ok(gitOk(clone, 'symbolic-ref', '-q', 'HEAD') !== '');
+    assert.equal(localConfigValues(clone, 'submodule.recurse'), null);
+    captureStdout(() => installer.install(clone, clone, { check: true }));
+    assert.equal(localConfigValues(clone, 'submodule.recurse'), null);
+    setLocalConfig(clone, 'submodule.recurse', 'false');
+    captureStdout(() => installer.install(clone, clone));
+    captureStdout(() => installer.install(clone, clone, { check: true }));
+    assert.deepEqual(localConfigValues(clone, 'submodule.recurse'), ['false']);
   });
 });
 

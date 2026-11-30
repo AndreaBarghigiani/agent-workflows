@@ -114,6 +114,14 @@ recorded choice); then run the plan again, since the memory follow-ups
 depend on the recorded choice. Otherwise leave
 `.agent-workflows-capabilities.json` untouched.
 
+The mutating install write also sets the clone-local
+`submodule.recurse=true`; `update plan` does not write it and does not stop
+when it is unset. The update does not stage the setting or touch
+`.gitmodules`. In Git 2.56 it makes pull, checkout, switch, reset, restore,
+fetch, grep, push and read-tree recurse into initialized submodules; push
+defaults to `--recurse-submodules=on-demand` when `push.recurseSubmodules`
+is unset. It neither initializes nor moves a submodule checkout.
+
 Read the installer's output rather than predicting it. A refusal or a
 `--check` failure names the artifact, link or block and prints either a
 deterministic repair command or the reviewed input required; it is a failure

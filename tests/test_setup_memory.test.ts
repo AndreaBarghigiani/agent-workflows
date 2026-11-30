@@ -115,6 +115,28 @@ function git(root: string, args: string[]): string {
   return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
 }
 
+function localConfigValues(root: string, key: string): string[] | null {
+  const result = spawnSync('git', [
+    '-C', root, 'config', '--local', '--get-all', '-z', key,
+  ], { encoding: 'utf8' });
+  if (result.status === 1) return null;
+  assert.equal(result.status, 0, result.stderr);
+  const values = (result.stdout as string).split('\0');
+  if (values.length && values[values.length - 1] === '') values.pop();
+  return values;
+}
+
+function setLocalConfig(root: string, key: string, value: string | null): void {
+  if (value === null) {
+    const result = spawnSync('git', [
+      '-C', root, 'config', '--local', '--unset-all', key,
+    ], { encoding: 'utf8' });
+    assert.ok(result.status === 0 || result.status === 5, result.stderr);
+  } else {
+    git(root, ['config', '--local', key, value]);
+  }
+}
+
 /** `contextlib.redirect_stdout` for the helpers that print progress. */
 function captureStdout<T>(fn: () => T): T {
   const original = console.log;
@@ -452,6 +474,33 @@ test('test_native_setup_is_local_idempotent_and_does_not_stage', withConsumer((c
   assert.ok(!existsSync(join(c.root, '.agents/skills/workflow-memory')));
   const staged = git(c.root, ['diff', '--cached', '--name-only']);
   assert.equal(staged, '');
+}));
+
+test('test_setup_memory_sets_and_checks_local_submodule_recurse', withConsumer((c) => {
+  apply(c, { portable: CONFIG });
+  assert.deepEqual(localConfigValues(c.root, 'submodule.recurse'), ['true']);
+  apply(c, { check: true });
+  for (const value of [null, 'false', 'yes']) {
+    setLocalConfig(c.root, 'submodule.recurse', value);
+    const before = readFileSync(join(c.root, '.git/config'));
+    const error = throwsRegex(
+      () => apply(c, { check: true }),
+      /submodule\.recurse.*git config --local submodule\.recurse true/,
+    );
+    assert.ok(
+      error.message.includes(
+        value === null ? 'unset' : `set to '${value}'`,
+      ),
+      error.message,
+    );
+    assert.deepEqual(readFileSync(join(c.root, '.git/config')), before);
+    assert.deepEqual(
+      localConfigValues(c.root, 'submodule.recurse'),
+      value === null ? null : [value],
+    );
+  }
+  setLocalConfig(c.root, 'submodule.recurse', 'true');
+  apply(c, { check: true });
 }));
 
 test('test_user_can_choose_shareable_config_without_staging', withConsumer((c) => {

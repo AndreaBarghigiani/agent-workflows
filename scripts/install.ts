@@ -20,6 +20,29 @@
  * removed by name alone (see docs/integrations.md). When the source is a
  * registered submodule of the project, the helper also keeps it detached
  * at the consumer's recorded pin (see consumer_pin).
+ *
+ * On a Git consumer worktree root, a successful mutating install finishes by
+ * writing the clone-local setting `submodule.recurse=true` in the shared
+ * `.git/config`. It is not staged, committed, or written to `.gitmodules`.
+ * Another clone stays unset until install or update runs there. Each worktree
+ * has its own submodule checkout, so a pull in one worktree moves only that
+ * worktree's submodule. Self-installation and non-Git projects are outside
+ * that contract. `--check` verifies that the local value is exactly the single
+ * string `true` without writing Git config. With Git 2.56, pull, checkout,
+ * switch, reset, restore, fetch, grep, push and read-tree recurse into
+ * initialized submodules. Clone, ls-files and `git worktree add` do not.
+ * `branch` recurses only when `submodule.propagateBranches` is also enabled,
+ * which this install does not set. When `push.recurseSubmodules` is unset,
+ * push defaults to `--recurse-submodules=on-demand`. A recursive branch
+ * checkout without `--force` refuses when it would overwrite local changes
+ * in the submodule. A path checkout such as
+ * `git checkout <commit> -- <submodule>` can overwrite them without
+ * `--force`. `git reset --hard` can still overwrite them. Recursive grep
+ * still searches a dirty submodule. The setting
+ * neither initializes nor moves a submodule checkout. A fresh clone and a
+ * newly added worktree can still need one `git submodule update --init`. A
+ * checkout already behind the recorded gitlink still needs one
+ * `git submodule update`.
  */
 import { antigravitySetupNotice } from './lib/antigravity_setup.ts';
 import { createHash } from 'node:crypto';
@@ -1450,6 +1473,68 @@ export function consumer_pin(
   return { path: rel, pin, head, branch };
 }
 
+/**
+ * Read the consumer clone's local `submodule.recurse` entries.
+ *
+ * `null` means the setting is not applicable: self-installation, no Git
+ * executable, no Git worktree, or a project nested below its worktree root.
+ * An applicable Git consumer returns every local value in stored order;
+ * the empty array means unset. Only exactly `['true']` is current.
+ *
+ * Git 2.56 reads config while discovering a repository. A checkout that
+ * has `.git` but whose discovery fails is unreadable, not a non-Git
+ * project. A config read exits 1 with empty stderr when the key is
+ * absent; the same reader can exit 1 with a permission warning, and that
+ * warning is not an unset key.
+ */
+function read_submodule_recurse(
+  resolvedSource: string,
+  resolvedProject: string,
+  runGitImpl: (root: string, args: string[]) => GitResult,
+): string[] | null {
+  if (resolvedSource === resolvedProject) return null;
+  let top: GitResult;
+  try {
+    top = runGitImpl(resolvedProject, ['rev-parse', '--show-toplevel']);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (top.status) {
+    if (existsSync(join(resolvedProject, '.git'))) {
+      throw new ValueError(
+        'Could not read local Git configuration submodule.recurse;' +
+          ' preserve and repair the Git checkout',
+      );
+    }
+    return null;
+  }
+  if (pyResolve(pyStrip(top.stdout)) !== resolvedProject) return null;
+  const result = runGitImpl(resolvedProject, [
+    'config', '--local', '--get-all', '-z', 'submodule.recurse',
+  ]);
+  if (result.status === 1 && pyStrip(result.stderr) === '') return [];
+  if (result.status !== 0) {
+    throw new ValueError(
+      'Could not read local Git configuration submodule.recurse;' +
+        ' preserve and repair the Git checkout',
+    );
+  }
+  const values = result.stdout.split('\0');
+  if (values.length && values[values.length - 1] === '') values.pop();
+  return values;
+}
+
+function submodule_recurse_current(values: string[]): boolean {
+  return values.length === 1 && values[0] === 'true';
+}
+
+function submodule_recurse_state(values: string[]): string {
+  if (!values.length) return 'unset';
+  if (values.length === 1) return `set to ${pyRepr(values[0])}`;
+  return `set to multiple entries ${pyRepr(values)}`;
+}
+
 export function link_status(destination: string, target: string): string {
   /** Classify a managed link destination against its expected target.
    *
@@ -1805,6 +1890,23 @@ export function prepare_install(
     }
   }
 
+  const recurse = read_submodule_recurse(
+    resolvedSource,
+    resolvedProject,
+    runGitImpl,
+  );
+  if (
+    check && recurse !== null && !submodule_recurse_current(recurse)
+  ) {
+    const replace = recurse.length > 1 ? ' --replace-all' : '';
+    throw new ValueError(
+      'Local Git configuration submodule.recurse is' +
+        ` ${submodule_recurse_state(recurse)}; the pinned toolkit expects` +
+        ' the single string \'true\'. Repair from the consumer root:' +
+        ` \`git config --local${replace} submodule.recurse true\``,
+    );
+  }
+
   return [plans, agents, existing, updated, claudeImport];
 }
 
@@ -2022,6 +2124,30 @@ export function install(
     }
     console.log(`verified: ${pin.path} detached at ${state.head}`);
   }
+  if (!check && !self_mode) {
+    const recurse = read_submodule_recurse(
+      pyResolve(source),
+      resolvedProject,
+      runGitImpl,
+    );
+    if (recurse !== null) {
+      if (submodule_recurse_current(recurse)) {
+        console.log('checked: local Git submodule.recurse=true');
+      } else {
+        const args = ['config', '--local'];
+        if (recurse.length > 1) args.push('--replace-all');
+        args.push('submodule.recurse', 'true');
+        const written = runGitImpl(resolvedProject, args);
+        if (written.status) {
+          throw new ValueError(
+            'Could not configure local Git submodule.recurse=true:' +
+              ` ${pyStrip(written.stderr)}`,
+          );
+        }
+        console.log('configured: local Git submodule.recurse=true');
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2055,7 +2181,27 @@ const HELP_TEXT =
   'content that is not proven toolkit-owned is preserved and reported, never\n' +
   'removed by name alone (see docs/integrations.md). When the source is a\n' +
   'registered submodule of the project, the helper also keeps it detached at the\n' +
-  'consumer\'s recorded pin (see consumer_pin).\n' +
+  'consumer\'s recorded pin (see consumer_pin). On a Git consumer worktree root,\n' +
+  'a successful mutating install finishes by writing the clone-local setting\n' +
+  '`submodule.recurse=true` in the shared `.git/config`. It is not staged,\n' +
+  'committed, or written to `.gitmodules`. Another clone stays unset until\n' +
+  'install or update runs there. Each worktree has its own submodule checkout,\n' +
+  'so a pull in one worktree moves only that worktree\'s submodule.\n' +
+  'Self-installation and non-Git projects are outside that contract. `--check`\n' +
+  'verifies that the local value is exactly the single string `true` without\n' +
+  'writing Git config. With Git 2.56, pull, checkout, switch, reset, restore,\n' +
+  'fetch, grep, push and read-tree recurse into initialized submodules. Clone,\n' +
+  'ls-files and `git worktree add` do not. `branch` recurses only when\n' +
+  '`submodule.propagateBranches` is also enabled, which this install does not\n' +
+  'set. When `push.recurseSubmodules` is unset, push defaults to\n' +
+  '`--recurse-submodules=on-demand`. A recursive branch checkout without\n' +
+  '`--force` refuses when it would overwrite local changes in the\n' +
+  'submodule. A path checkout such as `git checkout <commit> -- <submodule>`\n' +
+  'can overwrite them without `--force`. `git reset --hard` can still\n' +
+  'overwrite them. Recursive grep still searches a dirty submodule. The\n' +
+  'setting neither initializes nor moves a submodule checkout. A fresh clone\n' +
+  'and a newly added worktree can still need one `git submodule update --init`.\n' +
+  'A checkout already behind the recorded gitlink still needs one `git submodule update`.\n' +
   '\n' +
   'options:\n' +
   '  -h, --help            show this help message and exit\n' +
