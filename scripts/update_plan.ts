@@ -2218,6 +2218,24 @@ function phaseMemory(state: PlanState): void {
       });
     }
   }
+  // A recorded Claude auto-memory opt-in travels with the reviewed
+  // routing: the same setup_memory follow-up re-applies it without a
+  // flag, and its own refusals already stopped the plan above.
+  const claudeTable = dictGet(memoryPre.data, 'claude');
+  if (
+    state.claude &&
+    claudeTable !== null &&
+    typeof claudeTable === 'object' &&
+    dictGet(claudeTable, 'auto_memory') === 'off'
+  ) {
+    state.notes.push(
+      'reviewed routing records the Claude auto-memory opt-in' +
+        ' ([claude] auto_memory = "off"); the setup_memory follow-up' +
+        ' re-applies `autoMemoryEnabled: false` to the untracked' +
+        ' .claude/settings.local.json and its --check reports the' +
+        ' effective setting plus higher-precedence wins',
+    );
+  }
   const setup = helperCommand(state, 'setup_memory.py', memoryFlags);
   state.followUps.push({
     commands: [setup, `${setup} --check`],

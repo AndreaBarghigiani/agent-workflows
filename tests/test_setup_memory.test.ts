@@ -259,6 +259,7 @@ class Consumer {
   xdg: string;
   codexHome: string;
   profile: string;
+  managedSettings: string;
   private env = new EnvPatch();
 
   constructor(cleanup: (fn: () => void) => void) {
@@ -287,13 +288,29 @@ class Consumer {
     this.env.set({
       XDG_CONFIG_HOME: this.xdg,
       CODEX_HOME: this.codexHome,
+      CLAUDE_CONFIG_DIR: join(this.home, '.claude'),
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: undefined,
     });
     connections.setOpencodeEtcForTesting(join(this.temp, 'etc-opencode'));
+    this.managedSettings = join(this.temp, 'etc-claude/managed-settings.json');
+    connections.setClaudeManagedSettingsForTesting(this.managedSettings);
     cleanup(() => {
       connections.setOpencodeEtcForTesting('/etc/opencode');
+      connections.setClaudeManagedSettingsForTesting(
+        '/etc/claude-code/managed-settings.json',
+      );
       this.env.restore();
       rmSync(this.temp, { recursive: true, force: true });
     });
+  }
+
+  setEnv(vars: Record<string, string | undefined>): void {
+    this.env.set(vars);
+  }
+
+  writeManaged(content: string): string {
+    writeText(this.managedSettings, content);
+    return this.managedSettings;
   }
 
   writeProfile(content = PROFILE): string {
@@ -1246,4 +1263,328 @@ test('test_unknown_and_duplicate_clients_are_rejected', withConsumer((c) => {
     throwsRegex(() => apply(c, { portable: CONN_CONFIG + selection }));
     assert.ok(!existsSync(join(c.root, '.mcp.json')));
   }
+}));
+
+// --- Claude auto-memory opt-in (issue #15) ------------------------------------
+
+const LOCAL_SETTINGS = '.claude/settings.local.json';
+
+function localSettings(c: Consumer): string {
+  return join(c.root, LOCAL_SETTINGS);
+}
+
+test(
+  'test_claude_auto_memory_optin_merges_and_is_idempotent',
+  withConsumer((c) => {
+    apply(c, {
+      portable: CONFIG,
+      claude_skills: true,
+      claude_auto_memory: 'off',
+    });
+    const local = localSettings(c);
+    assert.equal(readText(local), '{\n  "autoMemoryEnabled": false\n}\n');
+    assert.match(
+      readText(join(c.root, '.agents/memory/config.toml')),
+      /\[claude\]\nauto_memory = "off"\n?$/,
+    );
+    // The generated instructions do not change: the record lives in
+    // the reviewed routing input alone.
+    assert.ok(
+      !readText(join(c.root, '.agents/memory/config.md')).includes('claude'),
+    );
+    // The merge preserves existing formatting as well as unrelated keys.
+    writeFileSync(local, '{\r\n\t"other": true,\r\n\t"nested": {"a": 1}\r\n}\r\n');
+    apply(c, { claude_skills: true });
+    assert.equal(
+      readFileSync(local, 'utf8'),
+      '{\r\n\t"other": true,\r\n\t"nested": {"a": 1},\r\n' +
+        '\t"autoMemoryEnabled": false\r\n}\r\n',
+    );
+    writeFileSync(local, '{"autoMemoryEnabled" : {"old":[true]}, "other":3}');
+    apply(c, { claude_skills: true });
+    assert.equal(
+      readFileSync(local, 'utf8'),
+      '{"autoMemoryEnabled" : false, "other":3}',
+    );
+    const original = snapshot(c.root);
+    apply(c, { claude_skills: true });
+    apply(c, { claude_skills: true, claude_auto_memory: 'off' });
+    apply(c, { claude_skills: true, check: true });
+    assertTreeEqual(snapshot(c.root), original);
+  }),
+);
+
+test(
+  'test_claude_auto_memory_refuses_owner_choices_without_writes',
+  withConsumer((c) => {
+    const local = localSettings(c);
+    const scenarios: [string, () => void, RegExp][] = [
+      [
+        'tracked',
+        () => {
+          writeText(local, '{}\n');
+          git(c.root, ['add', LOCAL_SETTINGS]);
+        },
+        /tracked by Git.*git rm --cached/s,
+      ],
+      [
+        'invalid',
+        () => writeText(local, '{not json\n'),
+        /Unparseable settings\.local\.json/,
+      ],
+      [
+        'explicit-true',
+        () => writeText(local, '{\n  "autoMemoryEnabled": true\n}\n'),
+        /autoMemoryEnabled: true.*explicit/s,
+      ],
+      [
+        'non-dict',
+        () => writeText(local, '[1, 2]\n'),
+        /Unexpected settings\.local\.json shape/,
+      ],
+    ];
+    for (const [name, arrange, pattern] of scenarios) {
+      arrange();
+      const before = snapshot(c.root);
+      const caught = throwsRegex(
+        () =>
+          apply(c, {
+            portable: CONFIG,
+            claude_skills: true,
+            claude_auto_memory: 'off',
+          }),
+        pattern,
+      );
+      assert.ok(caught.message.length > 0, name);
+      assertTreeEqual(snapshot(c.root), before);
+      // The refusal also fires in --check mode without writing.
+      throwsRegex(
+        () =>
+          apply(c, {
+            portable: CONFIG,
+            claude_skills: true,
+            claude_auto_memory: 'off',
+            check: true,
+          }),
+        pattern,
+      );
+      assertTreeEqual(snapshot(c.root), before);
+      if (name === 'tracked') {
+        git(c.root, ['rm', '--cached', '-q', LOCAL_SETTINGS]);
+      }
+      unlinkSync(local);
+    }
+    assert.ok(!existsSync(local));
+  }),
+);
+
+test(
+  'test_claude_auto_memory_rerun_replays_recorded_optin',
+  withConsumer((c) => {
+    apply(c, {
+      portable: CONFIG,
+      claude_skills: true,
+      claude_auto_memory: 'off',
+    });
+    const local = localSettings(c);
+    // An update-style rerun (no flag) re-applies the key after removal.
+    writeText(local, '{}\n');
+    apply(c, { claude_skills: true });
+    assert.equal(readText(local), '{"autoMemoryEnabled": false}\n');
+    unlinkSync(local);
+    apply(c, { claude_skills: true });
+    assert.equal(readText(local), '{\n  "autoMemoryEnabled": false\n}\n');
+  }),
+);
+
+test(
+  'test_claude_auto_memory_check_warns_and_fails_as_documented',
+  withConsumer((c) => {
+    const local = localSettings(c);
+    apply(c, { portable: CONFIG, claude_skills: true });
+    // Not opted in: --check warns that auto memory is on and names the
+    // flag, exits 0, and writes nothing.
+    const before = snapshot(c.root);
+    let result = apply(c, { claude_skills: true, check: true }) as {
+      warnings?: string[];
+    };
+    const offWarnings = result.warnings ?? [];
+    assert.ok(
+      offWarnings.some(
+        (warning) =>
+          warning.includes('auto memory is on') &&
+          warning.includes('--claude-auto-memory off'),
+      ),
+      offWarnings.join('\n'),
+    );
+    assert.ok(
+      offWarnings.some((warning) => warning.includes('--settings')),
+      offWarnings.join('\n'),
+    );
+    assertTreeEqual(snapshot(c.root), before);
+    assert.ok(!existsSync(local));
+    // Opt in; a missing or non-false file fails the check with a repair.
+    apply(c, { claude_skills: true, claude_auto_memory: 'off' });
+    const afterOptIn = snapshot(c.root);
+    unlinkSync(local);
+    throwsRegex(
+      () => apply(c, { claude_skills: true, check: true }),
+      /auto memory is not disabled.*settings\.local\.json is missing.*setup_memory/s,
+    );
+    assert.ok(!existsSync(local));
+    writeText(local, '{}\n');
+    throwsRegex(
+      () => apply(c, { claude_skills: true, check: true }),
+      /auto memory is not disabled.*does not set `autoMemoryEnabled: false`/s,
+    );
+    assert.equal(readText(local), '{}\n');
+    // Current file: the check passes and reports the managed win.
+    writeText(local, '{\n  "autoMemoryEnabled": false\n}\n');
+    c.writeManaged('{\n  "autoMemoryEnabled": true\n}\n');
+    result = apply(c, { claude_skills: true, check: true }) as {
+      warnings?: string[];
+    };
+    assert.ok(
+      (result.warnings ?? []).some(
+        (warning) =>
+          warning.includes('managed settings') &&
+          warning.includes('auto memory stays enabled'),
+      ),
+      (result.warnings ?? []).join('\n'),
+    );
+    // A managed file that cannot be inspected is a warning.
+    writeText(c.managedSettings, '{not json\n');
+    result = apply(c, { claude_skills: true, check: true }) as {
+      warnings?: string[];
+    };
+    assert.ok(
+      (result.warnings ?? []).some((warning) =>
+        warning.includes('cannot be inspected'),
+      ),
+      (result.warnings ?? []).join('\n'),
+    );
+    unlinkSync(c.managedSettings);
+    // The session env var overrides the local file in either direction.
+    c.setEnv({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0' });
+    result = apply(c, { claude_skills: true, check: true }) as {
+      warnings?: string[];
+    };
+    assert.ok(
+      (result.warnings ?? []).some(
+        (warning) =>
+          warning.includes('CLAUDE_CODE_DISABLE_AUTO_MEMORY') &&
+          warning.includes('enabled'),
+      ),
+      (result.warnings ?? []).join('\n'),
+    );
+    c.setEnv({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+    result = apply(c, { claude_skills: true, check: true }) as {
+      warnings?: string[];
+    };
+    assert.ok(
+      (result.warnings ?? []).some(
+        (warning) =>
+          warning.includes('CLAUDE_CODE_DISABLE_AUTO_MEMORY') &&
+          warning.includes('disables auto memory'),
+      ),
+      (result.warnings ?? []).join('\n'),
+    );
+    c.setEnv({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: 'banana' });
+    result = apply(c, { claude_skills: true, check: true }) as {
+      warnings?: string[];
+    };
+    assert.ok(
+      (result.warnings ?? []).some((warning) =>
+        warning.includes('not a documented value'),
+      ),
+      (result.warnings ?? []).join('\n'),
+    );
+    c.setEnv({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: undefined });
+    assertTreeEqual(snapshot(c.root), afterOptIn);
+  }),
+);
+
+test(
+  'test_claude_auto_memory_not_on_when_already_disabled',
+  withConsumer((c) => {
+    // A user-level `autoMemoryEnabled: false` already disables auto
+    // memory; the not-opted-in warning does not claim it is on.
+    writeText(
+      join(c.home, '.claude/settings.json'),
+      '{\n  "autoMemoryEnabled": false\n}\n',
+    );
+    apply(c, { portable: CONFIG, claude_skills: true });
+    const result = apply(c, { claude_skills: true, check: true }) as {
+      warnings?: string[];
+    };
+    assert.ok(
+      !(result.warnings ?? []).some((warning) =>
+        warning.includes('auto memory is on'),
+      ),
+      (result.warnings ?? []).join('\n'),
+    );
+  }),
+);
+
+test(
+  'test_claude_auto_memory_inert_for_declined_and_non_claude',
+  withConsumer((c) => {
+    const local = localSettings(c);
+    // The flag requires the Claude adapter.
+    throwsRegex(
+      () => apply(c, { portable: CONFIG, claude_auto_memory: 'off' }),
+      /--claude-auto-memory requires --claude-skills/,
+    );
+    assert.ok(!existsSync(local));
+    assert.ok(!existsSync(join(c.root, '.agents/memory/config.toml')));
+    // Memory declined: the helper refuses before any memory write.
+    installer.write_capabilities(c.root, 'declined');
+    throwsRegex(() =>
+      apply(c, {
+        choice: 'keep',
+        portable: CONFIG,
+        claude_skills: true,
+        claude_auto_memory: 'off',
+      }),
+    );
+    installer.write_capabilities(c.root, 'enabled');
+    assert.ok(!existsSync(local));
+    // A recorded opt-in without --claude-skills never writes the file.
+    apply(c, {
+      portable: CONFIG,
+      claude_skills: true,
+      claude_auto_memory: 'off',
+    });
+    unlinkSync(local);
+    apply(c);
+    apply(c, { check: true });
+    assert.ok(!existsSync(local));
+  }),
+);
+
+test('test_claude_auto_memory_flag_errors_at_cli', withConsumer((c) => {
+  for (const [args, pattern, status] of [
+    [
+      ['--project', c.root, '--claude-auto-memory', 'on'],
+      /invalid choice: 'on'/,
+      2,
+    ],
+    [
+      ['--project', c.root, '--claude-auto-memory', 'off'],
+      /requires --claude-skills/,
+      2,
+    ],
+    [
+      ['--project', c.root, '--claude-auto-memory'],
+      /expected one argument/,
+      2,
+    ],
+  ] as [string[], RegExp, number][]) {
+    const result = spawnSync(process.execPath, [SETUP_SCRIPT, ...args], {
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, status, args.join(' '));
+    assert.match(result.stderr, pattern);
+  }
+  assert.ok(!existsSync(join(c.root, '.agents/memory')));
 }));

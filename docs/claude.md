@@ -223,6 +223,63 @@ global configuration as part of a routine toolkit refresh.
 `Failed to connect`). That is a network signal only; it does not show that the
 Basic Memory tools work for a project.
 
+### Claude auto memory
+
+Claude Code's own auto memory writes session notes under
+`~/.claude/projects/<slug>/memory/` — machine-local notes the configured
+Basic Memory routing does not see, so the two compete for where project
+context lands. The documented settings key is `autoMemoryEnabled`, read from
+the same settings files as everything else in documented precedence order:
+managed (`/etc/claude-code/managed-settings.json`), `--settings` /
+`--setting-sources` runtime sources, untracked `.claude/settings.local.json`,
+committed `.claude/settings.json`, then user `~/.claude/settings.json`
+(`$CLAUDE_CONFIG_DIR`, when set, relocates the user file only).
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` overrides the key
+for a session in either direction — `1`/`true`/`yes`/`on` disables auto
+memory, `0`/`false`/`no`/`off` enables it — so a host can keep it off
+without touching this consumer's files; the helper never sets it.
+
+To opt this checkout out, run:
+
+```bash
+node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
+  --claude-skills --claude-auto-memory off
+```
+
+The flag requires `--claude-skills` and `off` is the only value. It records
+the choice as `[claude] auto_memory = "off"` in the reviewed routing
+(`.agents/memory/config.toml`), so `update-agent-workflows` reruns replay it
+without the flag — the plan notes the recorded opt-in instead — and it
+merges `autoMemoryEnabled: false` into the untracked
+`.claude/settings.local.json`, preserving unrelated keys and JSON
+formatting. It refuses, before any write, when the file is tracked (untrack
+it and keep it ignored; the helper adds no ignore entry), when its JSON is
+unparseable or not an object, and when it already sets
+`autoMemoryEnabled: true` — an explicit owner choice it never overrides. The
+merge affects only the setting. Existing notes stay under
+`~/.claude/projects/<slug>/memory/`, and toggling the setting back on is the
+owner's to do.
+
+`--check` is read-only and reports the effective setting across the
+inspectable layers. An opted-in consumer whose local file no longer carries
+`autoMemoryEnabled: false` fails with a repair command; a higher-precedence
+source that wins — a managed `autoMemoryEnabled` value, a recognized env
+override — is a warning naming the winner, and runtime-only sources plus
+unreadable managed settings are flagged as uninspectable rather than
+assumed. A consumer that never opted in gets an exit-0 warning that auto
+memory is on together with the opt-in command. An unrecognized
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` value is reported, not guessed.
+
+Anthropic documents the setting, its precedence, and the environment
+override. The minimum Claude Code version for the setting is undocumented.
+In disposable checkouts, Claude Code 2.1.332 and a direct Agent SDK 0.3.332
+session each reported no auto-memory directory with the setting off and
+created no memory files. With the key absent, both controls reported a
+directory and created a note and its index. These observations use session
+reports and filesystem checks. Whether Claude removes the auto-memory
+section from the system prompt remains unconfirmed. The SDK probe used the
+Claude Code preset directly, so T3's host-specific behavior remains unverified.
+
 ### Fresh-session read evidence
 
 After authorized connection setup, start a fresh `claude` session from the

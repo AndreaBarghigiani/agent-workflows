@@ -157,6 +157,16 @@ Follow-up results that still need the owner:
   profile is the owner's to provide. A profile change regenerates only
   helper-recorded entries, and an update neither adds nor removes
   `[connection]`.
+- A recorded Claude auto-memory opt-out (`[claude] auto_memory = "off"` in
+  the reviewed routing) replays through the same `setup_memory` follow-up
+  without a flag when the Claude adapter applies: it merges
+  `autoMemoryEnabled: false` into the untracked
+  `.claude/settings.local.json`, and the plan's note names it. The helper
+  refuses a tracked file, invalid JSON, or an explicit
+  `autoMemoryEnabled: true` — a memory-review stop, not something to edit
+  around. The update never adds or removes the opt-in; the owner opts in
+  with `setup_memory --claude-skills --claude-auto-memory off` and opts out
+  by removing the table. See `docs/claude.md` for precedence and overrides.
 - `setup_memory --check` findings (connection drift, missing ignore entries,
   shadowed entries, missing Codex trust or Claude approval, routing-source
   drift) are for owner reconciliation, not silent repair. The update never

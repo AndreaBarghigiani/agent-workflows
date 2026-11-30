@@ -54,7 +54,7 @@ import {
   PyTypeError,
   ValueError,
 } from './lib/pyerrors.ts';
-import { pyFloatRepr, pyStrRepr, pyTypeName } from './lib/pyrepr.ts';
+import { pyFloatRepr, pyRepr, pyStrRepr, pyTypeName } from './lib/pyrepr.ts';
 import { pyUrlsplit } from './lib/pyurl.ts';
 import type { InspectEntry } from './mcp_configure.ts';
 
@@ -935,11 +935,18 @@ export const DEFAULT_RECONCILE =
   'node .agent-workflows/bin/agent-workflows.ts t3_readiness --project .' +
   ' --reconcile-routing-source';
 export let OPENCODE_ETC = '/etc/opencode';
-export const CLAUDE_MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
+export let CLAUDE_MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
+export const CLAUDE_LOCAL_SETTINGS = '.claude/settings.local.json';
+export const CLAUDE_AUTO_MEMORY_ENV = 'CLAUDE_CODE_DISABLE_AUTO_MEMORY';
 
 /** Test seam: `mock.patch.object(connections, 'OPENCODE_ETC', path)`. */
 export function setOpencodeEtcForTesting(path: string): void {
   OPENCODE_ETC = path;
+}
+
+/** Test seam: `mock.patch.object(connections, 'CLAUDE_MANAGED_SETTINGS', path)`. */
+export function setClaudeManagedSettingsForTesting(path: string): void {
+  CLAUDE_MANAGED_SETTINGS = path;
 }
 
 // `memory_connections.atomic`, swappable for the tests that inject
@@ -2159,17 +2166,320 @@ export function claudeSettingsLayers(
   home: string,
 ): [string, string, boolean][] {
   const configDir = process.env.CLAUDE_CONFIG_DIR || join(home, '.claude');
-  const [tracked] = gitConnectionState(root, '.claude/settings.local.json');
+  const [tracked] = gitConnectionState(root, CLAUDE_LOCAL_SETTINGS);
   return [
     [join(configDir, 'settings.json'), '~/.claude/settings.json', true],
     [CLAUDE_MANAGED_SETTINGS, CLAUDE_MANAGED_SETTINGS, true],
     [
-      join(root, '.claude/settings.local.json'),
-      '.claude/settings.local.json',
+      join(root, CLAUDE_LOCAL_SETTINGS),
+      CLAUDE_LOCAL_SETTINGS,
       !tracked,
     ],
     [join(root, '.claude/settings.json'), '.claude/settings.json', false],
   ];
+}
+
+// --- Claude auto memory (`autoMemoryEnabled`) -------------------------------------
+//
+// The settings key and its layers are documented in the Claude Code
+// settings reference; precedence is managed > `--settings` > local >
+// committed project > user, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
+// overrides the key for a session in either direction.
+
+/** Edit the target member in a previously validated JSON object. */
+function disableAutoMemoryInJson(text: string): string {
+  const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\]:,]|[^\s{}\[\]:,"]+/g;
+  let depth = 0;
+  let key: string | undefined;
+  let start = 0;
+  let end = 0;
+  let firstKey = 0;
+  let lastValue = 0;
+  let readingValue = false;
+  let closing = 0;
+  for (const match of text.matchAll(tokens)) {
+    const token = match[0];
+    const offset = match.index;
+    if (depth === 1 && (token === ',' || token === '}')) {
+      if (key === 'autoMemoryEnabled') end = lastValue;
+      key = undefined;
+      readingValue = false;
+      if (token === '}') closing = offset;
+    } else if (depth === 1 && key === undefined) {
+      key = JSON.parse(token) as string;
+      if (!firstKey) firstKey = offset;
+    } else if (depth === 1 && token === ':') {
+      readingValue = true;
+      if (key === 'autoMemoryEnabled') start = offset + 1;
+    } else if (readingValue) {
+      lastValue = offset + token.length;
+    }
+    if (token === '{' || token === '[') depth++;
+    if (token === '}' || token === ']') depth--;
+  }
+  if (end) {
+    const valueStart = start + (text.slice(start, end).match(/^\s*/)?.[0].length ?? 0);
+    return text.slice(0, valueStart) + 'false' + text.slice(end);
+  }
+  const firstLinePrefix = text.slice(text.lastIndexOf('\n', firstKey - 1) + 1, firstKey);
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const property = '"autoMemoryEnabled": false';
+  if (firstKey) {
+    const spacing = /^[\t ]*$/.test(firstLinePrefix) ? eol + firstLinePrefix : ' ';
+    return text.slice(0, lastValue) + ',' + spacing + property + text.slice(lastValue);
+  }
+  const open = text.indexOf('{') + 1;
+  const multiline = text.slice(open, closing).includes('\n');
+  return text.slice(0, open) + (multiline ? eol + '  ' : '') + property + text.slice(open);
+}
+
+/**
+ * Plan the `autoMemoryEnabled: false` merge into the local settings file.
+ *
+ * Returns `{state, path, content}` with state `missing`, `merge` or
+ * `current`; a `content` of null means the file already carries the key.
+ * Every refusal the opt-in can raise lands here before any write: a
+ * tracked file (consumer-owned — ignore rules do not untrack it),
+ * unparseable JSON, a non-object document and an explicit
+ * `autoMemoryEnabled: true`, which is the owner's own recorded choice.
+ */
+export function planClaudeAutoMemory(root: string): {
+  state: string;
+  path: string;
+  content: string | null;
+} {
+  const path = contained(root, join(root, CLAUDE_LOCAL_SETTINGS));
+  const [tracked] = gitConnectionState(root, CLAUDE_LOCAL_SETTINGS);
+  if (tracked) {
+    throw new ValueError(
+      `${CLAUDE_LOCAL_SETTINGS} is tracked by Git; the Claude auto-memory` +
+        ' opt-in writes only the untracked local file — untrack it' +
+        ' (`git rm --cached .claude/settings.local.json` and keep it' +
+        ' ignored), or remove the [claude] table from' +
+        ' .agents/memory/config.toml',
+    );
+  }
+  const parentName = basename(path);
+  if (!existsSync(path)) {
+    const doc = new Map<string, unknown>([['autoMemoryEnabled', false]]);
+    return { state: 'missing', path, content: jsonDumps(doc) + '\n' };
+  }
+  let text: string;
+  let doc: unknown;
+  try {
+    text = readFileSync(path, 'utf8');
+    doc = JSON.parse(text) as unknown;
+  } catch (error) {
+    throw new ValueError(
+      `Unparseable ${parentName}: ${errorText(error)}; the auto-memory` +
+        ' opt-in merges one key and never rewrites the file — fix the' +
+        ' JSON or remove it',
+    );
+  }
+  if (!isDict(doc)) {
+    throw new ValueError(
+      `Unexpected ${parentName} shape; preserve and review`,
+    );
+  }
+  if (dictGet(doc, 'autoMemoryEnabled') === true) {
+    throw new ValueError(
+      `${parentName} sets \`autoMemoryEnabled: true\` — an explicit` +
+        ' owner choice the opt-in never overrides; remove the [claude]' +
+        ' table from .agents/memory/config.toml or change the file' +
+        ' yourself',
+    );
+  }
+  if (dictGet(doc, 'autoMemoryEnabled') === false) {
+    return { state: 'current', path, content: null };
+  }
+  return { state: 'merge', path, content: disableAutoMemoryInJson(text) };
+}
+
+/**
+ * The documented `CLAUDE_CODE_DISABLE_AUTO_MEMORY` spellings expressed as
+ * the equivalent `autoMemoryEnabled` value: a disabling spelling maps to
+ * `false`, an enabling one to `true`.
+ */
+const AUTO_MEMORY_ENV_VALUES: Record<string, boolean> = {
+  '1': false,
+  true: false,
+  yes: false,
+  on: false,
+  '0': true,
+  false: true,
+  no: true,
+  off: true,
+};
+
+export interface ClaudeAutoMemoryLayer {
+  scope: string;
+  /** `autoMemoryEnabled` in this layer; undefined when unset. */
+  value: unknown;
+  status: 'set' | 'unset' | 'unreadable';
+}
+
+export interface ClaudeAutoMemoryReport {
+  /** Raw `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, or null when unset. */
+  envRaw: string | null;
+  /** The `autoMemoryEnabled` equivalent of a documented env value. */
+  envValue: boolean | undefined;
+  envUnrecognized: boolean;
+  /** managed, local, committed project and user, highest precedence first. */
+  layers: ClaudeAutoMemoryLayer[];
+}
+
+/**
+ * Inspect `autoMemoryEnabled` across the accessible Claude settings
+ * layers plus the session env var, in documented precedence order —
+ * managed > local > committed project > user — with the env override
+ * evaluated above them all. Reuses `claudeSettingsLayers` for the layer
+ * discovery; `--settings` and `--setting-sources` stay runtime-only and
+ * uninspectable (reported by `claudeAutoMemoryWarnings`).
+ */
+export function inspectClaudeAutoMemory(
+  root: string,
+  home?: string,
+): ClaudeAutoMemoryReport {
+  const homeDir = home ?? homedir();
+  const precedence = new Map<string, number>([
+    [CLAUDE_MANAGED_SETTINGS, 0],
+    [CLAUDE_LOCAL_SETTINGS, 1],
+    ['.claude/settings.json', 2],
+    ['~/.claude/settings.json', 3],
+  ]);
+  const layers: ClaudeAutoMemoryLayer[] = [];
+  for (const [path, scope] of claudeSettingsLayers(root, homeDir)) {
+    let status: ClaudeAutoMemoryLayer['status'] = 'unset';
+    let value: unknown;
+    if (isFile(path)) {
+      let data: unknown;
+      try {
+        data = jsonLoads(readText(path));
+      } catch (error) {
+        if (!isValueOrOSError(error)) throw error;
+        status = 'unreadable';
+      }
+      if (status !== 'unreadable') {
+        if (isDict(data)) {
+          value = dictGet(data, 'autoMemoryEnabled');
+          status = value === undefined ? 'unset' : 'set';
+        } else {
+          status = 'unreadable';
+        }
+      }
+    }
+    layers.push({ scope, value, status });
+  }
+  layers.sort(
+    (left, right) =>
+      (precedence.get(left.scope) ?? 99) - (precedence.get(right.scope) ?? 99),
+  );
+  const envRaw = process.env[CLAUDE_AUTO_MEMORY_ENV] ?? null;
+  let envValue: boolean | undefined;
+  let envUnrecognized = false;
+  if (envRaw !== null) {
+    const spelling = envRaw.trim().toLowerCase();
+    if (Object.hasOwn(AUTO_MEMORY_ENV_VALUES, spelling)) {
+      envValue = AUTO_MEMORY_ENV_VALUES[spelling];
+    } else {
+      envUnrecognized = true;
+    }
+  }
+  return { envRaw, envValue, envUnrecognized, layers };
+}
+
+/**
+ * Effective `autoMemoryEnabled` for a session in this checkout: the first
+ * source in precedence order that sets it — the documented env override,
+ * then managed, local, committed project and user layers — defaulting to
+ * `true` (on) when nothing sets it. Unreadable layers are skipped; the
+ * warnings report them separately.
+ */
+export function claudeAutoMemoryEffective(
+  report: ClaudeAutoMemoryReport,
+): unknown {
+  if (report.envValue !== undefined) return report.envValue;
+  for (const layer of report.layers) {
+    if (layer.status === 'set') return layer.value;
+  }
+  return true;
+}
+
+/**
+ * Auto-memory warnings for `--check` (and for an opted-in write): the
+ * sources that outrank the local file — the env override in either
+ * direction, a managed value, and the runtime-only sources that cannot be
+ * inspected — plus, for a consumer that never opted in, the notice that
+ * auto memory is on and which flag turns it off.
+ */
+export function claudeAutoMemoryWarnings(
+  report: ClaudeAutoMemoryReport,
+  optedIn: boolean,
+): string[] {
+  const warnings: string[] = [];
+  if (!optedIn && claudeAutoMemoryEffective(report) !== false) {
+    const effective =
+      report.envValue !== undefined ||
+      report.layers.some((layer) => layer.status === 'set')
+        ? pyRepr(claudeAutoMemoryEffective(report))
+        : 'unset — it defaults to true';
+    warnings.push(
+      'Claude Code auto memory is on for this checkout' +
+        ` (\`autoMemoryEnabled\` is ${effective}); it competes with the` +
+        ' configured Basic Memory routing. To turn it off for this' +
+        ' checkout only, opt in with' +
+        ' `setup_memory --project . --claude-skills' +
+        ' --claude-auto-memory off` — recorded in' +
+        ' .agents/memory/config.toml. The interactive /memory toggle' +
+        ' writes ~/.claude/settings.json and disables it in every' +
+        ' project',
+    );
+  }
+  if (report.envUnrecognized) {
+    warnings.push(
+      `${CLAUDE_AUTO_MEMORY_ENV}=${pyRepr(report.envRaw ?? '')} is not` +
+        ' a documented value (1/0, true/false, yes/no, on/off); its' +
+        ' effect on auto memory is undetermined',
+    );
+  } else if (report.envValue === true) {
+    warnings.push(
+      `${CLAUDE_AUTO_MEMORY_ENV}=${pyRepr(report.envRaw ?? '')} keeps` +
+        ' auto memory enabled for sessions in this environment; it' +
+        ` overrides \`autoMemoryEnabled: false\` in` +
+        ` ${CLAUDE_LOCAL_SETTINGS}`,
+    );
+  } else if (report.envValue === false) {
+    warnings.push(
+      `${CLAUDE_AUTO_MEMORY_ENV}=${pyRepr(report.envRaw ?? '')}` +
+        ' disables auto memory for sessions in this environment; it' +
+        ' overrides the settings files',
+    );
+  }
+  const managed = report.layers.find(
+    (layer) => layer.scope === CLAUDE_MANAGED_SETTINGS,
+  );
+  if (managed !== undefined) {
+    if (managed.status === 'unreadable') {
+      warnings.push(
+        `managed settings (${managed.scope}) cannot be inspected; a` +
+          ' managed `autoMemoryEnabled` value overrides' +
+          ` ${CLAUDE_LOCAL_SETTINGS}`,
+      );
+    } else if (managed.status === 'set') {
+      warnings.push(
+        `managed settings (${managed.scope}) sets \`autoMemoryEnabled\`` +
+          ` to ${pyRepr(managed.value)}; it overrides` +
+          ` ${CLAUDE_LOCAL_SETTINGS}` +
+          (managed.value === true ? ' — auto memory stays enabled' : ''),
+      );
+    }
+  }
+  warnings.push(
+    'runtime-only sources (`--settings`, `--setting-sources`) can set' +
+      ` \`autoMemoryEnabled\` above ${CLAUDE_LOCAL_SETTINGS} and cannot` +
+      ' be inspected',
+  );
+  return warnings;
 }
 
 /** Local-scope shadowing, user-scope duplicates and approval state. */
