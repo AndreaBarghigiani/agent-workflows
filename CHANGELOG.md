@@ -15,6 +15,10 @@ numbering restarts here.
 - `triage-issues`: a read-only issue-triage skill that answers what can be worked on right now and how much human involvement each issue needs. It supports overview and autonomous-only modes selected from the request, reads a Projects-status-field or label scheme from the consumer's `AGENTS.md` with a disclosed all-open-issues fallback, applies an evidence-backed three-tier rubric, and ships with a supporting reference containing safe inspection patterns, output examples, and consumer `AGENTS.md` examples.
 - `deliver-issue` now recognizes plan approval given explicitly in advance in the owner's request with stated limits, such as a scheduled task prompt. A material departure from those limits stops the issue and is reported rather than proceeding silently.
 
+### Changed
+
+- Memory-enabled consumers now tell agents in the always-loaded `AGENTS.md` block to save project decisions, findings and handoffs to Basic Memory, to report a note unsaved when Basic Memory is unavailable, and not to fall back to client-native memory. `setup_memory` recognizes the exact previous generated block as outdated, reports the repair in `--check`, and replaces only that block during normal setup and update while customized or malformed blocks still require reviewed migration.
+
 ## [0.2.1] - 2026-11-27
 
 ### Fixed

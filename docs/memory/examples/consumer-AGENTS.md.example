@@ -1,5 +1,5 @@
 <!-- agent-workflows:memory:start -->
 ## Development memory
 
-Read `.agents/memory/config.md` before using Basic Memory in this checkout.
+Save project decisions, findings, and handoffs to Basic Memory. Read `.agents/memory/config.md` before saving. If Basic Memory is unavailable, report the note as unsaved in the handoff and do not fall back to client-native memory.
 <!-- agent-workflows:memory:end -->

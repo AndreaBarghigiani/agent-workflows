@@ -68,9 +68,15 @@ revision in a separate checkout, without re-enabling automatic writes.
    to the retired shared skill under `.agent-workflows/.agents/skills/workflow-memory`.
    Preserve a regular file/directory or a link to another local implementation for
    separate review. Setup flags a leftover shared link instead of leaving it broken.
-2. Remove the old marked memory policy block from `AGENTS.md` and old prose requiring
-   a Stop hook, evidence wrapper or `workflow-memory-milestone`. Preserve other rules.
-   Setup refuses customized/legacy blocks rather than silently replacing them.
+2. Remove old prose requiring a Stop hook, evidence wrapper or
+   `workflow-memory-milestone`. Preserve other rules. Do not remove the exact
+   previous generated memory policy block — the marked `## Development memory`
+   block whose only instruction is to read `.agents/memory/config.md` before
+   using Basic Memory — because `setup_memory.ts` replaces it when run directly
+   or as the normal update follow-up; `--check` reports it as outdated and names
+   the repair. Customized or legacy marked blocks still need reviewed migration:
+   preserve owner intent, adjust or remove them explicitly, then rerun setup.
+   Setup refuses them rather than silently replacing them.
 3. Review a v2 routing example. Carry over the intended project and read scopes;
    choose the existing client-native MCP connection. No `backend` or `file_root`.
 4. Run setup from the consumer root:

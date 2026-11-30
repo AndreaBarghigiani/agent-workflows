@@ -392,6 +392,16 @@ search_projects = ["consumer", "shared-engineering"]
 related_projects = []
 mcp_server = "basic_memory"
 `;
+const PREVIOUS_MEMORY_BLOCK =
+  '<!-- agent-workflows:memory:start -->\n' +
+  '## Development memory\n\n' +
+  'Read `.agents/memory/config.md` before using Basic Memory in this checkout.\n' +
+  '<!-- agent-workflows:memory:end -->';
+const EXPECTED_MEMORY_BLOCK =
+  '<!-- agent-workflows:memory:start -->\n' +
+  '## Development memory\n\n' +
+  'Save project decisions, findings, and handoffs to Basic Memory. Read `.agents/memory/config.md` before saving. If Basic Memory is unavailable, report the note as unsaved in the handoff and do not fall back to client-native memory.\n' +
+  '<!-- agent-workflows:memory:end -->';
 
 function routingToml(clients?: string[]): string {
   if (clients === undefined) return ROUTING_TOML;
@@ -1677,6 +1687,48 @@ describe('FollowUpTests', () => {
       question.message.includes('both setup_memory commands'),
       question.message,
     );
+  });
+
+  test('test_update_setup_memory_followup_replaces_previous_policy_block', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const agents = join(ctx.project, 'AGENTS.md');
+    const prefix = '# Consumer rules\n\nowner prelude\n\n';
+    const suffix = '\n\nowner aftermath\n';
+    writeText(agents, prefix + PREVIOUS_MEMORY_BLOCK + suffix);
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    assert.ok(!stopCodes(document).includes('memory-review'));
+    const setup = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('setup_memory'),
+    );
+    assert.ok(setup, 'expected a setup_memory follow-up');
+    const runPlanned = (command: string) => {
+      const words = command.split(' ');
+      assert.equal(words[0], 'node');
+      return spawnSync(process.execPath, words.slice(1), {
+        cwd: ctx.project,
+        encoding: 'utf8',
+        env: ENV,
+      });
+    };
+    const installResult = runPlanned(document.install.command);
+    assert.equal(
+      installResult.status,
+      0,
+      installResult.stdout + installResult.stderr,
+    );
+    const installedAgents = readFileSync(agents, 'utf8');
+    assert.ok(installedAgents.includes(PREVIOUS_MEMORY_BLOCK));
+    const setupResult = runPlanned(setup.commands[0]);
+    assert.equal(setupResult.status, 0, setupResult.stdout + setupResult.stderr);
+    assert.equal(
+      readFileSync(agents, 'utf8'),
+      installedAgents.replace(PREVIOUS_MEMORY_BLOCK, EXPECTED_MEMORY_BLOCK),
+    );
+    const checkResult = runPlanned(setup.commands[1]);
+    assert.equal(checkResult.status, 0, checkResult.stdout + checkResult.stderr);
   });
 
   test('test_memory_setup_passes_share_config_when_memory_is_tracked', () => {
