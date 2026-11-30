@@ -61,6 +61,28 @@ function gitOk(root: string, ...args: string[]): string {
   return (result.stdout as string).trim();
 }
 
+function localConfigValues(root: string, key: string): string[] | null {
+  const result = spawnSync('git', [
+    '-C', root, 'config', '--local', '--get-all', '-z', key,
+  ], { encoding: 'utf8' });
+  if (result.status === 1) return null;
+  assert.equal(result.status, 0, result.stderr);
+  const values = (result.stdout as string).split('\0');
+  if (values.length && values[values.length - 1] === '') values.pop();
+  return values;
+}
+
+function setLocalConfig(root: string, key: string, value: string | null): void {
+  if (value === null) {
+    const result = spawnSync('git', [
+      '-C', root, 'config', '--local', '--unset-all', key,
+    ], { encoding: 'utf8' });
+    assert.ok(result.status === 0 || result.status === 5, result.stderr);
+  } else {
+    gitOk(root, 'config', '--local', key, value);
+  }
+}
+
 /**
  * The same read-only invocation the planner uses: no optional locks, no
  * lazy fetch and no fsmonitor hook, so observation alone never rewrites
@@ -485,6 +507,45 @@ describe('UpdatePlanTests', () => {
       questionCodes(document).sort(),
       ['claude-skills', 'delivery-profiles', 'memory-choice'],
     );
+  });
+
+  test('test_submodule_recurse_state_does_not_change_a_ready_plan', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    let baseline = '';
+    for (const value of [null, 'false']) {
+      setLocalConfig(ctx.project, 'submodule.recurse', value);
+      const before = readFileSync(join(ctx.project, '.git/config'));
+      const document = plan();
+      assert.equal(document.status, 'ready');
+      assert.deepEqual(document.stops, []);
+      assert.deepEqual(readFileSync(join(ctx.project, '.git/config')), before);
+      assert.deepEqual(
+        localConfigValues(ctx.project, 'submodule.recurse'),
+        value === null ? null : [value],
+      );
+      const serialized = JSON.stringify(document);
+      if (baseline === '') baseline = serialized;
+      else assert.equal(serialized, baseline);
+    }
+    const document = plan();
+    const runPlanned = (command: string) => {
+      const words = command.split(' ');
+      assert.equal(words[0], 'node');
+      return spawnSync(process.execPath, words.slice(1), {
+        cwd: ctx.project,
+        encoding: 'utf8',
+        env: ENV,
+      });
+    };
+    const installResult = runPlanned(document.install.command);
+    assert.equal(installResult.status, 0, installResult.stderr);
+    assert.deepEqual(
+      localConfigValues(ctx.project, 'submodule.recurse'),
+      ['true'],
+    );
+    const checkResult = runPlanned(document.install.check_command);
+    assert.equal(checkResult.status, 0, checkResult.stderr);
   });
 
   test('test_attached_branch_at_pin_is_a_note_not_a_stop', () => {

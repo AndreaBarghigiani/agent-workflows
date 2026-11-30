@@ -30,6 +30,31 @@ These are separate steps with separate purposes:
    Basic Memory. Skill links do not create routing, and routing does not prove
    client discovery or service access.
 
+The install step writes the clone-local `submodule.recurse=true` to the shared
+`.git/config` of a Git consumer; it is not staged, committed or written to
+`.gitmodules`, and another clone stays unset until install or update runs
+there. The setting applies to every submodule in the consumer. With Git 2.56,
+`pull`, `checkout`, `switch`, `reset`, `restore`, `fetch`, `grep`, `push` and
+`read-tree` recurse into initialized submodules. `clone` and `ls-files` do
+not, and neither does `git worktree add`; `branch` recurses only when
+`submodule.propagateBranches` is also enabled, which this install does not
+set. When `push.recurseSubmodules` is unset, push defaults to
+`--recurse-submodules=on-demand`, so it tries to publish a recorded submodule
+commit missing from the submodule remote. A recursive branch checkout without
+`--force` refuses when it would overwrite local changes in the submodule. A
+path checkout such as `git checkout <commit> -- <submodule>` can overwrite
+them without `--force`. `git reset --hard` can still overwrite them.
+Recursive `grep` still searches a dirty submodule. Commands that call fetch
+without their own `--no-recurse-submodules`, such as `git remote update`,
+recurse;
+`git -c submodule.recurse=0` is the one-command workaround.
+
+This setting does not initialize or move a submodule checkout. A fresh clone
+or newly added worktree can still need one `git submodule update --init`, and
+a checkout already behind the recorded gitlink still needs one
+`git submodule update`. Each worktree has its own submodule checkout, so a
+pull in one worktree moves only that worktree's submodule.
+
 Each checkout has its own links and local routing. A clean clone can initialize
 the pin and repeat the consumer's selected setup; it should not copy credentials
 or client-local configuration from another checkout.

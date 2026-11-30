@@ -378,6 +378,35 @@ git clone --recurse-submodules <consumer-repository-url>
 git submodule update --init --recursive
 ```
 
+A successful install, or the install write in an accepted update, finishes by
+setting the clone-local `submodule.recurse=true` in the consumer's shared
+`.git/config`. `--check` verifies that exact local value without writing Git
+configuration. With Git 2.56:
+
+- `pull`, `checkout`, `switch`, `reset`, `restore`, `fetch`, `grep`, `push`
+  and `read-tree` recurse into initialized submodules.
+- `clone` and `ls-files` do not recurse, and neither does `git worktree add`.
+  `branch` recurses only when `submodule.propagateBranches` is also enabled;
+  this installation does not set that policy.
+- When `push.recurseSubmodules` is unset, `push` defaults to
+  `--recurse-submodules=on-demand`: a push tries to publish a submodule commit
+  the consumer records when that commit is not already on the submodule
+  remote.
+- A recursive branch checkout without `--force` refuses when it would
+  overwrite local changes in the submodule. A path checkout such as
+  `git checkout <commit> -- <submodule>` can overwrite them without
+  `--force`. `git reset --hard` can still overwrite them. Recursive `grep`
+  still searches a dirty submodule.
+- Commands that call `fetch` without their own `--no-recurse-submodules`,
+  such as `git remote update`, recurse. Use `git -c submodule.recurse=0` for
+  a one-command workaround.
+
+The setting does not initialize or move a submodule checkout. A fresh clone
+and a newly added worktree can still need one `git submodule update --init`;
+a checkout already behind the recorded gitlink still needs one
+`git submodule update`. Each worktree has its own submodule checkout, so a
+pull in one worktree moves only that worktree's submodule.
+
 To adopt another reviewed revision, use
 [`update-agent-workflows`](.agents/skills/update-agent-workflows/SKILL.md) to
 inspect the consumer and resolve the target. It compares installed managed
@@ -437,6 +466,12 @@ service. Routine updates do not create or change schema notes. Avoid automatic
 | `.agents/memory/connections.json` | Ownership of helper-written entries. | Ignored; helper-managed, never evidence of permission for remote writes. |
 | Machine connection profile | Endpoint and authentication variable name. | Owner-managed outside the checkout; never committed. |
 | Client MCP settings | Connection and authentication. | Managed locally by the client; without the project-connection opt-in, the install and memory helpers never edit them. `setup-basic-memory` changes one only with explicit authorization. |
+
+`submodule.recurse=true` is clone state in the shared `.git/config`. It is not
+staged, committed or written to `.gitmodules`; another clone stays unset until
+install or update runs there. The setting applies to every submodule in the
+consumer, not only `.agent-workflows`, while each worktree keeps its own
+submodule checkout.
 
 `.gitignore` only affects untracked files. Setup never stages or commits. Shared notes persist in Basic Memory, not the consumer repository. Existing old queues and evidence are retained for reviewed migration, not used by the native flow.
 
