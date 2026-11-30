@@ -272,13 +272,14 @@ memory is on together with the opt-in command. An unrecognized
 
 Anthropic documents the setting, its precedence, and the environment
 override. The minimum Claude Code version for the setting is undocumented.
-In disposable checkouts, Claude Code 2.1.332 and a direct Agent SDK 0.3.332
-session each reported no auto-memory directory with the setting off and
-created no memory files. With the key absent, both controls reported a
-directory and created a note and its index. These observations use session
-reports and filesystem checks. Whether Claude removes the auto-memory
-section from the system prompt remains unconfirmed. The SDK probe used the
-Claude Code preset directly, so T3's host-specific behavior remains unverified.
+In disposable checkouts, Claude Code 2.1.332 reported no auto-memory
+directory with the setting off, both from the CLI and in T3 Code. A direct
+Agent SDK 0.3.332 session using the Claude Code preset gave the same result.
+Filesystem checks confirmed no memory files in the opt-out runs. With the
+key absent, all three controls reported a directory and created a note and
+its index. These observations use session reports and filesystem checks.
+Whether Claude removes the entire auto-memory section from the system
+prompt remains unconfirmed.
 
 ### Fresh-session read evidence
 
