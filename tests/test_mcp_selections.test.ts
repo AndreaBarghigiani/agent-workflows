@@ -13,6 +13,7 @@ import {
   readSelections,
   selectionKey,
   validateSelections,
+  withCatalogSelection,
   withDeclinedSelection,
   writeSelections,
 } from '../scripts/mcp_selections.ts';
@@ -97,6 +98,41 @@ test('schema v2 accepts remote personal services and t3 as a deferred target', (
   };
   assert.equal(validator(document), true, JSON.stringify(validator.errors, null, 2));
   assert.deepEqual(validateSelections(document), document);
+});
+
+test('schema v3 records declined catalog recipes machine-locally', () => {
+  const document = {
+    version: 3,
+    declined: {},
+    personal: {},
+    catalog: {
+      polypane: { disposition: 'declined' },
+      paper: { disposition: 'declined' },
+    },
+  };
+  assert.equal(validator(document), true, JSON.stringify(validator.errors, null, 2));
+  assert.deepEqual(validateSelections(document), document);
+
+  const upgraded = withCatalogSelection(
+    {
+      version: 2,
+      declined: {},
+      personal: {},
+    },
+    'polypane',
+    'declined',
+  );
+  assert.equal(upgraded.version, 3);
+  assert.deepEqual(upgraded.catalog, { polypane: { disposition: 'declined' } });
+  assert.equal(validator(JSON.parse(JSON.stringify(upgraded))), true);
+
+  for (const invalid of [
+    { version: 3, declined: {}, personal: {}, catalog: { polypane: { disposition: 'ignore' } } },
+    { version: 3, declined: {}, personal: {}, catalog: { Polypane: { disposition: 'declined' } } },
+  ]) {
+    assert.equal(validator(invalid), false, JSON.stringify(invalid));
+    assert.throws(() => validateSelections(invalid), ValueError);
+  }
 });
 
 test('schema v1 keeps personal services stdio-only and checkout-client-only', () => {
