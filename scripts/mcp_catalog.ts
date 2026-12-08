@@ -35,11 +35,11 @@ import { ValueError } from './lib/pyerrors.ts';
 import { pyJson } from './lib/pyjson.ts';
 import { readText } from './lib/pyio.ts';
 
-export const CATALOG_VERSION = 1;
-export const CATALOG_REPORT_KIND = 'mcp-catalog-report';
-export const ACTIVATION_KIND = 'mcp-catalog-activation';
-export const ACTIVATION_VERSION = 1;
-export const CATALOG_PATH = 'docs/mcp-catalog.json';
+const CATALOG_VERSION = 1;
+const CATALOG_REPORT_KIND = 'mcp-catalog-report';
+const ACTIVATION_KIND = 'mcp-catalog-activation';
+const ACTIVATION_VERSION = 1;
+const CATALOG_PATH = 'docs/mcp-catalog.json';
 
 const SERVICE_ID = /^[a-z][a-z0-9-]*$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -431,13 +431,13 @@ function resolveExecutableToken(
 ): string | null {
   const expanded = expandInstallPath(token, options.env, options.home);
   if (isAbsolute(expanded) || expanded.includes('/') || expanded.includes('\\')) {
-    return executableFile(expanded, options.platform) ? expanded : null;
+    return executableFile(expanded, options.platform) ? resolve(expanded) : null;
   }
   for (const directory of (options.env.PATH ?? '').split(delimiter).filter((part) => part.length > 0)) {
     const candidate = join(directory, token);
-    if (executableFile(candidate, options.platform)) return candidate;
+    if (executableFile(candidate, options.platform)) return resolve(candidate);
     if (options.platform === 'win32' && executableFile(`${candidate}.exe`, options.platform)) {
-      return `${candidate}.exe`;
+      return resolve(`${candidate}.exe`);
     }
   }
   return null;
@@ -767,21 +767,19 @@ function validateClientOverride(
   template: string | undefined,
   args: string[] | undefined,
 ): string[] | null {
-  if (template === undefined) return null;
   if (args === undefined) return null;
-  const placeholder = template.match(/^(.*?)<[^>]+>(.*?)$/);
-  if (placeholder !== null) {
-    const [prefix, suffix] = [placeholder[1], placeholder[2]];
-    const matches = args.filter((arg) => arg.startsWith(prefix) && arg.endsWith(suffix) && arg.length > prefix.length + suffix.length);
-    const unresolved = matches.some((arg) => {
-      const supplied = arg.slice(prefix.length, arg.length - suffix.length);
-      return supplied.startsWith('<') && supplied.endsWith('>');
-    });
-    if (matches.length === 0 || unresolved) {
-      throw new ValueError(
-        `client_args for ${recipe.id}/${client} must replace the owner-supplied vendor argument template ${JSON.stringify(template)}`,
-      );
-    }
+  const placeholder = template?.match(/^(.*?)<[^>]+>(.*?)$/);
+  if (!placeholder) {
+    throw new ValueError(`client_args for ${recipe.id}/${client} requires a vendor argument template`);
+  }
+  const [, prefix, suffix] = placeholder;
+  const [arg] = args;
+  const supplied = arg?.slice(prefix.length, arg.length - suffix.length);
+  if (args.length !== 1 || !arg.startsWith(prefix) || !arg.endsWith(suffix)
+      || !supplied || /[<>]/.test(supplied)) {
+    throw new ValueError(
+      `client_args for ${recipe.id}/${client} must replace the owner-supplied vendor argument template ${JSON.stringify(template)}`,
+    );
   }
   return [...args];
 }
@@ -802,8 +800,8 @@ function personalSelection(
       throw new ValueError(`catalog recipe ${JSON.stringify(recipe.id)} does not support client ${JSON.stringify(clientName)}`);
     }
     if (spec.status === 'ready') {
-      const override = decision.client_args?.[clientName];
-      clients[client] = { args: override !== undefined ? [...override] : [...spec.args] };
+      validateClientOverride(recipe, clientName, undefined, decision.client_args?.[clientName]);
+      clients[client] = { args: [...spec.args] };
       activated.push(clientName);
       continue;
     }

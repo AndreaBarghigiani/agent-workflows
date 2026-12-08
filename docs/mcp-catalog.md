@@ -129,6 +129,10 @@ Activation outcomes are bounded:
   `configure-mcp plan` / `apply` sequence, and the deferred T3 target remains
   owned by issue #23.
 
+If the manifest write succeeds and the selections write fails, remove the
+already-declared project recipe from the decisions and review a fresh preview
+before retrying the remaining selections.
+
 Install and update never read or apply the catalog. They do not install host
 applications, create MCP selections, create or populate manifests from catalog
 recipes, or activate MCP services.

@@ -469,38 +469,29 @@ test('missing stdio executables keep activation pending and an invalid owner ove
   assert.match((paperReport?.pending_reasons as string[]).join('\n'), /https:\/\/paper\.design\/downloads/);
   assert.deepEqual((missingPreview.selections as Record<string, unknown>).json_diff, []);
 
-  assert.throws(
-    () => buildCatalogActivation({
-      root,
-      decisions: decisions([{
-        id: 'polypane',
-        clients: ['codex'],
-        executable: executable(join(emptyHome, 'bin', 'polypane')),
-        client_args: { codex: ['--wrong=codex'] },
-      }]),
-      selections: emptySelections(),
-      platform: 'linux',
-      env: { PATH: '' },
-      home: emptyHome,
-    }),
-    /argument template/,
-  );
-  assert.throws(
-    () => buildCatalogActivation({
-      root,
-      decisions: decisions([{
-        id: 'polypane',
-        clients: ['codex'],
-        executable: executable(join(emptyHome, 'bin', 'polypane')),
-        client_args: { codex: ['--client=<id>'] },
-      }]),
-      selections: emptySelections(),
-      platform: 'linux',
-      env: { PATH: '' },
-      home: emptyHome,
-    }),
-    /must replace/,
-  );
+  for (const [client, args] of [
+    ['codex', ['--wrong=codex']],
+    ['codex', ['--client=<id>']],
+    ['codex', ['--client=codex-verified', '--extra']],
+    ['claude', ['--anything']],
+  ] as const) {
+    assert.throws(
+      () => buildCatalogActivation({
+        root,
+        decisions: decisions([{
+          id: 'polypane',
+          clients: [client],
+          executable: executable(join(emptyHome, 'bin', 'polypane')),
+          client_args: { [client]: [...args] },
+        }]),
+        selections: emptySelections(),
+        platform: 'linux',
+        env: { PATH: '' },
+        home: emptyHome,
+      }),
+      /argument template/,
+    );
+  }
 });
 
 test('apply writes the reviewed project and machine-local outcomes, then stale digests refuse', () => {
