@@ -207,8 +207,8 @@ review inputs offline, and the agent performs any approved writes itself:
    consumes agent-fed machine state instead of checkout files. Project
    scope is the default write scope; environment scope is explicit only.
    Output is redacted: credential values, opaque stored values, captured
-   endpoint hosts, machine-local private endpoints, local paths and stdio
-   argv never appear. The plan binds a canonical recursive
+   endpoint hosts, private machine-local endpoints, command paths and
+   stdio argv never appear. The plan includes the checkout path for target binding and a canonical recursive
    object-key-normalized digest of both scope maps, the verified
    environment, registered project, checkout, write scope, resolution-input
    digests and the ordered actions.
@@ -220,12 +220,15 @@ review inputs offline, and the agent performs any approved writes itself:
    may be added or changed. Stale inputs — a changed capture, mapping,
    machine descriptor, inventory or identity — prevent writes: discard and
    re-read.
-5. **Gate and reconstruct (agent, offline/private).** Before the first
-   write, run `t3-verify` with the approved baseline capture as both
-   `--baseline-state` and `--observed-state`. Continue only when the verdict
-   is `resume` with `confirmed_prefix` exactly `0`; every later resumption
-   requires a fresh `t3-verify` and may use only the confirmed
-   `remaining_actions` it returns, in order. The verdict deliberately carries
+5. **Gate and reconstruct (agent).** After approval and immediately before
+   the first write, re-resolve the approved target and re-read both the
+   environment and project server maps into a fresh capture. Run `t3-verify`
+   with the original approved capture as `--baseline-state` and the fresh
+   capture as `--observed-state`. Continue only on `resume` with
+   `confirmed_prefix` exactly `0`. A `complete` verdict needs no write.
+   Otherwise stop before any write. Every later resumption also requires
+   fresh reads of both scopes and a new `t3-verify` verdict. Use only its
+   confirmed `remaining_actions`, in order. The verdict deliberately carries
    redacted work orders, never resolved local payloads. For each remaining
    action use its service, registration, scope, `local_config_ref` and
    `command_ref` as references only. Re-read the exact owner-reviewed machine
