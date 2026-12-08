@@ -208,7 +208,7 @@ test('tracked or unignored checkout files make personal registration unsupported
   assert.equal(existsSync(join(root, '.agents/mcp-personal.json')), false);
 });
 
-test('Paper-style remote OAuth entries are planned without tokens and T3 remains deferred', () => {
+test('Paper-style remote OAuth entries are planned without tokens while T3 stays agent-led', () => {
   const base = temp();
   const root = rootWithIgnores(base);
   const docs = {
@@ -231,7 +231,7 @@ test('Paper-style remote OAuth entries are planned without tokens and T3 remains
   const plan = build(root, docs, ['paper-remote'], ['claude', 'codex', 'opencode']);
   const text = JSON.stringify(plan, (_, value) => value instanceof Map ? Object.fromEntries(value) : value);
   assert.equal(text.includes('paper.example.test'), false);
-  assert.match(text, /deferred to issue #23/);
+  assert.match(text, /select t3 alone for the offline project-scoped T3 plan/);
   confirmedApply(plan, docs);
   const claude = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8'));
   assert.deepEqual(claude.mcpServers['paper-remote'], {
