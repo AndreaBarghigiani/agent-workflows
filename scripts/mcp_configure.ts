@@ -567,9 +567,14 @@ export const CLIENT_PATHS: Record<string, string> = {
 export const CLAUDE_SETTINGS = '.claude/settings.local.json';
 
 export const LOCAL_CONFIG_REF_PREFIX = '<local_config_ref:';
+export const COMMAND_REF_PREFIX = '<command_ref:';
 
 export function localConfigRefPlaceholder(ref: string): string {
   return `${LOCAL_CONFIG_REF_PREFIX}${ref}>`;
+}
+
+export function commandRefPlaceholder(ref: string): string {
+  return `${COMMAND_REF_PREFIX}${ref}>`;
 }
 
 /** Whether any lexical component below `root` (or the whole outside path) is a symlink. */
@@ -726,6 +731,7 @@ export function inspectDestination(
   let tracked: boolean | null = null;
   let ignored: boolean | null = null;
   let ignoreSource: string | null = null;
+  let ignoreSourceTracked: boolean | null = null;
   if (insideCheckout && resolved !== null) {
     if (inGitRepo !== true) {
       gitStatus = 'not-git';
@@ -740,6 +746,14 @@ export function inspectDestination(
         if (ignored) {
           const source = check.stdout.split(':', 1)[0] ?? '';
           ignoreSource = redactedIgnoreSource(source, resolvedRoot);
+          if (
+            ignoreSource !== 'global-exclude' &&
+            ignoreSource !== '.git/info/exclude'
+          ) {
+            ignoreSourceTracked =
+              runGit(resolvedRoot, ['ls-files', '--error-unmatch', '--', ignoreSource])
+                .status === 0;
+          }
         }
       }
       gitStatus = tracked ? 'tracked' : ignored ? 'ignored' : 'untracked';
@@ -775,8 +789,15 @@ export function inspectDestination(
       reason =
         `destination ${destination} is only ignored by a global Git ` +
         "excludes file, not this repository's .gitignore; generated files " +
-        'containing machine-local values must be ignored inside the ' +
-        'repository (including on a fresh checkout) — refusing — no files written';
+        'containing machine-local values must be ignored in a repository ' +
+        '.gitignore (so fresh checkouts inherit it) — refusing — no files written';
+    } else if (gitStatus === 'ignored' && ignoreSource === '.git/info/exclude') {
+      allowed = false;
+      reason =
+        `destination ${destination} is only ignored by .git/info/exclude, ` +
+        "not this repository's .gitignore; generated files containing " +
+        'machine-local values must be ignored in a repository .gitignore ' +
+        '(so fresh checkouts inherit it) — refusing — no files written';
     }
   }
 
@@ -796,6 +817,7 @@ export function inspectDestination(
     ['tracked', tracked],
     ['ignored', ignored],
     ['ignore_source', ignoreSource],
+    ['ignore_source_tracked', ignoreSourceTracked],
     ['allowed', allowed],
     ['reason', reason],
   ]);
@@ -873,6 +895,7 @@ export function evaluateExternalProposal(
     ['client', proposal.client],
     ['destination', destination],
     ['verified_evidence', proposal.verified_evidence],
+    ['machine_local', proposal.machine_local === true],
     ['redacted_summary', proposal.redacted_summary ?? null],
     [
       'states',
@@ -3784,6 +3807,47 @@ function endpointField(client: string): string {
   return client === 'antigravity' ? 'serverUrl' : 'url';
 }
 
+/** The machine-local stdio command reference declared by a service, if any. */
+function serviceCommandRef(service: Dict): string | null {
+  const connection = dictGetOr(service, 'connection', null);
+  if (!isDict(connection)) return null;
+  const ref = dictGet(connection, 'command_ref');
+  return dictGet(connection, 'type') === 'stdio' && typeof ref === 'string'
+    ? ref
+    : null;
+}
+
+/** Whether any command token carries a machine-specific path or URL. */
+function commandHasMachinePath(command: unknown): boolean {
+  if (!Array.isArray(command)) return false;
+  return command.some(
+    (part) =>
+      typeof part === 'string' &&
+      (isAbsolute(part) ||
+        part.startsWith('~') ||
+        part.includes('/') ||
+        part.includes('\\') ||
+        part.includes('://')),
+  );
+}
+
+/** Redact path-bearing stdio command_ref entries behind a placeholder. */
+function redactCommandRefEntry(
+  translated: Dict,
+  ref: string,
+  client: string,
+): Dict {
+  const redacted = pyDeepCopy(translated) as Dict;
+  const placeholder = commandRefPlaceholder(ref);
+  if (client === 'opencode') {
+    dictSet(redacted, 'command', [placeholder]);
+  } else {
+    dictSet(redacted, 'command', placeholder);
+    if (dictHas(redacted, 'args')) dictDel(redacted, 'args');
+  }
+  return redacted;
+}
+
 /** Replace a private endpoint in a translated entry with its plan placeholder. */
 function redactLocalConfigRefEntry(
   translated: Dict | null,
@@ -3818,14 +3882,33 @@ function fillTranslation(
     sourceRaw,
     source,
   );
-  const [plannedEntry, localConfigRef] = redactLocalConfigRefEntry(
+  let [plannedEntry, localConfigRef] = redactLocalConfigRefEntry(
     translated,
     service,
     client,
   );
+  let commandRef: string | null = null;
+  let machineLocal = localConfigRef !== null;
+  const declaredCommandRef = serviceCommandRef(service);
+  if (plannedEntry !== null && declaredCommandRef !== null) {
+    machineLocal = true;
+    if (commandHasMachinePath(dictGet(resolved, 'command'))) {
+      commandRef = declaredCommandRef;
+      plannedEntry = redactCommandRefEntry(
+        plannedEntry,
+        declaredCommandRef,
+        client,
+      );
+    }
+  }
   dictSet(action, 'entry', plannedEntry);
   if (localConfigRef !== null) {
     dictSet(action, 'local_config_ref', localConfigRef);
+  }
+  if (commandRef !== null) {
+    dictSet(action, 'command_ref', commandRef);
+  }
+  if (machineLocal) {
     dictSet(action, 'machine_local', true);
   }
   (dictGet(action, 'diagnostics') as string[]).push(...diagnostics);
@@ -3894,6 +3977,7 @@ function planAction(
     ['resolution', null],
     ['applied', false],
     ['local_config_ref', null],
+    ['command_ref', null],
     ['machine_local', false],
     [
       'states',
@@ -4268,6 +4352,95 @@ function rememberDestination(plan: Dict, rel: string, destination: Dict): void {
   }
 }
 
+function evaluatePlanExternalProposals(
+  resolvedRoot: string,
+  external: unknown,
+  home: string | undefined,
+  plan: Dict,
+): void {
+  if (external === undefined) return;
+  if (!Array.isArray(external)) {
+    throw new ValueError(
+      'external proposals input must be a JSON list of proposal objects',
+    );
+  }
+  const evaluated: Dict[] = [];
+  for (let idx = 0; idx < external.length; idx += 1) {
+    const raw = external[idx];
+    if (!isDict(raw)) {
+      throw new ValueError(
+        `external proposal at index ${idx} must be a JSON object`,
+      );
+    }
+    const client = dictGet(raw, 'client');
+    const service = dictGet(raw, 'service');
+    const destination = dictGet(raw, 'destination');
+    if (
+      typeof client !== 'string' ||
+      !client ||
+      typeof service !== 'string' ||
+      !service ||
+      typeof destination !== 'string' ||
+      !destination
+    ) {
+      throw new ValueError(
+        `external proposal at index ${idx} must include non-empty string 'client', 'service', and 'destination'`,
+      );
+    }
+    const scopeLabel = dictGet(raw, 'scope_label');
+    const verifiedEvidence = dictGet(raw, 'verified_evidence');
+    const machineLocal = dictGet(raw, 'machine_local');
+    const redactedSummary = dictGet(raw, 'redacted_summary');
+    if (
+      (scopeLabel !== undefined && scopeLabel !== null && typeof scopeLabel !== 'string') ||
+      (verifiedEvidence !== undefined &&
+        verifiedEvidence !== null &&
+        typeof verifiedEvidence !== 'string') ||
+      (machineLocal !== undefined &&
+        machineLocal !== null &&
+        typeof machineLocal !== 'boolean') ||
+      (redactedSummary !== undefined &&
+        redactedSummary !== null &&
+        typeof redactedSummary !== 'string')
+    ) {
+      throw new ValueError(
+        `external proposal at index ${idx} has invalid optional field types`,
+      );
+    }
+    const verdict = evaluateExternalProposal(
+      resolvedRoot,
+      {
+        client,
+        service,
+        destination,
+        scope_label: typeof scopeLabel === 'string' ? scopeLabel : undefined,
+        verified_evidence:
+          typeof verifiedEvidence === 'string' ? verifiedEvidence : undefined,
+        machine_local:
+          typeof machineLocal === 'boolean' ? machineLocal : undefined,
+        redacted_summary:
+          typeof redactedSummary === 'string' ? redactedSummary : undefined,
+      },
+      { home },
+    );
+    const destInfo = dictGet(verdict, 'destination');
+    if (isDict(destInfo)) {
+      const resolvedRel = dictGet(destInfo, 'resolved');
+      const key =
+        typeof resolvedRel === 'string' && resolvedRel ? resolvedRel : destination;
+      rememberDestination(plan, key, destInfo);
+    }
+    if (dictGet(verdict, 'allowed') !== true) {
+      const reason = dictGet(verdict, 'reason');
+      if (typeof reason === 'string' && reason) {
+        appendDiagnostic(plan, reason);
+      }
+    }
+    evaluated.push(verdict);
+  }
+  dictSet(plan, 'external_proposals', evaluated);
+}
+
 /**
  * Redacted, data-only plan for aligning the selected services.
  *
@@ -4288,7 +4461,12 @@ export function buildPlan(
   root: string,
   mapping: unknown,
   selections: unknown,
-  options: { machine?: Dict; clients?: readonly string[] } = {},
+  options: {
+    machine?: Dict;
+    clients?: readonly string[];
+    external?: unknown[];
+    home?: string;
+  } = {},
 ): Dict {
   const resolvedRoot = resolvePath(root);
   const machine = isDict(options.machine)
@@ -4324,6 +4502,7 @@ export function buildPlan(
     ['manifest', manifestInfo],
     ['files', new Map<string, unknown>()],
     ['destinations', new Map<string, unknown>()],
+    ['external_proposals', [] as Dict[]],
     ['actions', [] as Dict[]],
     ['diagnostics', [] as string[]],
     ['prerequisites', clients.includes('codex') ? [CODEX_TRUST_NOTE] : []],
@@ -4343,6 +4522,7 @@ export function buildPlan(
       inspectDestination(resolvedRoot, CLAUDE_SETTINGS, { inGitRepo }),
     );
   }
+  evaluatePlanExternalProposals(resolvedRoot, options.external, options.home, plan);
   if (dictGet(manifestInfo, 'present') !== true) {
     (dictGet(plan, 'diagnostics') as string[]).push(
       'no readable .agents/mcp-requirements.json; selections cannot be' +
@@ -4406,22 +4586,19 @@ export function buildPlan(
       } else if (machineLocal && inGitRepo) {
         const gitStatus = dictGet(destination, 'git_status');
         const ignoreSource = dictGet(destination, 'ignore_source');
-        if (
-          gitStatus === 'tracked' ||
-          gitStatus === 'untracked' ||
-          (gitStatus === 'ignored' && ignoreSource === 'global-exclude')
-        ) {
+        const ignoreSourceTracked = dictGet(destination, 'ignore_source_tracked');
+        if (dictGet(destination, 'allowed') !== true) {
           const message =
             (dictGet(destination, 'reason') as string | null) ??
             `destination ${dictGet(action, 'file')} cannot carry machine-local values`;
           appendDiagnostic(action, message);
           appendDiagnostic(plan, message);
-        } else if (gitStatus === 'ignored' && ignoreSource === '.git/info/exclude') {
+        } else if (gitStatus === 'ignored' && ignoreSourceTracked === false) {
           appendDiagnostic(
             action,
-            `destination ${dictGet(action, 'file')} is ignored through ` +
-              '.git/info/exclude, which does not travel to fresh clones; ' +
-              'use a tracked repository .gitignore rule instead',
+            `destination ${dictGet(action, 'file')} is ignored by untracked ` +
+              `${ignoreSource}; commit ${ignoreSource} so fresh checkouts ` +
+              'inherit the ignore rule',
           );
         }
       }
@@ -4712,6 +4889,77 @@ function validateLocalConfigRef(action: Dict): void {
   }
 }
 
+const EXTERNAL_PROPOSAL_STATUSES = new Set([
+  'proposed',
+  'unverified',
+  'rejected-outside-checkout',
+  'rejected-git-boundary',
+  'use-helper',
+]);
+
+function validateCommandRef(action: Dict): void {
+  const ref = dictGet(action, 'command_ref');
+  const hasRef =
+    dictHas(action, 'command_ref') && ref !== null && ref !== undefined;
+  if (hasRef && (typeof ref !== 'string' || ref.length === 0)) {
+    throw malformed("'command_ref' must be a non-empty string");
+  }
+  const entry = dictGet(action, 'entry');
+  if (!isDict(entry)) return;
+  const client = dictGet(action, 'client');
+  const command = dictGet(entry, 'command');
+  const args = dictGet(entry, 'args');
+  if (hasRef && typeof ref === 'string') {
+    const placeholder = commandRefPlaceholder(ref);
+    if (client === 'opencode') {
+      if (
+        !Array.isArray(command) ||
+        command.length !== 1 ||
+        command[0] !== placeholder
+      ) {
+        throw malformed(
+          `command for command_ref ${pyStrRepr(ref)} must be its redacted placeholder`,
+        );
+      }
+    } else if (command !== placeholder || dictHas(entry, 'args')) {
+      throw malformed(
+        `command for command_ref ${pyStrRepr(ref)} must be its redacted placeholder without args`,
+      );
+    }
+    return;
+  }
+  const commandParts = Array.isArray(command)
+    ? command
+    : typeof command === 'string'
+      ? [command]
+      : [];
+  const argParts = Array.isArray(args) ? args : [];
+  for (const part of [...commandParts, ...argParts]) {
+    if (typeof part === 'string' && part.includes(COMMAND_REF_PREFIX)) {
+      throw malformed(
+        'command carries a command_ref placeholder without a matching action command_ref',
+      );
+    }
+  }
+}
+
+function validateExternalProposals(planDict: Dict): void {
+  if (!dictHas(planDict, 'external_proposals')) return;
+  const proposals = dictGet(planDict, 'external_proposals');
+  if (!Array.isArray(proposals)) {
+    throw malformed("'external_proposals' must be a list");
+  }
+  for (const proposal of proposals) {
+    if (
+      !isDict(proposal) ||
+      !EXTERNAL_PROPOSAL_STATUSES.has(dictGet(proposal, 'status') as string) ||
+      typeof dictGet(proposal, 'allowed') !== 'boolean'
+    ) {
+      throw malformed('bad external_proposals record');
+    }
+  }
+}
+
 function validatePlan(plan: unknown): void {
   if (
     !isDict(plan) ||
@@ -4730,6 +4978,7 @@ function validatePlan(plan: unknown): void {
   if (typeof dictGet(planDict, 'confirmed') !== 'boolean') {
     throw malformed("'confirmed' must be a boolean");
   }
+  validateExternalProposals(planDict);
   const files = dictGet(planDict, 'files');
   if (!isDict(files)) {
     throw malformed("'files' must be a mapping");
@@ -4807,6 +5056,7 @@ function validatePlan(plan: unknown): void {
       );
     }
     validateLocalConfigRef(action);
+    validateCommandRef(action);
     const nameProblem = registrationNameProblem(
       dictGet(action, 'registration'),
     );
@@ -5750,6 +6000,68 @@ function localConfigWriteEntry(action: Dict, machine?: Dict): Dict {
   return resolved;
 }
 
+/** Resolve a redacted stdio command_ref for writing without mutating the plan. */
+function commandRefWriteEntry(action: Dict, machine?: Dict): Dict {
+  const ref = dictGet(action, 'command_ref');
+  const service = dictGet(action, 'service');
+  const client = dictGet(action, 'client');
+  if (typeof ref !== 'string') {
+    throw new ValueError(
+      `service ${pyStrRepr(service as string)} on ${client} is machine-local ` +
+        'but carries no command_ref; refusing — no files written',
+    );
+  }
+  const localRefs = isDict(machine as Dict)
+    ? dictGetOr(machine as Dict, 'local_config_refs', null)
+    : null;
+  const details = isDict(localRefs) ? dictGetOr(localRefs, ref, null) : null;
+  const rawCommand = isDict(details) ? dictGet(details, 'command') : null;
+  let command: string[] | null = null;
+  if (typeof rawCommand === 'string' && rawCommand.length > 0) {
+    command = [rawCommand];
+  } else if (
+    Array.isArray(rawCommand) &&
+    rawCommand.length > 0 &&
+    rawCommand.every((part) => typeof part === 'string' && part.length > 0)
+  ) {
+    command = rawCommand as string[];
+  }
+  if (command === null) {
+    throw new ValueError(
+      `command_ref ${pyStrRepr(ref)} requires --machine with a valid ` +
+        'command; refusing — no files written',
+    );
+  }
+  if (client !== 'antigravity') {
+    const refusals = credentialArgs(
+      command,
+      machine ?? (new Map<string, unknown>() as Dict),
+    );
+    if (refusals.length) {
+      throw new ValueError(
+        `command_ref ${pyStrRepr(ref)} carries unsafe arguments (${refusals.join('; ')}); ` +
+          'refusing — no files written',
+      );
+    }
+  }
+  const entry = dictGet(action, 'entry');
+  if (!isDict(entry)) {
+    throw new ValueError(
+      `command_ref ${pyStrRepr(ref)} carries no translated entry; ` +
+        'refusing — no files written',
+    );
+  }
+  const resolved = pyDeepCopy(entry) as Dict;
+  if (client === 'opencode') {
+    dictSet(resolved, 'command', [...command]);
+  } else {
+    dictSet(resolved, 'command', command[0]);
+    if (command.length > 1) dictSet(resolved, 'args', command.slice(1));
+    else if (dictHas(resolved, 'args')) dictDel(resolved, 'args');
+  }
+  return resolved;
+}
+
 /**
  * Execute a confirmed plan; refuses the whole plan before any write.
  *
@@ -5848,13 +6160,63 @@ export function apply(
     if (dictGet(action, 'client') === 'claude') requireCheckout(CLAUDE_SETTINGS);
   }
 
+  const externalProposals = dictGetOr(
+    planDict,
+    'external_proposals',
+    [],
+  ) as unknown[];
+  const externalDeferred: Dict[] = [];
+  for (const proposal of externalProposals) {
+    if (!isDict(proposal)) continue;
+    if (dictGet(proposal, 'allowed') !== true) {
+      const client = dictGetOr(proposal, 'client', 'external');
+      const reason = dictGet(proposal, 'reason');
+      throw new ValueError(
+        'plan contains rejected or unverified outside-helper proposal for ' +
+          `${pyRepr(client)}${typeof reason === 'string' && reason ? ` (${reason})` : ''}; ` +
+          'resolve or remove it before applying — refusing — no files written',
+      );
+    }
+    const destInfo = dictGet(proposal, 'destination');
+    const destPath = isDict(destInfo)
+      ? (dictGet(destInfo, 'destination') as string | null)
+      : null;
+    if (typeof destPath === 'string' && destPath) {
+      const checked = requireCheckout(
+        destPath,
+        dictGet(proposal, 'machine_local') === true,
+      );
+      if (dictGet(checked, 'allowed') !== true) {
+        throw new ValueError(
+          (dictGet(checked, 'reason') as string | null) ??
+            `external proposal destination ${destPath} is no longer valid; refusing — no files written`,
+        );
+      }
+    }
+    externalDeferred.push(
+      new Map<string, unknown>([
+        ['service', dictGet(proposal, 'service')],
+        ['client', dictGet(proposal, 'client')],
+        ['destination', destPath],
+        ['status', dictGet(proposal, 'status')],
+        [
+          'note',
+          'verified external checkout proposal retained in reviewed plan without helper translation',
+        ],
+      ]),
+    );
+  }
+
   const writeEntries = new Map<Dict, Dict>();
   for (const action of planActions) {
     const kind = effectiveKind(action);
     if (kind !== 'add' && kind !== 'replace') continue;
     const ref = dictGet(action, 'local_config_ref');
+    const cmdRef = dictGet(action, 'command_ref');
     const machineLocal =
-      dictGet(action, 'machine_local') === true || typeof ref === 'string';
+      dictGet(action, 'machine_local') === true ||
+      typeof ref === 'string' ||
+      typeof cmdRef === 'string';
     if (machineLocal) {
       const destination = requireCheckout(
         dictGet(action, 'file') as string,
@@ -5871,6 +6233,11 @@ export function apply(
       writeEntries.set(
         action,
         localConfigWriteEntry(action, options?.machine),
+      );
+    } else if (typeof cmdRef === 'string') {
+      writeEntries.set(
+        action,
+        commandRefWriteEntry(action, options?.machine),
       );
     }
   }
@@ -5925,6 +6292,7 @@ export function apply(
     ['files_written', pySortedStrings(writes.keys())],
     ['applied', applied],
     ['skipped', skipped],
+    ['external_deferred', externalDeferred],
   ]);
 }
 
@@ -6046,7 +6414,8 @@ const CHECK_USAGE =
 const PLAN_USAGE =
   `usage: ${PROG} plan [-h] [--root ROOT] [--clients CLIENTS] --mapping\n` +
   '                             MAPPING [--machine MACHINE]\n' +
-  '                             [--selections SELECTIONS] [--out OUT]';
+  '                             [--selections SELECTIONS] [--external EXTERNAL]\n' +
+  '                             [--out OUT]';
 const APPLY_USAGE =
   `usage: ${PROG} apply [-h] --plan PLAN_FILE [--machine MACHINE] [--confirm]`;
 const USAGES: Record<string, string> = {
@@ -6111,6 +6480,7 @@ const PLAN_HELP =
   '  --selections SELECTIONS\n' +
   '                        JSON file naming the selected services; defaults to\n' +
   '                        every declared service\n' +
+  '  --external EXTERNAL   JSON file listing outside-helper checkout proposals\n' +
   '  --out OUT             write the plan to this file instead of stdout\n';
 
 const APPLY_HELP =
@@ -6120,8 +6490,8 @@ const APPLY_HELP =
   '  --plan PLAN_FILE  the reviewed plan JSON file\n' +
   '  --confirm         the recorded explicit go-ahead after the owner reviewed\n' +
   '                    the plan\n' +
-  '  --machine MACHINE  machine descriptor resolving local_config_ref private\n' +
-  '                    endpoints at apply time only\n';
+  '  --machine MACHINE  machine descriptor resolving local_config_ref and\n' +
+  '                    command_ref values at apply time only\n';
 
 function cliHelp(command: string | null): string {
   if (command === 'check') return CHECK_HELP;
@@ -6150,6 +6520,7 @@ const PLAN_OPTIONS: OptionSpec[] = [
   { names: ['--mapping'], dest: 'mapping', takesValue: true },
   { names: ['--machine'], dest: 'machine', takesValue: true },
   { names: ['--selections'], dest: 'selections', takesValue: true },
+  { names: ['--external'], dest: 'external', takesValue: true },
   { names: ['--out'], dest: 'out', takesValue: true },
 ];
 const APPLY_OPTIONS: OptionSpec[] = [
@@ -6438,6 +6809,10 @@ function runMain(argv: string[]): number {
           clients: cliClients(
             (values['clients'] as string | undefined) ?? CLIENTS.join(','),
           ),
+          external:
+            values['external'] !== undefined
+              ? (jsonFile(values['external'] as string, 'external') as unknown[])
+              : undefined,
         },
       );
       const text = `${jsonDumps(plan)}\n`;

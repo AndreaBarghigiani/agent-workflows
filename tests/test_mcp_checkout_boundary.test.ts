@@ -1,4 +1,4 @@
-import { test, afterEach } from 'node:test';
+import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -66,7 +66,29 @@ function tempdir(): string {
   return dir;
 }
 
+const savedEnv: Record<string, string | undefined> = {};
+beforeEach(() => {
+  for (const key of [
+    'HOME',
+    'XDG_CONFIG_HOME',
+    'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_NOSYSTEM',
+  ]) {
+    savedEnv[key] = process.env[key];
+  }
+  const isolatedHome = tempdir();
+  mkdirSync(join(isolatedHome, '.config'), { recursive: true });
+  process.env.HOME = isolatedHome;
+  process.env.XDG_CONFIG_HOME = join(isolatedHome, '.config');
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+});
+
 afterEach(() => {
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   while (temps.length) {
     rmSync(temps.pop() as string, { recursive: true, force: true });
   }
@@ -192,6 +214,37 @@ function cliEnv(fakeHome: string, extra: Record<string, string> = {}): NodeJS.Pr
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     ...extra,
+  };
+}
+
+function runCliPlan(
+  root: string,
+  fakeHome: string,
+  mappingPath: string,
+  outPath: string,
+  args: string[] = [],
+): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(
+    process.execPath,
+    [
+      SCRIPT,
+      'plan',
+      '--root',
+      root,
+      '--clients',
+      'claude',
+      '--mapping',
+      mappingPath,
+      '--out',
+      outPath,
+      ...args,
+    ],
+    { encoding: 'utf8', env: cliEnv(fakeHome) },
+  );
+  return {
+    status: result.status,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
   };
 }
 
@@ -440,7 +493,9 @@ test('checkout apply redacts private endpoints, resolves them only with --machin
   assert.equal(existsSync(join(fakeHome, '.claude.json')), false);
 });
 
-function privateGitCase(kind: 'tracked' | 'untracked' | 'global-exclude'): void {
+function privateGitCase(
+  kind: 'tracked' | 'untracked' | 'info-exclude' | 'global-exclude',
+): void {
   const temp = tempdir();
   const root = join(temp, 'checkout');
   const fakeHome = join(temp, 'fake-home');
@@ -449,7 +504,9 @@ function privateGitCase(kind: 'tracked' | 'untracked' | 'global-exclude'): void 
   initRepo(root, kind === 'tracked' ? '' : '.claude/settings.local.json\n');
   createCheckout(root, { privateService: true });
   try {
-    if (kind === 'global-exclude') {
+    if (kind === 'info-exclude') {
+      writeFileSync(join(root, '.git', 'info', 'exclude'), '.mcp.json\n');
+    } else if (kind === 'global-exclude') {
       const globalIgnore = join(temp, 'global-ignore');
       writeFileSync(globalIgnore, '.mcp.json\n');
       const globalConfig = join(temp, 'global-config');
@@ -480,9 +537,16 @@ function privateGitCase(kind: 'tracked' | 'untracked' | 'global-exclude'): void 
     const destination = get((get(plan, 'actions') as Dict[])[0], 'destination');
     if (kind === 'tracked') assert.equal(get(destination, 'git_status'), 'tracked');
     if (kind === 'untracked') assert.equal(get(destination, 'git_status'), 'untracked');
+    if (kind === 'info-exclude') {
+      assert.equal(get(destination, 'git_status'), 'ignored');
+      assert.equal(get(destination, 'ignore_source'), '.git/info/exclude');
+      assert.equal(get(destination, 'ignore_source_tracked'), null);
+      assert.equal(get(destination, 'allowed'), false);
+    }
     if (kind === 'global-exclude') {
       assert.equal(get(destination, 'git_status'), 'ignored');
       assert.equal(get(destination, 'ignore_source'), 'global-exclude');
+      assert.equal(get(destination, 'ignore_source_tracked'), null);
       assert.ok(!jsonDumps(plan).includes('global-ignore'));
     }
     assert.throws(
@@ -491,7 +555,9 @@ function privateGitCase(kind: 'tracked' | 'untracked' | 'global-exclude'): void 
         ? /tracked by Git/
         : kind === 'untracked'
           ? /not git-ignored/
-          : /global Git excludes/,
+          : kind === 'info-exclude'
+            ? /\.git\/info\/exclude/
+            : /global Git excludes/,
     );
     assert.equal(readFileSync(join(root, '.mcp.json'), 'utf8'), before);
     assert.equal(existsSync(join(fakeHome, '.claude.json')), false);
@@ -501,10 +567,189 @@ function privateGitCase(kind: 'tracked' | 'untracked' | 'global-exclude'): void 
   }
 }
 
-test('machine-local writes refuse tracked, unignored, and global-only excluded destinations', () => {
+test('machine-local writes refuse tracked, unignored, info-exclude, and global-only excluded destinations', () => {
   privateGitCase('tracked');
   privateGitCase('untracked');
+  privateGitCase('info-exclude');
   privateGitCase('global-exclude');
+});
+
+test('untracked .gitignore emits advisory locally and fresh clone without it refuses', () => {
+  const temp = tempdir();
+  const root = join(temp, 'checkout');
+  const fakeHome = join(temp, 'fake-home');
+  mkdirSync(fakeHome, { recursive: true });
+  initRepo(root, '');
+  createCheckout(root, { privateService: true });
+  commitAll(root);
+  git(root, ['rm', '-q', '--cached', '.mcp.json', '.claude/settings.local.json']);
+  git(root, [
+    '-c',
+    'user.email=test@example.test',
+    '-c',
+    'user.name=test',
+    'commit',
+    '-qm',
+    'untrack client destinations',
+  ]);
+  writeFileSync(
+    join(root, '.gitignore'),
+    '.mcp.json\n.claude/settings.local.json\n',
+  );
+
+  const plan = confirm(privatePlan(root));
+  const action = (get(plan, 'actions') as Dict[])[0];
+  const dest = get(action, 'destination');
+  assert.equal(get(dest, 'git_status'), 'ignored');
+  assert.equal(get(dest, 'ignore_source'), '.gitignore');
+  assert.equal(get(dest, 'ignore_source_tracked'), false);
+  assert.equal(get(dest, 'allowed'), true);
+  assert.ok(
+    (get(action, 'diagnostics') as string[]).some((d) =>
+      d.includes('untracked .gitignore'),
+    ),
+  );
+  mc.apply(plan, undefined, { machine: machine(), home: fakeHome });
+  assert.ok(readFileSync(join(root, '.mcp.json'), 'utf8').includes(PRIVATE_ENDPOINT));
+
+  const clone = join(temp, 'clone');
+  git(temp, ['clone', '-q', root, clone]);
+  const clonePlan = confirm(privatePlan(clone));
+  assert.throws(
+    () =>
+      mc.apply(clonePlan, undefined, {
+        machine: machine(MACHINE_B_ENDPOINT),
+        home: fakeHome,
+      }),
+    /not git-ignored/,
+  );
+  assert.equal(existsSync(join(clone, '.mcp.json')), false);
+  assert.equal(existsSync(join(fakeHome, '.claude.json')), false);
+});
+
+test('stdio command_ref enforces machine-local git boundary and redacts private command paths', () => {
+  const privateTool = '/home/synthetic-user/.local/bin/private-tool';
+  const stdioManifest = {
+    version: 1,
+    services: [
+      {
+        id: 'tool',
+        purpose: 'Synthetic machine-local stdio tool.',
+        required: false,
+        workflows: ['*'],
+        guidance: ['docs/guide.md'],
+        connection: { type: 'stdio', command_ref: 'TOOL_CMD' },
+        verification: { description: 'No live probe.', read_only: true },
+      },
+    ],
+  };
+
+  // Tracked destination refuses both path-bearing and bare command_ref commands.
+  for (const cmd of [
+    [privateTool, '--serve'],
+    ['private-tool', '--stdio'],
+  ]) {
+    const temp = tempdir();
+    const root = join(temp, 'checkout');
+    const fakeHome = join(temp, 'fake-home');
+    mkdirSync(fakeHome, { recursive: true });
+    initRepo(root, '');
+    createCheckout(root, { unrelated: true });
+    writeJson(join(root, '.agents/mcp-requirements.json'), stdioManifest);
+    commitAll(root);
+    const before = readFileSync(join(root, '.mcp.json'), 'utf8');
+
+    const cmdMachine = {
+      executables: [cmd[0]],
+      local_config_refs: { TOOL_CMD: { command: cmd } },
+    } as unknown as Dict;
+    const plan = confirm(
+      mc.buildPlan(root, { tool: { claude: 'tool' } }, ['tool'], {
+        clients: ['claude'],
+        machine: cmdMachine,
+      }),
+    );
+    const action = (get(plan, 'actions') as Dict[])[0];
+    assert.equal(get(action, 'machine_local'), true);
+    if (cmd[0] === privateTool) {
+      assert.equal(get(action, 'command_ref'), 'TOOL_CMD');
+      assert.equal(get(get(action, 'entry'), 'command'), '<command_ref:TOOL_CMD>');
+      assert.equal(get(get(action, 'entry'), 'args'), undefined);
+      assert.ok(!jsonDumps(plan).includes(privateTool));
+    } else {
+      assert.equal(get(action, 'command_ref'), null);
+      assert.equal(get(get(action, 'entry'), 'command'), 'private-tool');
+    }
+    assert.throws(
+      () => mc.apply(plan, undefined, { machine: cmdMachine, home: fakeHome }),
+      /tracked by Git/,
+    );
+    assert.equal(readFileSync(join(root, '.mcp.json'), 'utf8'), before);
+    assert.equal(existsSync(join(fakeHome, '.claude.json')), false);
+  }
+
+  // Ignored destination with path-bearing command_ref resolves via CLI --machine
+  // while keeping the plan redacted and double-apply idempotent.
+  const temp = tempdir();
+  const root = join(temp, 'checkout');
+  const fakeHome = join(temp, 'fake-home');
+  mkdirSync(fakeHome, { recursive: true });
+  initRepo(root, '.mcp.json\n.claude/settings.local.json\n');
+  createCheckout(root, { unrelated: true });
+  writeJson(join(root, '.agents/mcp-requirements.json'), stdioManifest);
+  commitAll(root);
+
+  const mappingPath = join(temp, 'mapping.json');
+  const machinePath = join(temp, 'machine.json');
+  const planPath = join(temp, 'plan.json');
+  writeJson(mappingPath, { tool: { claude: 'tool' } });
+  writeJson(machinePath, {
+    executables: [privateTool],
+    local_config_refs: { TOOL_CMD: { command: [privateTool, '--serve'] } },
+  });
+
+  const planned = runCliPlan(root, fakeHome, mappingPath, planPath, [
+    '--machine',
+    machinePath,
+  ]);
+  assert.equal(planned.status, 0, planned.stderr);
+  const planText = readFileSync(planPath, 'utf8');
+  assert.ok(planText.includes('<command_ref:TOOL_CMD>'));
+  assert.ok(!planText.includes(privateTool));
+  const parsedPlan = JSON.parse(planText) as Record<string, unknown>;
+  parsedPlan.confirmed = true;
+  writeJson(planPath, parsedPlan);
+
+  const withoutMachine = runCliApply(planPath, fakeHome);
+  assert.equal(withoutMachine.status, 1);
+  assert.match(withoutMachine.stderr, /requires --machine/);
+  assert.ok(!readFileSync(join(root, '.mcp.json'), 'utf8').includes(privateTool));
+
+  const applied = runCliApply(planPath, fakeHome, ['--machine', machinePath]);
+  assert.equal(applied.status, 0, applied.stderr);
+  const written = JSON.parse(
+    readFileSync(join(root, '.mcp.json'), 'utf8'),
+  ) as Record<string, unknown>;
+  const toolEntry = (written.mcpServers as Record<string, unknown>).tool as Record<
+    string,
+    unknown
+  >;
+  assert.equal(toolEntry.command, privateTool);
+  assert.deepEqual(toolEntry.args, ['--serve']);
+  assert.ok(
+    Boolean(
+      (written.mcpServers as Record<string, unknown>).unrelated,
+    ),
+  );
+  const refreshedPlan = readFileSync(planPath, 'utf8');
+  assert.ok(refreshedPlan.includes('<command_ref:TOOL_CMD>'));
+  assert.ok(!refreshedPlan.includes(privateTool));
+
+  const second = runCliApply(planPath, fakeHome, ['--machine', machinePath]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual((JSON.parse(second.stdout) as Record<string, unknown>).files_written, []);
+  assert.equal(git(root, ['status', '--porcelain']), '');
+  assert.equal(existsSync(join(fakeHome, '.claude.json')), false);
 });
 
 test('fresh checkout reruns stay clean with tracked ignore rules and refuse without them', () => {
@@ -664,4 +909,92 @@ test('outside-helper proposals are proposed, unverified, rejected, or redirected
   );
   assert.equal(get(helper, 'status'), 'use-helper');
   assert.equal(get(helper, 'allowed'), false);
+});
+
+test('cli plan --external includes verified external proposals and refuses unverified or outside ones on apply', () => {
+  const temp = tempdir();
+  const root = join(temp, 'checkout');
+  const fakeHome = join(temp, 'fake-home');
+  mkdirSync(fakeHome, { recursive: true });
+  initRepo(root, '.mcp.json\n.claude/settings.local.json\n.cursor/mcp.json\n');
+  createCheckout(root, { privateService: true, unrelated: true });
+  commitAll(root);
+
+  const mappingPath = join(temp, 'mapping.json');
+  const machinePath = join(temp, 'machine.json');
+  const externalGoodPath = join(temp, 'external-good.json');
+  const externalBadPath = join(temp, 'external-bad.json');
+  const goodPlanPath = join(temp, 'plan-good.json');
+  const badPlanPath = join(temp, 'plan-bad.json');
+
+  writeJson(mappingPath, { memory: { claude: 'memory' } });
+  writeJson(machinePath, machine());
+  writeJson(externalGoodPath, [
+    {
+      client: 'cursor',
+      service: 'memory',
+      destination: '.cursor/mcp.json',
+      verified_evidence: 'Synthetic checkout-scoped JSON format verified.',
+      machine_local: true,
+      redacted_summary: 'add memory remote entry; endpoint redacted',
+    },
+  ]);
+  writeJson(externalBadPath, [
+    {
+      client: 'cursor',
+      service: 'memory',
+      destination: '~/.cursor/mcp.json',
+      verified_evidence: 'synthetic evidence',
+    },
+  ]);
+
+  const goodPlanned = runCliPlan(root, fakeHome, mappingPath, goodPlanPath, [
+    '--machine',
+    machinePath,
+    '--external',
+    externalGoodPath,
+  ]);
+  assert.equal(goodPlanned.status, 0, goodPlanned.stderr);
+  const goodPlan = JSON.parse(readFileSync(goodPlanPath, 'utf8')) as Record<string, unknown>;
+  const goodProposals = goodPlan.external_proposals as Array<Record<string, unknown>>;
+  assert.equal(goodProposals.length, 1);
+  assert.equal(goodProposals[0].status, 'proposed');
+  assert.equal(goodProposals[0].allowed, true);
+  assert.ok(
+    Object.hasOwn(goodPlan.destinations as Record<string, unknown>, '.cursor/mcp.json'),
+  );
+
+  // An outside-checkout external proposal fails at apply even when confirmed.
+  const badPlanned = runCliPlan(root, fakeHome, mappingPath, badPlanPath, [
+    '--machine',
+    machinePath,
+    '--external',
+    externalBadPath,
+  ]);
+  assert.equal(badPlanned.status, 0, badPlanned.stderr);
+  const badPlan = JSON.parse(readFileSync(badPlanPath, 'utf8')) as Record<string, unknown>;
+  const badProposals = badPlan.external_proposals as Array<Record<string, unknown>>;
+  assert.equal(badProposals[0].status, 'rejected-outside-checkout');
+  assert.equal(badProposals[0].allowed, false);
+  badPlan.confirmed = true;
+  writeJson(badPlanPath, badPlan);
+
+  const beforeMcp = readFileSync(join(root, '.mcp.json'), 'utf8');
+  const refused = runCliApply(badPlanPath, fakeHome, ['--machine', machinePath]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /outside-helper proposal/);
+  assert.equal(readFileSync(join(root, '.mcp.json'), 'utf8'), beforeMcp);
+
+  goodPlan.confirmed = true;
+  writeJson(goodPlanPath, goodPlan);
+  const applied = runCliApply(goodPlanPath, fakeHome, ['--machine', machinePath]);
+  assert.equal(applied.status, 0, applied.stderr);
+  const outcome = JSON.parse(applied.stdout) as Record<string, unknown>;
+  const deferred = outcome.external_deferred as Array<Record<string, unknown>>;
+  assert.equal(deferred.length, 1);
+  assert.equal(deferred[0].client, 'cursor');
+  assert.equal(deferred[0].destination, '.cursor/mcp.json');
+  assert.equal(existsSync(join(root, '.cursor/mcp.json')), false);
+  assert.ok(readFileSync(join(root, '.mcp.json'), 'utf8').includes(PRIVATE_ENDPOINT));
+  assert.equal(existsSync(join(fakeHome, '.claude.json')), false);
 });

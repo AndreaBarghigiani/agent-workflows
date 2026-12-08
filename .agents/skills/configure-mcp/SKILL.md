@@ -60,12 +60,14 @@ recorded sequence:
    input files.
 4. Build the redacted plan:
    `node bin/agent-workflows.ts mcp_configure plan --root . --clients ... \
-   --mapping FILE [--machine FILE] [--selections FILE] --out PLAN`.
+   --mapping FILE [--machine FILE] [--selections FILE] [--external FILE] \
+   --out PLAN`.
    It contains translated entries, approval additions, destination digests,
-   destination inspection and conflicts — names and pointers only. A
-   machine-local `local_config_ref` endpoint stays as a
-   `<local_config_ref:...>` placeholder; the private endpoint never appears
-   in plan output.
+   destination inspection, evaluated `--external` proposals and conflicts —
+   names and pointers only. Machine-local `local_config_ref` endpoints stay
+   as `<local_config_ref:...>` placeholders, and path-bearing or URL-bearing
+   stdio `command_ref` commands stay as `<command_ref:...>` placeholders;
+   neither private value appears in plan output.
 5. Before asking for confirmation, show every harness's selected service,
    resolved destination, tracked/ignored Git status (`tracked`, `ignored`
    plus source, `untracked` or `not-git`) and a redacted change summary.
@@ -75,22 +77,27 @@ recorded sequence:
    (`claude`, `codex`, `opencode`, `antigravity`) always use this helper.
    For a client outside the helper, require explicit evidence of a
    compatible checkout-scoped format and a verified destination inside the
-   checkout, and put the proposed edit in this same reviewed plan. Report
-   unsupported or unverified harnesses explicitly; never step outside the
-   plan to run a client CLI or edit home files.
+   checkout, and include the proposal in `--external FILE` so `plan`
+   evaluates it (`proposed`, `unverified`, `rejected-outside-checkout`,
+   `rejected-git-boundary` or `use-helper`) in this same reviewed plan;
+   any unverified or rejected external proposal refuses `apply`, and the
+   helper never translates outside-helper clients. Report unsupported or
+   unverified harnesses explicitly; never step outside the plan to run a
+   client CLI or edit home files.
 6. The owner reviews the plan: sets `"confirmed": true` and records a
    `resolution` (`keep`, `reenable`, `replace` or `add`) on every
    `conflict-needs-resolution` action.
 7. Apply: `node bin/agent-workflows.ts mcp_configure apply --plan PLAN --confirm \
    [--machine FILE]`. `--confirm` is the recorded explicit go-ahead after
    owner review. Supply `--machine FILE` when the plan carries
-   `local_config_ref` placeholders: the endpoint is resolved only into the
-   write payload, never back into the refreshed plan. The helper re-reads
-   every destination and refuses the whole plan — zero writes — on a stale
-   digest, a missing confirmation, an unresolved conflict, a malformed plan
-   or a checkout-boundary violation. A successful apply refreshes the plan
-   file's digests and applied markers, so re-running it is a verified
-   no-op.
+   `local_config_ref` or redacted `command_ref` placeholders: those
+   machine-local values are resolved only into the write payload, never back
+   into the refreshed plan. The helper re-reads every destination and
+   refuses the whole plan — zero writes — on a stale digest, a missing
+   confirmation, an unresolved conflict, an unresolved or rejected external
+   proposal, a malformed plan or a checkout-boundary violation. A successful
+   apply refreshes the plan file's digests and applied markers, so
+   re-running it is a verified no-op.
 
 ## Authorization
 
@@ -108,14 +115,19 @@ recorded sequence:
   scope.
 - Writes stay inside the checkout. Use `.mcp.json` for Claude Code project
   registration; reject Claude `local`/`user` `~/.claude.json`, absolute or
-  parent-escaping destinations, symlinked parent directories, existing or
-  dangling symlinks into `$HOME`, and symlink loops before any write.
-- Keep private endpoints and credential values out of tracked files and
-  plan output. Generated files carrying machine-local values must be
-  git-ignored by repository state that survives a fresh checkout; tracked,
-  unignored and global-only-excluded destinations are refused. Preserve
-  unrelated registrations and settings byte-for-byte unless the reviewed
-  plan explicitly changes them.
+  parent-escaping destinations, symlinked parent directories that escape the
+  checkout, existing or dangling symlinks into `$HOME`, and symlink loops
+  before any write.
+- Keep private endpoints, private stdio `command_ref` commands/paths and
+  credential values out of tracked files and plan output. Inside a Git
+  repository, generated files carrying machine-local `local_config_ref`
+  endpoints or resolved `command_ref` commands must be ignored by a
+  repository `.gitignore` (commit it so fresh checkouts inherit the rule);
+  tracked, unignored, `.git/info/exclude`-only and global-only-excluded
+  destinations are refused. Outside a Git repository (`git_status: not-git`),
+  Git tracking and ignore checks are unavailable and reported as `not-git`.
+  Preserve unrelated registrations and settings byte-for-byte unless the
+  reviewed plan explicitly changes them.
 
 ## Reporting
 
