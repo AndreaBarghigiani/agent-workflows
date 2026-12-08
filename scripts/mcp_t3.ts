@@ -25,6 +25,12 @@ import { jsonDumpsSorted } from './memory_connections.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { pyRepr, pyStrRepr } from './lib/pyrepr.ts';
 import { pyUrlsplit } from './lib/pyurl.ts';
+import {
+  emptySelections,
+  validateSelections,
+  type McpSelections,
+  type PersonalServiceSelection,
+} from './mcp_selections.ts';
 
 type Dict = Record<string, unknown> | Map<string, unknown>;
 
@@ -141,6 +147,105 @@ function deepCopy(value: unknown): unknown {
     return copy;
   }
   return value;
+}
+
+
+/** Validate the optional machine-local selections input; absence means empty. */
+function machineSelectionsOf(raw: unknown): McpSelections {
+  if (raw === undefined) return emptySelections();
+  return validateSelections(raw);
+}
+
+/** Convert a validated T3 personal selection into the internal service shape. */
+function personalT3Service(id: string, selection: PersonalServiceSelection): Dict {
+  const connection = new Map<string, unknown>();
+  if (selection.type === 'stdio') {
+    connection.set('type', 'stdio');
+    connection.set('command', [
+      ...selection.command,
+      ...(selection.clients.t3?.args ?? []),
+    ]);
+  } else {
+    connection.set('type', 'remote');
+    connection.set('url', selection.url);
+    if (selection.auth !== undefined) {
+      const auth = new Map<string, unknown>([['mechanism', selection.auth.mechanism]]);
+      if (selection.auth.mechanism === 'api-key') {
+        auth.set('credential_ref', selection.auth.credential_ref);
+      }
+      connection.set('auth', auth);
+    }
+  }
+  return new Map<string, unknown>([
+    ['id', id],
+    ['layer', 'personal'],
+    ['connection', connection],
+  ]);
+}
+
+function personalT3Services(selections: McpSelections): Dict[] {
+  const out: Dict[] = [];
+  for (const id of Object.keys(selections.personal).sort()) {
+    const selection = selections.personal[id];
+    if (selection.clients.t3 !== undefined) out.push(personalT3Service(id, selection));
+  }
+  return out;
+}
+
+/** Manifest services win same-id collisions; personal services stay separate evidence. */
+function combinedServices(
+  manifestServices: Dict[],
+  selections: McpSelections,
+): [Dict[], string[]] {
+  const byId = new Map<string, Dict>();
+  for (const service of manifestServices) byId.set(dictGet(service, 'id') as string, service);
+  const diagnostics: string[] = [];
+  for (const service of personalT3Services(selections)) {
+    const id = dictGet(service, 'id') as string;
+    if (byId.has(id)) {
+      diagnostics.push(
+        `machine-local personal service ${pyStrRepr(id)} collides with a declared manifest service; the manifest service is used`,
+      );
+    } else {
+      byId.set(id, service);
+    }
+  }
+  return [[...byId.values()], diagnostics];
+}
+
+function personalSummary(
+  selections: McpSelections,
+  diagnostics: string[] = [],
+): Dict {
+  const entries: Dict[] = [];
+  for (const service of personalT3Services(selections)) {
+    const id = dictGet(service, 'id') as string;
+    const selection = selections.personal[id];
+    entries.push(new Map<string, unknown>([
+      ['service', id],
+      ['type', selection.type],
+      ['args_count', selection.clients.t3?.args.length ?? 0],
+      ['layer', 'personal'],
+    ]));
+  }
+  return new Map<string, unknown>([
+    ['entries', entries],
+    ['diagnostics', diagnostics],
+    ['note', 'machine-local personal selections are planned for T3 only as redacted agent-led actions; no checkout client files are written'],
+  ]);
+}
+
+function redactPersonalEntry(entry: Dict | null, service: Dict): Dict | null {
+  if (entry === null || dictGet(service, 'layer') !== 'personal') return entry;
+  const redacted = deepCopy(entry) as Dict;
+  const id = dictGet(service, 'id') as string;
+  const placeholder = `<personal:${id}:redacted>`;
+  if (typeof dictGet(redacted, 'url') === 'string') dictSet(redacted, 'url', placeholder);
+  if (typeof dictGet(redacted, 'command') === 'string') {
+    dictSet(redacted, 'command', placeholder);
+    dictSet(redacted, 'args', []);
+  }
+  return redacted;
 }
 
 /** Canonical JSON used by every T3 digest: sorted object keys, stable arrays. */
@@ -383,6 +488,15 @@ function serviceEndpoint(service: Dict, machine: Dict): unknown {
 function serviceCommand(service: Dict, machine: Dict): string[] | null {
   const connection = dictGetOr(service, 'connection', null);
   if (!isDict(connection) || dictGet(connection, 'type') !== 'stdio') return null;
+  const direct = dictGet(connection, 'command');
+  if (
+    dictGet(service, 'layer') === 'personal' &&
+    Array.isArray(direct) &&
+    direct.length > 0 &&
+    direct.every((part) => typeof part === 'string' && part !== '')
+  ) {
+    return [...direct] as string[];
+  }
   const details = localDetails(machine, dictGet(connection, 'command_ref'));
   if (details === null) return null;
   const command = dictGet(details, 'command');
@@ -596,7 +710,10 @@ export function translateT3(service: Dict, machine: Dict): T3Translation {
     }
     return {
       entry,
-      redactedEntry: redactPlannedEntry(entry, localConfigRef, null, null),
+      redactedEntry: redactPersonalEntry(
+        redactPlannedEntry(entry, localConfigRef, null, null),
+        service,
+      ),
       diagnostics,
       prerequisites,
       untranslated,
@@ -667,7 +784,10 @@ export function translateT3(service: Dict, machine: Dict): T3Translation {
   }
   return {
     entry,
-    redactedEntry: redactPlannedEntry(entry, null, commandRef, command),
+    redactedEntry: redactPersonalEntry(
+      redactPlannedEntry(entry, null, commandRef, command),
+      service,
+    ),
     diagnostics,
     prerequisites,
     untranslated,
@@ -926,6 +1046,7 @@ function resultEntry(service: Dict, environment: string): Dict {
   return new Map<string, unknown>([
     ['service', dictGet(service, 'id')],
     ['client', 't3'],
+    ['layer', dictGetOr(service, 'layer', 'manifest')],
     ['environment', environment],
     ['required', dictGetOr(service, 'required', false)],
     ['registration', null],
@@ -1072,12 +1193,14 @@ function inputDigests(
   selections: unknown,
   machine: Dict,
   inventory: unknown,
+  machineSelections: McpSelections,
 ): Dict {
   return new Map<string, unknown>([
     ['mapping', canonicalDigest(mapping ?? new Map())],
     ['selections', canonicalDigest(selections ?? [])],
     ['machine', canonicalDigest(machine)],
     ['inventory', canonicalDigest(inventory)],
+    ['machine_selections', canonicalDigest(machineSelections)],
   ]);
 }
 
@@ -1088,6 +1211,7 @@ function t3Metadata(
   machine: Dict,
   mapping: unknown,
   selections: unknown,
+  machineSelections: McpSelections,
   scope: ScopeName,
 ): Dict {
   const identity = t3Identity(state);
@@ -1113,7 +1237,7 @@ function t3Metadata(
       ['baseline_digest', t3BaselineDigest(state, root, scope)],
       ['identity_digest', canonicalDigest(dictGet(state, 'identity'))],
       ['access_digest', canonicalDigest(dictGet(state, 'access'))],
-      ['input_digests', inputDigests(mapping, selections, machine, inventory.raw)],
+      ['input_digests', inputDigests(mapping, selections, machine, inventory.raw, machineSelections)],
       ['binding', 'confirmed plan, baseline digest, identity, access, resolution inputs and ordered actions'],
     ])],
   ]);
@@ -1150,6 +1274,7 @@ export function assessT3(
     environment?: string;
     state?: unknown;
     inventory?: unknown;
+    machineSelections?: unknown;
     scope?: ScopeName;
   } = {},
 ): Dict {
@@ -1158,12 +1283,14 @@ export function assessT3(
   const state = validateT3State(options.state, root);
   const inventory = validateT3Inventory(options.inventory);
   const [manifest, services] = manifestInfo(root);
+  const machineSelections = machineSelectionsOf(options.machineSelections);
+  const [combined, personalDiagnostics] = combinedServices(services, machineSelections);
   const environment =
     options.environment ??
     (dictGetOr(machine, 'name', null) as string | null) ??
     'this machine';
   const results: Dict[] = [];
-  for (const service of services) {
+  for (const service of combined) {
     const classified = classifyT3Service(
       service,
       machine,
@@ -1182,6 +1309,7 @@ export function assessT3(
     machine,
     options.mapping,
     null,
+    machineSelections,
     scope,
   );
   const clientBlock: Record<string, unknown> = {
@@ -1198,6 +1326,7 @@ export function assessT3(
     ['clients', new Map([['t3', clientBlock]])],
     ['results', results],
     ['prerequisites', []],
+    ['personal', personalSummary(machineSelections, personalDiagnostics)],
     ['t3', metadata],
   ]);
 }
@@ -1251,6 +1380,7 @@ function classificationToAction(
     ['order', order],
     ['service', dictGet(classified, 'service')],
     ['client', 't3'],
+    ['layer', dictGetOr(classified, 'layer', 'manifest')],
     ['registration', dictGet(classified, 'registration')],
     ['action', kind],
     ['scope', scope],
@@ -1266,7 +1396,7 @@ function classificationToAction(
     ['applied', false],
     ['local_config_ref', translation.localConfigRef],
     ['command_ref', translation.commandRef],
-    ['machine_local', translation.machineLocal],
+    ['machine_local', translation.machineLocal || dictGet(classified, 'layer') === 'personal'],
     ['collision_evidence', dictGet(classified, 'collision_evidence')],
     ['existing', dictGet(classified, 'existing')],
     ['states', new Map<string, unknown>([
@@ -1287,6 +1417,7 @@ export function buildT3Plan(
     machine?: Dict;
     state?: unknown;
     inventory?: unknown;
+    machineSelections?: unknown;
     scope?: ScopeName;
   } = {},
 ): Dict {
@@ -1296,15 +1427,19 @@ export function buildT3Plan(
   const state = validateT3State(options.state, resolvedRoot);
   const inventory = validateT3Inventory(options.inventory);
   const [manifest, services] = manifestInfo(resolvedRoot);
-  const byId = new Map(services.map((service) => [dictGet(service, 'id'), service]));
-  const selected = normalizeSelections(selections ?? services.map((service) => dictGet(service, 'id')));
+  const machineSelections = machineSelectionsOf(options.machineSelections);
+  const [combined, personalDiagnostics] = combinedServices(services, machineSelections);
+  const byId = new Map(combined.map((service) => [dictGet(service, 'id'), service]));
+  const selected = normalizeSelections(
+    selections ?? combined.map((service) => dictGet(service, 'id')),
+  );
   const actions: Dict[] = [];
-  const diagnostics: string[] = [];
+  const diagnostics: string[] = [...personalDiagnostics];
   for (const [order, serviceId] of selected.entries()) {
     const service = byId.get(serviceId);
     if (service === undefined) {
       diagnostics.push(
-        `selected service ${pyStrRepr(serviceId)} is not declared in .agents/mcp-requirements.json; nothing planned for it`,
+        `selected service ${pyStrRepr(serviceId)} is not declared in .agents/mcp-requirements.json or machine-local personal selections; nothing planned for it`,
       );
       continue;
     }
@@ -1326,6 +1461,7 @@ export function buildT3Plan(
     machine,
     mapping,
     selections ?? selected,
+    machineSelections,
     scope,
   );
   const actionBinding = actions.map((action) => {
@@ -1351,6 +1487,7 @@ export function buildT3Plan(
     ['actions', actions],
     ['diagnostics', diagnostics],
     ['prerequisites', []],
+    ['personal', personalSummary(machineSelections, personalDiagnostics)],
     ['t3', metadata],
   ]);
 }
@@ -1380,7 +1517,15 @@ function validHttpEndpoint(value: unknown): value is string {
   }
 }
 
-function writeActions(plan: Dict, machine: Dict | null): Dict[] {
+function writeActions(
+  plan: Dict,
+  machine: Dict | null,
+  machineSelectionsInput: unknown,
+): Dict[] {
+  const machineSelections = machineSelectionsOf(machineSelectionsInput);
+  const personalById = new Map(
+    personalT3Services(machineSelections).map((service) => [dictGet(service, 'id'), service]),
+  );
   const actions = dictGetOr(plan, 'actions', []);
   if (!Array.isArray(actions)) throw new ValueError('T3 plan actions are malformed');
   const writes: Dict[] = [];
@@ -1398,11 +1543,27 @@ function writeActions(plan: Dict, machine: Dict | null): Dict[] {
       writesEntry = WRITE_RESOLUTIONS.has(dictGet(resolution, 'kind') as string);
     }
     if (!writesEntry) continue;
-    const entry = deepCopy(dictGet(raw, 'entry')) as Dict | null;
+    let entry = deepCopy(dictGet(raw, 'entry')) as Dict | null;
     if (!isDict(entry)) {
       throw new ValueError(
         `confirmed T3 write for ${pyStrRepr(dictGet(raw, 'service') as string)} has no translated entry`,
       );
+    }
+    if (dictGet(raw, 'layer') === 'personal') {
+      const serviceId = dictGet(raw, 'service') as string;
+      const service = personalById.get(serviceId);
+      if (service === undefined) {
+        throw new ValueError(
+          `machine-local personal service ${pyStrRepr(serviceId)} is unavailable in the reverified selections input`,
+        );
+      }
+      const translation = translateT3(service, machine ?? new Map<string, unknown>());
+      if (translation.entry === null || !sameCanonical(entry, translation.redactedEntry)) {
+        throw new ValueError(
+          `machine-local personal service ${pyStrRepr(serviceId)} no longer deterministically reconstructs the approved redacted entry`,
+        );
+      }
+      entry = deepCopy(translation.entry) as Dict;
     }
     const localRef = dictGet(raw, 'local_config_ref');
     const commandRef = dictGet(raw, 'command_ref');
@@ -1524,8 +1685,10 @@ function validateBoundInputDigests(
     selections?: unknown;
     machine?: Dict;
     inventory?: unknown;
+    machineSelections?: unknown;
   },
   effectiveSelections: unknown,
+  machineSelections: McpSelections,
   diagnostics: string[],
 ): void {
   const digests = dictGetOr(approval, 'input_digests', null);
@@ -1538,8 +1701,9 @@ function validateBoundInputDigests(
     ['selections', effectiveSelections],
     ['machine', inputs.machine],
     ['inventory', inputs.inventory],
+    ['machine_selections', machineSelections],
   ]);
-  for (const name of ['mapping', 'selections', 'machine', 'inventory']) {
+  for (const name of ['mapping', 'selections', 'machine', 'inventory', 'machine_selections']) {
     const expected = dictGet(digests, name);
     const actual = dictGet(supplied, name);
     if (actual === undefined) {
@@ -1689,8 +1853,10 @@ export function verifyT3Recovery(
     selections?: unknown;
     machine?: Dict;
     inventory?: unknown;
+    machineSelections?: unknown;
   } = {},
 ): Dict {
+  const machineSelections = machineSelectionsOf(inputs.machineSelections);
   const planDict = requireDict(plan, 'T3 recovery plan');
   const metadata = planT3Block(plan);
   const approval = requireDict(dictGet(metadata, 'approval'), 'T3 plan approval');
@@ -1745,6 +1911,7 @@ export function verifyT3Recovery(
         machine: inputs.machine,
         state: baseline,
         inventory: inputs.inventory,
+        machineSelections,
         scope,
       });
     } catch (error) {
@@ -1760,7 +1927,7 @@ export function verifyT3Recovery(
       inputs.selections === undefined
         ? dictGet(recomputed, 'selections')
         : inputs.selections;
-    validateBoundInputDigests(approval, inputs, effectiveSelections, diagnostics);
+    validateBoundInputDigests(approval, inputs, effectiveSelections, machineSelections, diagnostics);
   }
 
   let writes: Dict[] = [];
@@ -1768,7 +1935,7 @@ export function verifyT3Recovery(
     const trustedPlan = deepCopy(recomputed) as Dict;
     dictSet(trustedPlan, 'actions', trustedActions);
     try {
-      writes = writeActions(trustedPlan, inputs.machine ?? null);
+      writes = writeActions(trustedPlan, inputs.machine ?? null, machineSelections);
     } catch (error) {
       if ((error as Error)?.name !== 'ValueError') throw error;
       diagnostics.push(

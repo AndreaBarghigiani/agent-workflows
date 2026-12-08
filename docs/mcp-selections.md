@@ -104,8 +104,11 @@ OAuth is interactive in the owning client after registration.
 
 Checkout clients are `claude`, `codex`, `opencode`, and `antigravity`. Schema
 version 2 also accepts `t3` as a machine-local selection target. `configure-mcp`
-persists and reports that T3 choice but writes no T3 project settings; runtime
-application of T3 project settings is deferred to issue #23.
+persists that choice and, when `t3` is selected alone, folds validated personal
+services into the same project-scoped offline check, plan, verify and recovery
+flow as manifest services. Those T3 actions remain redacted and agent-led through
+T3 tools; the helper writes no T3 project settings. A personal service whose only
+target is T3 produces no checkout-client writes.
 
 Because this file is machine-local, command paths, endpoints, and arguments may
 differ between machines. They still must never be copied into a project

@@ -2777,7 +2777,7 @@ function personalT3Report(selections: McpSelections | undefined, only?: Iterable
         ['args_count', selection.clients.t3.args.length],
         [
           'status',
-          'machine-local selection persisted; T3 project settings runtime application is deferred to issue #23',
+          'machine-local selection persisted; select t3 alone for the offline project-scoped T3 plan and agent-led registration flow',
         ],
       ]));
     }
@@ -2837,6 +2837,7 @@ export function assess(
       environment: options.environment,
       state: options.t3State,
       inventory: options.t3Inventory,
+      machineSelections: options.machineSelections,
       scope: options.t3Scope,
     });
   }
@@ -4967,6 +4968,7 @@ export function buildPlan(
       machine,
       state: options.t3State,
       inventory: options.t3Inventory,
+      machineSelections: options.machineSelections,
       scope: options.t3Scope,
     });
   }
@@ -7027,7 +7029,8 @@ const T3_VERIFY_USAGE =
   `usage: ${PROG} t3-verify [-h] --plan PLAN_FILE --baseline-state BASELINE_STATE\n` +
   '                                --observed-state OBSERVED_STATE\n' +
   '                                [--mapping MAPPING] [--machine MACHINE]\n' +
-  '                                [--selections SELECTIONS] [--inventory INVENTORY]';
+  '                                [--selections SELECTIONS] [--inventory INVENTORY]\n' +
+  '                                [--machine-selections MACHINE_SELECTIONS]';
 const USAGES: Record<string, string> = {
   check: CHECK_USAGE,
   plan: PLAN_USAGE,
@@ -7198,7 +7201,10 @@ const T3_VERIFY_HELP =
   '  --selections SELECTIONS\n' +
   '                      the approved selections input, when one was used\n' +
   '  --inventory INVENTORY\n' +
-  '                      the approved checkout inventory input\n';
+  '                      the approved checkout inventory input\n' +
+  '  --machine-selections MACHINE_SELECTIONS\n' +
+  '                      machine-local selections file outside the checkout\n' +
+  '                      (default: XDG agent-workflows/mcp-selections.json)\n';
 
 function cliHelp(command: string | null): string {
   if (command === 'check') return CHECK_HELP;
@@ -7278,6 +7284,7 @@ const T3_VERIFY_OPTIONS: OptionSpec[] = [
   { names: ['--machine'], dest: 'machine', takesValue: true },
   { names: ['--selections'], dest: 'selections', takesValue: true },
   { names: ['--inventory', '--t3-inventory', '--target-inventory'], dest: 'inventory', takesValue: true },
+  { names: ['--machine-selections'], dest: 'machine_selections', takesValue: true },
 ];
 const COMMAND_OPTIONS: Record<string, OptionSpec[]> = {
   check: CHECK_OPTIONS,
@@ -7468,7 +7475,6 @@ function validateCliT3Options(
 ): void {
   const t3Only: Array<[string, string]> = [
     ['t3_state', '--t3-state'],
-    ['inventory', '--inventory'],
     ['t3_scope', '--t3-scope'],
   ];
   const supplied = t3Only.filter(([key]) => values[key] !== undefined);
@@ -7741,8 +7747,15 @@ function runMain(argv: string[]): number {
       return 0;
     }
     if (command === 't3-verify') {
+      const planInput = jsonFile(values['plan_file'] as string, 'plan');
+      const machineSelectionsPath =
+        (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
+      if (isDict(planInput) && typeof dictGet(planInput, 'root') === 'string') {
+        assertOutsideCheckout(dictGet(planInput, 'root') as string, machineSelectionsPath);
+      }
+      const machineSelections = readSelections(machineSelectionsPath);
       const verdict = verifyT3Recovery(
-        jsonFile(values['plan_file'] as string, 'plan'),
+        planInput,
         jsonFile(values['baseline_state'] as string, 'baseline state'),
         jsonFile(values['observed_state'] as string, 'observed state'),
         {
@@ -7756,6 +7769,7 @@ function runMain(argv: string[]): number {
             values['inventory'] !== undefined
               ? jsonFile(values['inventory'] as string, 'inventory')
               : undefined,
+          machineSelections,
         },
       );
       console.log(jsonDumps(verdict));

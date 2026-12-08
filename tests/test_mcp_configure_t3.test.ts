@@ -933,7 +933,191 @@ test('test_check_output_never_echoes_hosts_secrets_or_paths', () => {
   assert.deepEqual(get(existing, 'header_names'), ['Authorization']);
 });
 
+
+// --- Machine-local personal selections wired into T3 --------------------------
+
+const PAPER_HOST_SENTINEL = 'paper-remote-private.example.test';
+const PAPER_URL = `https://${PAPER_HOST_SENTINEL}/mcp`;
+
+function personalT3Selections(): Record<string, unknown> {
+  return {
+    version: 2,
+    declined: {},
+    personal: {
+      'paper-remote': {
+        type: 'remote',
+        url: PAPER_URL,
+        auth: { mechanism: 'oauth' },
+        clients: { t3: { args: [] } },
+      },
+      'personal-lint': {
+        type: 'stdio',
+        command: ['private-lint-bin'],
+        clients: { t3: { args: ['--personal-mode'] } },
+      },
+    },
+  };
+}
+
+function personalT3Machine(): Record<string, unknown> {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  machine.executables = [...(machine.executables as string[]), 'private-lint-bin'];
+  return machine;
+}
+
+function buildPersonalT3(
+  selections: unknown = ['issue-tracker', 'paper-remote', 'personal-lint'],
+  machineSelections: unknown = personalT3Selections(),
+  machine: unknown = personalT3Machine(),
+  state: unknown = t3State(PROJECT),
+): unknown {
+  return mc.buildPlan(PROJECT, MAPPING, selections, {
+    machine: machine as never,
+    clients: ['t3'],
+    machineSelections: machineSelections as never,
+    t3State: state,
+    t3Inventory: inventory(),
+  });
+}
+
+test('test_personal_t3_remote_oauth_and_stdio_combine_with_manifest', () => {
+  const plan = buildPersonalT3();
+  const paper = actionFor(plan, 'paper-remote');
+  assert.equal(get(paper, 'layer'), 'personal');
+  assert.equal(get(paper, 'action'), 'add');
+  assert.equal(get(get(paper, 'entry'), 'url'), '<personal:paper-remote:redacted>');
+  assert.equal(get(paper, 'machine_local'), true);
+  assert.ok(
+    (get(paper, 'prerequisites') as string[]).some((text) =>
+      text.includes('OAuth') && text.includes('no token is copied'),
+    ),
+  );
+
+  const lint = actionFor(plan, 'personal-lint');
+  assert.equal(get(lint, 'layer'), 'personal');
+  assert.equal(get(lint, 'action'), 'add');
+  assert.equal(get(get(lint, 'entry'), 'command'), '<personal:personal-lint:redacted>');
+  assert.deepEqual(get(get(lint, 'entry'), 'args'), []);
+  assert.equal(get(lint, 'machine_local'), true);
+
+  const tracker = actionFor(plan, 'issue-tracker');
+  assert.equal(get(tracker, 'layer'), 'manifest');
+  assert.deepEqual([...(get(plan, 'files') as Map<string, unknown>).keys()], []);
+  assert.deepEqual([...(get(plan, 'destinations') as Map<string, unknown>).keys()], []);
+  const summary = get(plan, 'personal');
+  assert.deepEqual(
+    (get(summary, 'entries') as unknown[]).map((entry) => get(entry, 'service')),
+    ['paper-remote', 'personal-lint'],
+  );
+  const serialized = jsonDumps(plan);
+  assert.ok(!serialized.includes(PAPER_HOST_SENTINEL));
+  assert.ok(!serialized.includes('private-lint-bin'));
+  assert.ok(!serialized.includes('--personal-mode'));
+});
+
+test('test_personal_manifest_same_id_collision_keeps_manifest_authoritative', () => {
+  const machineSelections = {
+    version: 2,
+    declined: {},
+    personal: {
+      'issue-tracker': {
+        type: 'remote',
+        url: PAPER_URL,
+        clients: { t3: { args: [] } },
+      },
+    },
+  };
+  const plan = buildPersonalT3(['issue-tracker'], machineSelections);
+  const action = actionFor(plan, 'issue-tracker');
+  assert.equal(get(action, 'layer'), 'manifest');
+  assert.ok(
+    (get(plan, 'diagnostics') as string[]).some((text) =>
+      text.includes('collides with a declared manifest service'),
+    ),
+  );
+  assert.ok(!jsonDumps(plan).includes(PAPER_HOST_SENTINEL));
+});
+
+test('test_personal_stdio_missing_executable_is_prerequisite_not_write', () => {
+  const machine = personalT3Machine();
+  machine.executables = [];
+  const plan = buildPersonalT3(['personal-lint'], personalT3Selections(), machine);
+  const action = actionFor(plan, 'personal-lint');
+  assert.equal(get(action, 'action'), 'unsupported');
+  assert.ok(
+    (get(action, 'prerequisites') as string[]).some((text) =>
+      text.includes('private-lint-bin') && text.includes('(machine descriptor)'),
+    ),
+  );
+  const plain = pyJsonLoads(jsonDumps(plan)) as Record<string, unknown>;
+  setConfirmed(plain);
+  const verdict = t3.verifyT3Recovery(plain, t3State(PROJECT), t3State(PROJECT), {
+    mapping: MAPPING,
+    selections: ['personal-lint'],
+    machine: machine as never,
+    inventory: inventory(),
+    machineSelections: personalT3Selections() as never,
+  });
+  assert.equal(get(verdict, 'status'), 'stop-fresh-plan');
+  assert.equal((get(verdict, 'remaining_actions') as unknown[]).length, 0);
+});
+
+test('test_personal_t3_recovery_resolves_privately_and_binds_selections', () => {
+  const machineSelections = {
+    version: 2,
+    declined: {},
+    personal: {
+      'paper-remote': {
+        type: 'remote',
+        url: PAPER_URL,
+        auth: { mechanism: 'oauth' },
+        clients: { t3: { args: [] } },
+      },
+    },
+  };
+  const baseline = t3State(PROJECT);
+  const plan = pyJsonLoads(
+    jsonDumps(buildPersonalT3(['paper-remote'], machineSelections, personalT3Machine(), baseline)),
+  ) as Record<string, unknown>;
+  setConfirmed(plan);
+  const inputs = {
+    mapping: MAPPING,
+    selections: ['paper-remote'],
+    machine: personalT3Machine() as never,
+    inventory: inventory(),
+    machineSelections: machineSelections as never,
+  };
+  const resume = t3.verifyT3Recovery(plan, baseline, baseline, inputs);
+  assert.equal(get(resume, 'status'), 'resume');
+  assert.equal(Number(get(resume, 'confirmed_prefix')), 0);
+  assert.ok(!jsonDumps(resume).includes(PAPER_HOST_SENTINEL));
+
+  const observed = t3State(PROJECT, {
+    project: { 'paper-remote': { enabled: true, url: PAPER_URL } },
+  });
+  const complete = t3.verifyT3Recovery(plan, baseline, observed, inputs);
+  assert.equal(get(complete, 'status'), 'complete');
+  assert.equal(Number(get(complete, 'confirmed_prefix')), 1);
+
+  const changed = structuredClone(machineSelections) as {
+    personal: Record<string, { url: string }>;
+  };
+  changed.personal['paper-remote'].url = 'https://changed.example.test/mcp';
+  const stale = t3.verifyT3Recovery(plan, baseline, baseline, {
+    ...inputs,
+    machineSelections: changed as never,
+  });
+  assert.equal(get(stale, 'status'), 'stop-fresh-plan');
+  assert.ok(
+    (get(stale, 'diagnostics') as string[]).some((text) =>
+      text.includes('machine_selections changed'),
+    ),
+  );
+});
+
 // --- CLI -------------------------------------------------------------------------
+
+const ISOLATED_XDG_CONFIG = mkdtempSync(join(tmpdir(), 'mcp-t3-empty-config-'));
 
 function runCli(argv: string[]): [number, string, string] {
   const out: string[] = [];
@@ -956,10 +1140,14 @@ function runCli(argv: string[]): [number, string, string] {
     err.push(String(chunk));
     return true;
   }) as typeof process.stderr.write;
+  const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = ISOLATED_XDG_CONFIG;
   try {
     const code = mc.main(argv);
     return [code, out.join(''), err.join('')];
   } finally {
+    if (originalXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
     console.log = originalLog;
     console.error = originalError;
     process.stdout.write = originalWrite;
@@ -1040,7 +1228,6 @@ test('test_cli_checkout_clients_reject_t3_only_options', () => {
   const fixture = cliFixture();
   for (const args of [
     ['--t3-state', fixture.state],
-    ['--inventory', fixture.inv],
     ['--t3-scope', 'project'],
   ]) {
     const [code, , err] = runCli([
@@ -1060,6 +1247,136 @@ test('test_cli_t3_requires_state_and_inventory_as_usage_errors', () => {
   assert.equal(code, 2);
   assert.ok(err.includes('--t3-state'));
   assert.ok(err.includes('--inventory'));
+});
+
+test('test_cli_personal_t3_plan_verify_and_no_checkout_writes', () => {
+  const fixture = cliFixture();
+  const machineSelectionsPath = join(fixture.dir, 'machine-selections.json');
+  writeFileSync(machineSelectionsPath, jsonDumps({
+    version: 2,
+    declined: {},
+    personal: {
+      'paper-remote': {
+        type: 'remote',
+        url: PAPER_URL,
+        auth: { mechanism: 'oauth' },
+        clients: { t3: { args: [] } },
+      },
+    },
+  }));
+  const selectionsPath = join(fixture.dir, 'personal-selections.json');
+  writeFileSync(selectionsPath, jsonDumps(['paper-remote']));
+  const [checkCode, checkOut, checkErr] = runCli([
+    'check', '--root', PROJECT, '--clients', 't3',
+    '--machine', fixture.machine, '--mapping', fixture.mapping,
+    '--machine-selections', machineSelectionsPath,
+    '--t3-state', fixture.state, '--inventory', fixture.inv,
+  ]);
+  assert.equal(checkCode, 0, checkErr);
+  const report = pyJsonLoads(checkOut);
+  assert.equal(get(resultFor(report, 'paper-remote'), 'state'), 'proposed');
+  assert.equal(get(resultFor(report, 'paper-remote'), 'layer'), 'personal');
+  assert.ok(!checkOut.includes(PAPER_HOST_SENTINEL));
+  const planPath = join(fixture.dir, 'personal-plan.json');
+  const [planCode, planOut, planErr] = runCli([
+    'plan', '--root', PROJECT, '--clients', 't3',
+    '--machine', fixture.machine, '--mapping', fixture.mapping,
+    '--selections', selectionsPath,
+    '--machine-selections', machineSelectionsPath,
+    '--t3-state', fixture.state, '--inventory', fixture.inv,
+    '--out', planPath,
+  ]);
+  assert.equal(planCode, 0, planErr);
+  assert.equal(planOut, '');
+  const planText = readFileSync(planPath, 'utf8');
+  assert.ok(!planText.includes(PAPER_HOST_SENTINEL));
+  const plan = pyJsonLoads(planText) as Record<string, unknown>;
+  const action = actionFor(plan, 'paper-remote');
+  assert.equal(get(action, 'layer'), 'personal');
+  assert.equal(get(get(action, 'entry'), 'url'), '<personal:paper-remote:redacted>');
+  assert.deepEqual([...(get(plan, 'files') as Map<string, unknown>).keys()], []);
+  assert.deepEqual([...(get(plan, 'destinations') as Map<string, unknown>).keys()], []);
+
+  setConfirmed(plan);
+  writeFileSync(planPath, jsonDumps(plan));
+  const checkoutFiles = [
+    '.mcp.json',
+    '.codex/config.toml',
+    'opencode.json',
+    '.agents/mcp_config.json',
+    '.claude/settings.local.json',
+  ];
+  const before = new Map(
+    checkoutFiles.map((file) => [file, readFileSync(join(PROJECT, file), 'utf8')]),
+  );
+  const [applyCode, , applyErr] = runCli([
+    'apply', '--plan', planPath, '--confirm', '--machine', fixture.machine,
+  ]);
+  assert.equal(applyCode, 1);
+  assert.ok(applyErr.includes('agent-led'));
+  for (const [file, contents] of before) {
+    assert.equal(readFileSync(join(PROJECT, file), 'utf8'), contents, file);
+  }
+  assert.equal(
+    readFileSync(join(PROJECT, '.agents/mcp-requirements.json'), 'utf8').includes('paper-remote'),
+    false,
+  );
+
+  const [verifyCode, verifyOut, verifyErr] = runCli([
+    't3-verify',
+    '--plan', planPath,
+    '--baseline-state', fixture.state,
+    '--observed-state', fixture.state,
+    '--mapping', fixture.mapping,
+    '--machine', fixture.machine,
+    '--selections', selectionsPath,
+    '--inventory', fixture.inv,
+    '--machine-selections', machineSelectionsPath,
+  ]);
+  assert.equal(verifyCode, 0, verifyErr);
+  const verdict = pyJsonLoads(verifyOut);
+  assert.equal(get(verdict, 'status'), 'resume');
+  assert.equal(Number(get(verdict, 'confirmed_prefix')), 0);
+  assert.ok(!verifyOut.includes(PAPER_HOST_SENTINEL));
+});
+
+test('test_cli_t3_machine_selections_must_stay_outside_checkout', () => {
+  const fixture = cliFixture();
+  const inside = join(PROJECT, 'mcp-selections.json');
+  for (const command of ['check', 'plan']) {
+    const [code, , err] = runCli([
+      command, '--root', PROJECT, '--clients', 't3',
+      '--machine', fixture.machine, '--mapping', fixture.mapping,
+      '--machine-selections', inside,
+      '--t3-state', fixture.state, '--inventory', fixture.inv,
+    ]);
+    assert.equal(code, 1);
+    assert.ok(err.includes('inside the checkout'));
+  }
+
+  const validSelections = join(fixture.dir, 'machine-selections.json');
+  writeFileSync(validSelections, jsonDumps({ version: 2, declined: {}, personal: {} }));
+  const planPath = join(fixture.dir, 'plan.json');
+  const [planCode, , planErr] = runCli([
+    'plan', '--root', PROJECT, '--clients', 't3',
+    '--machine', fixture.machine, '--mapping', fixture.mapping,
+    '--machine-selections', validSelections,
+    '--t3-state', fixture.state, '--inventory', fixture.inv,
+    '--out', planPath,
+  ]);
+  assert.equal(planCode, 0, planErr);
+  const [verifyCode, , verifyErr] = runCli([
+    't3-verify',
+    '--plan', planPath,
+    '--baseline-state', fixture.state,
+    '--observed-state', fixture.state,
+    '--mapping', fixture.mapping,
+    '--machine', fixture.machine,
+    '--inventory', fixture.inv,
+    '--machine-selections', inside,
+  ]);
+  assert.equal(verifyCode, 1);
+  assert.ok(verifyErr.includes('inside the checkout'));
 });
 
 test('test_cli_t3_verify_end_to_end_resume', () => {

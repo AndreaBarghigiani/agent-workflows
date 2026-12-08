@@ -279,24 +279,29 @@ review inputs offline, and the agent performs any approved writes itself:
 3. **Check/plan (helper, offline).** Run
    `node bin/agent-workflows.ts mcp_configure check --root . --clients t3 \
    --mapping FILE --machine FILE --t3-state CAPTURE --inventory INVENTORY \
-   [--t3-scope project|environment]` and the matching `plan` command. `t3`
-   must be selected alone — never mixed with checkout clients — because it
-   consumes agent-fed machine state instead of checkout files. Project
-   scope is the default write scope; environment scope is explicit only.
-   Output is redacted: credential values, opaque stored values, captured
-   endpoint hosts, private machine-local endpoints, command paths and
-   stdio argv never appear. The plan includes the checkout path for target binding and a canonical recursive
-   object-key-normalized digest of both scope maps, the verified
-   environment, registered project, checkout, write scope, resolution-input
-   digests and the ordered actions.
+   [--machine-selections FILE] [--t3-scope project|environment]` and the
+   matching `plan` command. `t3` must be selected alone — never mixed with
+   checkout clients — because it consumes agent-fed machine state instead of
+   checkout files. Project scope is the default write scope; environment scope
+   is explicit only. Validated machine-local personal selections targeting T3
+   join the declared manifest services in this project-scoped flow; a same-id
+   manifest service stays authoritative and the personal collision is reported.
+   T3-only personal selections produce no checkout-client writes. Output is
+   redacted: credential values, opaque stored values, captured endpoint hosts,
+   personal endpoints and commands, private machine-local endpoints, command
+   paths and stdio argv never appear. The plan includes the checkout path for
+   target binding and a canonical recursive object-key-normalized digest of both
+   scope maps, the verified environment, registered project, checkout, write
+   scope, resolution-input digests (including the machine-local selections
+   document) and the ordered actions.
 4. **Confirm (owner).** The owner reviews the redacted plan, sets
    `"confirmed": true` and records a resolution object whose only field is
    `"kind"` (`keep`, `reenable`, `replace` or `add`) on every conflicted
    action. Those are the only owner-editable fields: `applied` stays false,
    non-conflicted actions keep `"resolution": null`, and no other metadata
    may be added or changed. Stale inputs — a changed capture, mapping,
-   machine descriptor, inventory or identity — prevent writes: discard and
-   re-read.
+   machine descriptor, machine-local selections document, inventory or
+   identity — prevent writes: discard and re-read.
 5. **Gate and reconstruct (agent).** After approval and immediately before
    the first write, re-resolve the approved target and re-read both the
    environment and project server maps into a fresh capture. Run `t3-verify`
@@ -309,16 +314,18 @@ review inputs offline, and the agent performs any approved writes itself:
    redacted work orders, never resolved local payloads. For each remaining
    action use its service, registration, scope, `local_config_ref` and
    `command_ref` as references only. Re-read the exact owner-reviewed machine
-   descriptor bound by the verification digest, validate the target
-   checkout, project and environment again, and reconstruct the write payload
-   privately in memory: copy the verified redacted entry as the structural
-   template, keep its explicitly portable fields unchanged, and replace only
-   placeholders. A local endpoint comes only from that descriptor's matching
-   `local_config_refs` entry and must be valid http(s); command and argv come
-   only from the matching `command_ref` entry. Keep credential fields as
-   environment-variable references. Never accept resolved endpoints, commands
-   or argv from the plan, verdict, another client configuration or a pasted
-   value, and never print or log the reconstructed payload.
+   descriptor and machine-local selections document bound by the verification
+   digests, validate the target checkout, project and environment again, and
+   reconstruct the write payload privately in memory: copy the verified
+   redacted entry as the structural template, keep its explicitly portable
+   fields unchanged, and replace only placeholders. A local endpoint comes
+   only from that descriptor's matching `local_config_refs` entry and must be
+   valid http(s); command and argv come only from the matching `command_ref`
+   entry. A `<personal:...>` endpoint, command or argv comes only from the
+   validated personal selection for that exact service. Keep credential fields
+   as environment-variable references. Never accept resolved endpoints,
+   commands or argv from the plan, verdict, another client configuration or a
+   pasted value, and never print or log the reconstructed payload.
 6. **Apply (agent, live, ordered).** Distinguish target access before any
    write. For a local environment, validate the local environment/project/checkout
    binding and the recorded caller access evidence. For a linked or
