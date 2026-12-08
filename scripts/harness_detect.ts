@@ -6,8 +6,10 @@
  * subprocess, opens a socket or mutates `process.env`; import has no side
  * effects. Emitted reports are redacted: project paths stay repo-relative,
  * user paths use `~` or the environment-variable name that configured them,
- * executable hits outside standard OS binary directories are reduced to
- * `<PATH>/<command>`, and T3 Antigravity instance hashes are replaced by
+ * executable hits use standard OS binary directories literally, `<project>/...`
+ * when inside a checkout that does not equal or enclose `$HOME` or `/`,
+ * `~/bin`/`~/.local/bin` or `~/.../<command>` beneath `$HOME`, and
+ * `<PATH>/<command>` elsewhere; T3 Antigravity instance hashes are replaced by
  * stable `<instance>` placeholders.
  */
 import {
@@ -136,25 +138,26 @@ function redactExecutablePath(
   context: ProbeContext,
 ): string {
   const normalized = resolve(fullPath);
+  const dir = dirname(normalized);
+  if (STANDARD_BIN_DIRS.has(dir)) return `${dir}/${command}`;
   const home = resolve(context.home);
   const root = resolve(context.root);
-  const inRoot = insidePath(normalized, root);
-  const inHome = insidePath(normalized, home);
-  // Prefer the more specific containing directory (so a checkout nested under
-  // $HOME reports <project>/... rather than leaking ~/path-to-project/...).
-  if (inRoot && (!inHome || root.length >= home.length)) {
+  const isFsRoot = dirname(root) === root;
+  // Treat a root equal to or enclosing $HOME (or `/`) as non-checkout scope
+  // so arbitrary home or system PATH directories never leak as `<project>/...`.
+  const inRoot =
+    !isFsRoot && !insidePath(home, root) && insidePath(normalized, root);
+  if (inRoot) {
     const rel = relative(root, normalized);
     return rel === '' ? '<project>' : `<project>/${slashPath(rel)}`;
   }
-  if (inHome) {
-    const relDir = slashPath(relative(home, dirname(normalized)));
+  if (insidePath(normalized, home)) {
+    const relDir = slashPath(relative(home, dir));
     if (STANDARD_HOME_BIN_DIRS.has(relDir)) {
       return `~/${relDir}/${command}`;
     }
     return `~/.../${command}`;
   }
-  const dir = dirname(normalized);
-  if (STANDARD_BIN_DIRS.has(dir)) return `${dir}/${command}`;
   return `<PATH>/${command}`;
 }
 

@@ -842,6 +842,71 @@ test('executable redaction picks home over an enclosing project root', () => {
   assert.equal(harness(report, 'opencode').executable.path, '~/.local/bin/opencode');
 });
 
+test('executable redaction applies home rules when project root equals $HOME', () => {
+  const base = mkdtempSync(join(tmpdir(), 'harness-root-eq-home-'));
+  tempDirs.push(base);
+  const home = join(base, 'home');
+  const miseBin = join(home, '.local', 'share', 'mise', 'installs', 'LEAKVER', 'bin');
+  const subBin = join(home, 'bin', 'LEAKSUB');
+  const stdBin = join(home, 'bin');
+  const localBin = join(home, '.local', 'bin');
+  for (const dir of [miseBin, subBin, stdBin, localBin]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeExecutable(join(miseBin, 'codex'));
+  writeExecutable(join(subBin, 'opencode'));
+  writeExecutable(join(stdBin, 'claude'));
+  writeExecutable(join(localBin, 'agy'));
+
+  const report = detectHarnesses({
+    root: home,
+    platform: 'linux',
+    env: {
+      HOME: home,
+      PATH: [miseBin, subBin, stdBin, localBin].join(':'),
+    },
+    home,
+  });
+  assertValidShape(report);
+  assert.equal(harness(report, 'codex').executable.path, '~/.../codex');
+  assert.equal(harness(report, 'opencode').executable.path, '~/.../opencode');
+  assert.equal(harness(report, 'claude').executable.path, '~/bin/claude');
+  assert.equal(harness(report, 'antigravity').executable.path, '~/.local/bin/agy');
+
+  const emitted = `${JSON.stringify(report)}\n${formatHarnessSummary(report)}`;
+  assert.equal(emitted.includes('LEAKVER'), false);
+  assert.equal(emitted.includes('LEAKSUB'), false);
+});
+
+test('executable redaction hides sibling directories when root encloses $HOME or is /', () => {
+  const base = mkdtempSync(join(tmpdir(), 'harness-root-encloses-home-'));
+  tempDirs.push(base);
+  const root = join(base, 'workspace');
+  const home = join(root, 'nested-home');
+  const siblingBin = join(root, 'SECRET_OTHER', 'bin');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(siblingBin, { recursive: true });
+  writeExecutable(join(siblingBin, 'claude'));
+
+  const enclosedReport = detectHarnesses({
+    root,
+    platform: 'linux',
+    env: { HOME: home, PATH: siblingBin },
+    home,
+  });
+  assert.equal(harness(enclosedReport, 'claude').executable.path, '<PATH>/claude');
+  const emitted = `${JSON.stringify(enclosedReport)}\n${formatHarnessSummary(enclosedReport)}`;
+  assert.equal(emitted.includes('SECRET_OTHER'), false);
+
+  const fsRootReport = detectHarnesses({
+    root: '/',
+    platform: 'linux',
+    env: { HOME: home, PATH: siblingBin },
+    home,
+  });
+  assert.equal(harness(fsRootReport, 'claude').executable.path, '<PATH>/claude');
+});
+
 const CLI_COMMANDS: [string, (args: string[]) => string[]][] = [
   ['bin', (args) => [BIN, 'mcp_configure', 'harnesses', ...args]],
   ['mcp_configure', (args) => [MCP_CONFIGURE, 'harnesses', ...args]],
