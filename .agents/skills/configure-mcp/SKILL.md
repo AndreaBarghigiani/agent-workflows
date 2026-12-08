@@ -115,11 +115,11 @@ recorded sequence:
    `conflict-needs-resolution` action.
 7. Apply: `node bin/agent-workflows.ts mcp_configure apply --plan PLAN --confirm \
    [--machine FILE]`. `--confirm` is the recorded explicit go-ahead after
-   owner review. Use the reviewed machine descriptor from planning when the
-   plan carries
-   `local_config_ref` or redacted `command_ref` placeholders.
-   the discovery-generated descriptor may omit these values. The helper
-   resolves machine-local values only into the write payload, never back
+   owner review. Supply `--machine FILE` when the plan carries
+   `local_config_ref` or redacted `command_ref` placeholders. Use the
+   owner-reviewed descriptor from planning because discovery-generated
+   descriptors may omit these values. The helper resolves machine-local
+   values only into the write payload, never back
    into the refreshed plan. The helper re-reads every destination and
    refuses the whole plan — zero writes — on a stale digest, a missing
    confirmation, an unresolved conflict, an unresolved or rejected external
