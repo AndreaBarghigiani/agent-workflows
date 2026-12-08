@@ -1,70 +1,206 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Machine-local MCP selections",
-  "description": "Versioned owner choices stored outside every checkout in agent-workflows/mcp-selections.json. The declined section records undeclared registrations the owner does not want proposed again; the personal section defines the machine-local stdio service shape populated by the personal-services slice. additionalProperties is false throughout.",
-  "type": "object",
-  "properties": {
-    "version": {
-      "const": 1,
-      "description": "Selections schema version; unsupported versions are actionable diagnostics."
-    },
-    "declined": {
+  "description": "Versioned owner choices stored outside every checkout in agent-workflows/mcp-selections.json. Schema v1 records declined registrations and stdio personal services for checkout clients. Schema v2 adds remote personal services and the deferred t3 selection target while keeping the file machine-local. additionalProperties is false throughout.",
+  "oneOf": [
+    {
       "type": "object",
-      "description": "Keys are '<client>/<url-encoded-registration-name>'. Values repeat client and name so the entry remains self-describing; scripts/mcp_selections.ts verifies that the key and value agree.",
-      "additionalProperties": { "$ref": "#/$defs/declined" }
-    },
-    "personal": {
-      "type": "object",
-      "description": "Machine-local personal stdio services keyed by service id. This shape is defined in schema v1 and populated by the personal-services implementation slice, not by manifest adoption.",
-      "propertyNames": {
-        "pattern": "^[a-z][a-z0-9-]*$(?![\\s\\S])"
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "declined": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/declined"
+          }
+        },
+        "personal": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]*$(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "stdio"
+              },
+              "command": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "clients": {
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": {
+                  "enum": [
+                    "claude",
+                    "codex",
+                    "opencode",
+                    "antigravity"
+                  ]
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/personalClient"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "command",
+              "clients"
+            ],
+            "additionalProperties": false
+          }
+        }
       },
-      "additionalProperties": { "$ref": "#/$defs/personalService" }
+      "required": [
+        "version",
+        "declined",
+        "personal"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 2
+        },
+        "declined": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/declined"
+          }
+        },
+        "personal": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]*$(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "stdio"
+                  },
+                  "command": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "clients": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "propertyNames": {
+                      "enum": [
+                        "claude",
+                        "codex",
+                        "opencode",
+                        "antigravity",
+                        "t3"
+                      ]
+                    },
+                    "additionalProperties": {
+                      "$ref": "#/$defs/personalClient"
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "command",
+                  "clients"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "remote"
+                  },
+                  "url": {
+                    "type": "string",
+                    "pattern": "^https?://"
+                  },
+                  "auth": {
+                    "$ref": "#/$defs/personalRemoteAuth"
+                  },
+                  "clients": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "propertyNames": {
+                      "enum": [
+                        "claude",
+                        "codex",
+                        "opencode",
+                        "antigravity",
+                        "t3"
+                      ]
+                    },
+                    "additionalProperties": {
+                      "$ref": "#/$defs/personalClient"
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "url",
+                  "clients"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "version",
+        "declined",
+        "personal"
+      ],
+      "additionalProperties": false
     }
-  },
-  "required": ["version", "declined", "personal"],
-  "additionalProperties": false,
+  ],
   "$defs": {
     "declined": {
       "type": "object",
       "properties": {
         "client": {
-          "enum": ["claude", "codex", "opencode", "antigravity"]
+          "enum": [
+            "claude",
+            "codex",
+            "opencode",
+            "antigravity"
+          ]
         },
         "name": {
           "type": "string",
           "minLength": 1,
-          "pattern": "^[^\\x00-\\x1f]+$(?![\\s\\S])",
-          "description": "Registration name as inventory reported it. This is not a destination write name, so it is not restricted to the stricter client configuration key grammar."
+          "pattern": "^[^\\x00-\\x1f]+$(?![\\s\\S])"
         },
         "disposition": {
-          "enum": ["ignore", "personal"],
-          "description": "ignore suppresses future adoption proposals; personal marks the registration for the later personal-services implementation to act on."
+          "enum": [
+            "ignore",
+            "personal"
+          ]
         }
       },
-      "required": ["client", "name", "disposition"],
-      "additionalProperties": false
-    },
-    "personalService": {
-      "type": "object",
-      "description": "A machine-local stdio personal service. command contains the resolved executable and shared arguments on this machine; per-client arguments are appended by the translator in the personal-services slice.",
-      "properties": {
-        "type": { "const": "stdio" },
-        "command": {
-          "type": "array",
-          "minItems": 1,
-          "items": { "type": "string", "minLength": 1 }
-        },
-        "clients": {
-          "type": "object",
-          "minProperties": 1,
-          "propertyNames": {
-            "enum": ["claude", "codex", "opencode", "antigravity"]
-          },
-          "additionalProperties": { "$ref": "#/$defs/personalClient" }
-        }
-      },
-      "required": ["type", "command", "clients"],
+      "required": [
+        "client",
+        "name",
+        "disposition"
+      ],
       "additionalProperties": false
     },
     "personalClient": {
@@ -72,12 +208,48 @@
       "properties": {
         "args": {
           "type": "array",
-          "items": { "type": "string" },
-          "description": "Additional arguments for this client, in order; empty when the shared command is sufficient."
+          "items": {
+            "type": "string"
+          }
         }
       },
-      "required": ["args"],
+      "required": [
+        "args"
+      ],
       "additionalProperties": false
+    },
+    "personalRemoteAuth": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mechanism": {
+              "const": "oauth"
+            }
+          },
+          "required": [
+            "mechanism"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mechanism": {
+              "const": "api-key"
+            },
+            "credential_ref": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]*$"
+            }
+          },
+          "required": [
+            "mechanism",
+            "credential_ref"
+          ],
+          "additionalProperties": false
+        }
+      ]
     }
   }
 }

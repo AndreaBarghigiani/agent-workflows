@@ -16,19 +16,21 @@ unsupported file is preserved and reported for owner review.
 
 ## Versioned root document
 
-Schema version 1 is a JSON object with exactly these fields:
+Schema versions 1 and 2 are JSON objects with exactly these fields:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "declined": {},
   "personal": {}
 }
 ```
 
 `additionalProperties` is false at every level so later tools cannot hide
-unreviewed state in the file. A future incompatible shape requires a new
-`version` and reader support.
+unreviewed state in the file. Version 1 remains readable for existing
+machine files. Version 2 adds remote personal services and the deferred `t3`
+selection target. A future incompatible shape requires a new `version` and
+reader support.
 
 ## `declined`
 
@@ -57,11 +59,9 @@ configuration edits.
 
 ## `personal`
 
-`personal` defines the schema shape used by the later personal-services
-implementation. Manifest adoption in this slice never populates it.
-
-Each entry is keyed by a service id matching `^[a-z][a-z0-9-]*$` and has this
-shape:
+`personal` declares machine-owned services that must never become project
+requirements. Each entry is keyed by a service id matching
+`^[a-z][a-z0-9-]*$`. A stdio entry has this shape:
 
 ```json
 {
@@ -74,22 +74,80 @@ shape:
 }
 ```
 
-- `type` is `stdio` in schema version 1.
 - `command` is the non-empty resolved executable command and shared arguments
   for this machine.
-- `clients` names at least one supported client. Each client carries its
+- `clients` names at least one supported target. Each client carries its
   ordered additional `args`, empty when the shared command is sufficient.
 
-Because this file is machine-local, command paths and arguments may differ
-between machines. They still must never be copied into a project manifest or
-tracked client file. Credential values do not belong in this file; where a
-service needs credentials, later personal-service machinery must reference
-credential names through the owning client's native mechanism.
+Schema version 2 also accepts remote services, including OAuth services such
+as Paper Remote:
+
+```json
+{
+  "type": "remote",
+  "url": "https://paper.example.test/mcp",
+  "auth": { "mechanism": "oauth" },
+  "clients": {
+    "claude": { "args": [] },
+    "t3": { "args": [] }
+  }
+}
+```
+
+For a remote service there is no executable argv; per-client `args` are retained
+in the versioned machine selection for targets such as T3 but are not inserted
+into URL registrations. Remote `auth` may be `{"mechanism":"oauth"}` or an API-key credential-name
+reference such as
+`{"mechanism":"api-key","credential_ref":"PAPER_API_TOKEN"}`. The reference is
+an environment-variable name only; credential values never belong in this file.
+OAuth is interactive in the owning client after registration.
+
+Checkout clients are `claude`, `codex`, `opencode`, and `antigravity`. Schema
+version 2 also accepts `t3` as a machine-local selection target. `configure-mcp`
+persists and reports that T3 choice but writes no T3 project settings; runtime
+application of T3 project settings is deferred to issue #23.
+
+Because this file is machine-local, command paths, endpoints, and arguments may
+differ between machines. They still must never be copied into a project
+manifest or tracked client file.
+
+## Checkout registration boundary
+
+`configure-mcp check` classifies personal services separately from manifest
+services. `configure-mcp plan` emits personal entries as redacted native-shaped
+placeholders plus a digest; the machine-local command, endpoint, and arguments
+are materialized only while executing a confirmed plan. Rebuilding after a
+selection edit produces a stale-plan refusal rather than silently applying the
+old shape.
+
+Generated personal registrations are checkout-managed only when every affected
+project file is inside git and covered by `.gitignore`. The helper writes
+neither tracked client files nor unignored files inside git, and refuses when
+the ignore boundary cannot be verified. Relevant generated paths are:
+
+```gitignore
+/.mcp.json
+/.codex/config.toml
+/opencode.json
+/.agents/mcp_config.json
+/.claude/settings.local.json
+/.agents/mcp-personal.json
+```
+
+`.agents/mcp-personal.json` is the checkout-local ownership record. It records
+only the client/service key, registration name, and digest of the generated
+entry — no command, endpoint, argument, or credential value. A same-name entry
+that does not match the recorded generated digest is treated as hand-edited and
+preserved. A clean recorded entry may be regenerated when the machine-local
+selection changes. Reapplying a confirmed plan is a no-op, and a fresh ignored
+worktree regenerates the same native entries solely from the machine-local
+selections file.
 
 ## Write boundary
 
 `configure-mcp` may update `declined` only after the owner explicitly confirms
 per-entry choices and reviews the exact JSON diff. It never infers choices from
-tools visible in a session. The personal-services slice owns populating
-`personal`; manifest adoption leaves that section unchanged. Reads and writes
-use synthetic fixture homes in tests, never the owner's real selections file.
+tools visible in a session. Manifest adoption leaves `personal` unchanged;
+owners or the future catalog flow declare personal entries in the machine file.
+Reads and writes use synthetic fixture homes in tests, never the owner's real
+selections file.

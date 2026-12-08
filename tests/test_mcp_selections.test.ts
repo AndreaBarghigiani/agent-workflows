@@ -79,9 +79,66 @@ test('schema accepts the versioned declined and personal sections', () => {
   assert.deepEqual(validateSelections(document), document);
 });
 
+test('schema v2 accepts remote personal services and t3 as a deferred target', () => {
+  const document = {
+    version: 2,
+    declined: {},
+    personal: {
+      'paper-remote': {
+        type: 'remote',
+        url: 'https://paper.example.test/mcp',
+        auth: { mechanism: 'oauth' },
+        clients: {
+          claude: { args: [] },
+          t3: { args: ['--t3-only'] },
+        },
+      },
+    },
+  };
+  assert.equal(validator(document), true, JSON.stringify(validator.errors, null, 2));
+  assert.deepEqual(validateSelections(document), document);
+});
+
+test('schema v1 keeps personal services stdio-only and checkout-client-only', () => {
+  for (const document of [
+    {
+      version: 1,
+      declined: {},
+      personal: {
+        remote: {
+          type: 'remote',
+          url: 'https://paper.example.test/mcp',
+          clients: { claude: { args: [] } },
+        },
+      },
+    },
+    {
+      version: 2,
+      declined: {
+        't3/tool': { client: 't3', name: 'tool', disposition: 'ignore' },
+      },
+      personal: {},
+    },
+    {
+      version: 1,
+      declined: {},
+      personal: {
+        polypane: {
+          type: 'stdio',
+          command: ['polypane'],
+          clients: { t3: { args: [] } },
+        },
+      },
+    },
+  ]) {
+    assert.equal(validator(document), false, JSON.stringify(document));
+    assert.throws(() => validateSelections(document), ValueError);
+  }
+});
+
 test('schema and reader reject extra fields, unsupported versions and malformed entries', () => {
   for (const document of [
-    { version: 2, declined: {}, personal: {} },
+    { version: 3, declined: {}, personal: {} },
     { version: 1, declined: {}, personal: {}, extra: true },
     {
       version: 1,

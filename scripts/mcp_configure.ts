@@ -83,6 +83,7 @@ import * as mcpRequirements from './mcp_requirements.ts';
 import {
   atomic,
   jsonDumps,
+  jsonDumpsSorted,
   parseJsonc,
   tomlLoads,
 } from './memory_connections.ts';
@@ -107,8 +108,13 @@ import {
 import {
   assertOutsideCheckout,
   defaultSelectionsPath,
+  emptySelections,
   readSelections,
+  type McpSelections,
+  type PersonalClientSelection,
+  type PersonalServiceSelection,
 } from './mcp_selections.ts';
+import { runGit } from './lib/git.ts';
 import { readText } from './lib/pyio.ts';
 import {
   AttributeError,
@@ -1643,6 +1649,8 @@ function serviceEndpoint(service: Dict, machine: Dict): unknown {
   const connection = dictGetOr(service, 'connection', null) ?? {};
   if (dictGet(connection as Dict, 'type') !== 'remote') return null;
   if (typeof dictGet(connection as Dict, 'url') === 'string') {
+    // Internal personal-service connections carry the machine-local endpoint
+    // directly; manifest connections still resolve only through references.
     return dictGet(connection as Dict, 'url');
   }
   const localRefs = dictGetOr(machine, 'local_config_refs', null) ?? {};
@@ -1660,6 +1668,12 @@ function serviceEndpoint(service: Dict, machine: Dict): unknown {
 function serviceCommand(service: Dict, machine: Dict): string[] | null {
   const connection = dictGetOr(service, 'connection', null) ?? {};
   if (dictGet(connection as Dict, 'type') !== 'stdio') return null;
+  const direct = dictGet(connection as Dict, 'command');
+  if (Array.isArray(direct) && direct.every((part) => typeof part === 'string')) {
+    // Internal personal-service connections carry the resolved machine-local
+    // command directly. The manifest schema never accepts this field.
+    return [...direct] as string[];
+  }
   const localRefs = dictGetOr(machine, 'local_config_refs', null) ?? {};
   const details = dictGetOr(
     localRefs as Dict,
@@ -2151,9 +2165,11 @@ function unregistered(
   for (const [key, value] of dictItems(machine)) {
     if (key !== 'registrations') withoutRegistrations.set(key, value);
   }
-  (dictGet(result, 'diagnostics') as string[]).push(
-    ...mcpRequirements.unmet(service, withoutRegistrations),
-  );
+  if (dictGet(service, 'layer') !== 'personal') {
+    (dictGet(result, 'diagnostics') as string[]).push(
+      ...mcpRequirements.unmet(service, withoutRegistrations),
+    );
+  }
   if (dictGet(connection as Dict, 'type') === 'remote') {
     const endpoint = serviceEndpoint(service, machine);
     if (endpoint !== null && endpoint !== undefined) {
@@ -2201,6 +2217,90 @@ function unregistered(
   }
 }
 
+
+// --- Machine-local personal services (issue #11) ------------------------------
+
+export const PERSONAL_OWNERSHIP = '.agents/mcp-personal.json';
+
+/** Convert one validated machine-local selection into the internal service shape. */
+function personalServiceDict(id: string, selection: PersonalServiceSelection): Dict {
+  const connection = new Map<string, unknown>();
+  if (selection.type === 'stdio') {
+    connection.set('type', 'stdio');
+    connection.set('command', [...selection.command]);
+  } else {
+    connection.set('type', 'remote');
+    connection.set('url', selection.url);
+    if (selection.auth !== undefined) {
+      const auth = new Map<string, unknown>([['mechanism', selection.auth.mechanism]]);
+      if (selection.auth.mechanism === 'api-key') {
+        auth.set('credential_ref', selection.auth.credential_ref);
+      }
+      connection.set('auth', auth);
+    }
+  }
+  return new Map<string, unknown>([
+    ['id', id],
+    ['layer', 'personal'],
+    ['connection', connection],
+  ]);
+}
+
+function personalEntriesForClients(
+  selections: McpSelections | undefined,
+  clients: readonly string[],
+): Array<[string, Dict, PersonalServiceSelection]> {
+  if (selections === undefined) return [];
+  const out: Array<[string, Dict, PersonalServiceSelection]> = [];
+  for (const id of Object.keys(selections.personal).sort()) {
+    const selection = selections.personal[id];
+    const intersects = clients.some((client) => (selection.clients as Record<string, PersonalClientSelection | undefined>)[client] !== undefined);
+    if (intersects) out.push([id, personalServiceDict(id, selection), selection]);
+  }
+  return out;
+}
+
+function personalT3Report(selections: McpSelections | undefined, only?: Iterable<string>): Dict {
+  const entries: Dict[] = [];
+  const allowed = only === undefined ? null : new Set(only);
+  if (selections !== undefined) {
+    for (const id of Object.keys(selections.personal).sort()) {
+      if (allowed !== null && !allowed.has(id)) continue;
+      const selection = selections.personal[id];
+      if (selection.clients.t3 === undefined) continue;
+      entries.push(new Map<string, unknown>([
+        ['service', id],
+        ['type', selection.type],
+        ['args_count', selection.clients.t3.args.length],
+        [
+          'status',
+          'machine-local selection persisted; T3 project settings runtime application is deferred to issue #23',
+        ],
+      ]));
+    }
+  }
+  return new Map<string, unknown>([
+    ['entries', entries],
+    ['note', 'T3 personal MCP selections are machine-local; this command writes no T3 project settings'],
+  ]);
+}
+
+function augmentPersonalCommand(
+  service: Dict,
+  client: string,
+  selection: PersonalServiceSelection,
+): Dict {
+  if (selection.type !== 'stdio') return service;
+  const args = (selection.clients as Record<string, PersonalClientSelection | undefined>)[client]?.args ?? [];
+  if (args.length === 0) return service;
+  const copy = dictCopy(service) as Dict;
+  const connection = dictCopy(dictGet(copy, 'connection') as Dict) as Dict;
+  const base = dictGet(connection, 'command') as string[];
+  dictSet(connection, 'command', [...base, ...args]);
+  dictSet(copy, 'connection', connection);
+  return copy;
+}
+
 /**
  * Classify every declared service against each selected client.
  *
@@ -2216,6 +2316,7 @@ export function assess(
     clients?: readonly string[];
     environment?: string;
     inventory?: unknown;
+    machineSelections?: McpSelections;
   } = {},
 ): Dict {
   const machine = isDict(options.machine)
@@ -2233,11 +2334,17 @@ export function assess(
   }
   const [manifestInfo, services] = manifestOf(root);
   const results: Dict[] = [];
-  for (const service of services) {
+  const personal = personalEntriesForClients(options.machineSelections, selectedClients);
+  for (const service of [...services, ...personal.map(([, service]) => service)]) {
+    const personalSpec = personal.find(([, candidate]) => candidate === service)?.[2];
     for (const [client, [block, entries, aux]] of parsed) {
+      if (personalSpec !== undefined && (personalSpec.clients as Record<string, PersonalClientSelection | undefined>)[client] === undefined) continue;
+      const effective = personalSpec === undefined
+        ? service
+        : augmentPersonalCommand(service, client, personalSpec);
       results.push(
         classify(
-          service,
+          effective,
           client,
           block,
           entries,
@@ -2281,6 +2388,7 @@ export function assess(
     ['clients', clientsBlock],
     ['results', results],
     ['undeclared', undeclared],
+    ['t3_personal', personalT3Report(options.machineSelections)],
     [
       'prerequisites',
       parsed.has('codex') ? [CODEX_TRUST_NOTE] : [],
@@ -2303,6 +2411,7 @@ export const RESOLUTION_KINDS = ['keep', 'reenable', 'replace', 'add'] as const;
 const DESTINATION_PATHS = new Set([
   ...Object.values(CLIENT_PATHS),
   CLAUDE_SETTINGS,
+  PERSONAL_OWNERSHIP,
 ]);
 const MCP_ALLOW = 'mcp__';
 // Source-entry fields each client consumes during translation; every other
@@ -3754,6 +3863,241 @@ function planAction(
   return action;
 }
 
+
+function canonicalEntryDigest(entry: unknown): string {
+  return `sha256:${createHash('sha256').update(jsonDumpsSorted(entry), 'utf8').digest('hex')}`;
+}
+
+function readPersonalOwnership(root: string): Map<string, Dict> {
+  const path = join(root, PERSONAL_OWNERSHIP);
+  const out = new Map<string, Dict>();
+  if (!isFile(path)) return out;
+  let parsed: unknown;
+  try {
+    parsed = jsonLoads(readText(path));
+  } catch {
+    throw new ValueError(`${PERSONAL_OWNERSHIP} is not valid JSON; refusing personal MCP changes`);
+  }
+  if (
+    !isDict(parsed) ||
+    dictGet(parsed, 'version') !== 1n ||
+    !isDict(dictGet(parsed, 'entries'))
+  ) {
+    throw new ValueError(`${PERSONAL_OWNERSHIP} is malformed; refusing personal MCP changes`);
+  }
+  for (const [key, entry] of dictItems(dictGet(parsed, 'entries') as Dict)) {
+    if (
+      !isDict(entry) ||
+      typeof dictGet(entry, 'registration') !== 'string' ||
+      typeof dictGet(entry, 'digest') !== 'string'
+    ) {
+      throw new ValueError(`${PERSONAL_OWNERSHIP} entry ${key} is malformed; refusing personal MCP changes`);
+    }
+    out.set(key, entry);
+  }
+  return out;
+}
+
+function personalOwnershipText(entries: Map<string, Dict>): string {
+  const ordered = new Map<string, unknown>();
+  for (const key of [...entries.keys()].sort()) ordered.set(key, entries.get(key));
+  return `${jsonDumps(new Map<string, unknown>([
+    ['version', 1],
+    ['entries', ordered],
+  ]))}
+`;
+}
+
+function gitFileState(root: string, rel: string): Dict {
+  const inGit = runGit(root, ['rev-parse', '--is-inside-work-tree']).status === 0;
+  const tracked = inGit && runGit(root, ['ls-files', '--error-unmatch', '--', rel]).status === 0;
+  const ignored = inGit && runGit(root, ['check-ignore', '-q', '--', rel]).status === 0;
+  return new Map<string, unknown>([
+    ['in_git', inGit],
+    ['tracked', tracked],
+    ['ignored', ignored],
+  ]);
+}
+
+function personalGitFiles(action: Dict): string[] {
+  const files = new Set<string>();
+  const kind = dictGet(action, 'action');
+  if (kind === 'add' || kind === 'conflict-needs-resolution') {
+    files.add(dictGet(action, 'file') as string);
+    files.add(PERSONAL_OWNERSHIP);
+  }
+  const approvals = dictGet(action, 'approvals') as string[];
+  if (approvals.length > 0) files.add(CLAUDE_SETTINGS);
+  return [...files].sort();
+}
+
+function personalGitDiagnostics(root: string, action: Dict): [Map<string, Dict>, string[]] {
+  const states = new Map<string, Dict>();
+  const diagnostics: string[] = [];
+  for (const rel of personalGitFiles(action)) {
+    const state = gitFileState(root, rel);
+    states.set(rel, state);
+    if (dictGet(state, 'in_git') !== true) {
+      diagnostics.push(`${rel} is outside a git worktree; cannot verify the required git-ignore boundary for personal MCP entries`);
+    } else if (dictGet(state, 'tracked') === true) {
+      diagnostics.push(`${rel} is tracked; personal MCP entries are never written to tracked files`);
+    } else if (dictGet(state, 'ignored') !== true) {
+      diagnostics.push(`${rel} is inside git but not ignored; add it to .gitignore before applying personal MCP entries`);
+    }
+  }
+  return [states, diagnostics];
+}
+
+function enforcePersonalGit(root: string, action: Dict): void {
+  const [, diagnostics] = personalGitDiagnostics(root, action);
+  if (diagnostics.length) {
+    throw new ValueError(
+      `stale plan: git ignore or tracking state for personal MCP files changed; rebuild the plan — no files written (${diagnostics.join('; ')})`,
+    );
+  }
+}
+
+
+function redactPersonalValue(value: unknown, serviceId: string): unknown {
+  if (typeof value === 'string') return `<personal:${serviceId}:redacted>`;
+  if (Array.isArray(value)) return value.map((item) => redactPersonalValue(item, serviceId));
+  if (isDict(value)) {
+    const out = new Map<string, unknown>();
+    for (const [key, item] of dictItems(value)) out.set(key, redactPersonalValue(item, serviceId));
+    return out;
+  }
+  return value;
+}
+
+function materializePersonalPlan(
+  plan: Dict,
+  machineSelections: McpSelections | undefined,
+  machine: Dict,
+): Dict {
+  const execution = structuredClone(plan) as Dict;
+  for (const action of dictGet(execution, 'actions') as Dict[]) {
+    if (dictGet(action, 'personal') !== true || !isDict(dictGet(action, 'entry'))) continue;
+    const serviceId = dictGet(action, 'service') as string;
+    const client = dictGet(action, 'client') as string;
+    const selection = machineSelections?.personal[serviceId];
+    if (selection === undefined) {
+      throw new ValueError(
+        `stale plan: machine-local personal selection ${pyStrRepr(serviceId)} is unavailable; rebuild the plan — no files written`,
+      );
+    }
+    const service = augmentPersonalCommand(
+      personalServiceDict(serviceId, selection),
+      client,
+      selection,
+    );
+    const resolved = resolvedConnection(service, machine, null);
+    const [entry] = translate(
+      service,
+      client,
+      machine,
+      null,
+      resolved,
+      new Map<string, unknown>(),
+      null,
+    );
+    if (
+      !isDict(entry) ||
+      canonicalEntryDigest(entry) !== dictGet(action, 'entry_digest')
+    ) {
+      throw new ValueError(
+        `stale plan: machine-local personal selection ${pyStrRepr(serviceId)} changed since the plan was built; rebuild the plan — no files written`,
+      );
+    }
+    dictSet(action, 'entry', entry);
+  }
+  return execution;
+}
+
+function finalizePersonalAction(
+  root: string,
+  action: Dict,
+  service: Dict,
+  client: string,
+  machine: Dict,
+  ownership: Map<string, Dict>,
+): Dict {
+  const serviceId = dictGet(service, 'id') as string;
+  const name = dictGet(action, 'registration') as string;
+  dictSet(action, 'layer', 'personal');
+  dictSet(action, 'personal', true);
+  const entry = dictGet(action, 'entry');
+  if (isDict(entry)) dictSet(action, 'entry_digest', canonicalEntryDigest(entry));
+
+  if (isDict(entry) && dictGet(service, 'connection') !== undefined) {
+    const connection = dictGet(service, 'connection') as Dict;
+    if (dictGet(connection, 'type') === 'stdio') {
+      const command = dictGet(connection, 'command') as string[];
+      if (command.length > 0 && missingExecutable(command, machine)) {
+        dictSet(action, 'action', 'unsupported');
+        dictSet(action, 'entry', null);
+        dictSet(action, 'approvals', []);
+        (dictGet(action, 'diagnostics') as string[]).push(
+          `missing-executable: personal stdio executable ${pyStrRepr(command[0])} is unavailable in this machine evidence; other personal services remain unaffected`,
+        );
+      }
+    }
+  }
+
+  if (dictGet(action, 'action') === 'conflict-needs-resolution') {
+    const key = `${client}/${serviceId}`;
+    const recorded = ownership.get(key);
+    const raw = rawSourceFields(root, new Map<string, unknown>([
+      ['client', client],
+      ['registration', name],
+    ]));
+    const diagnostics = dictGet(action, 'diagnostics') as string[];
+    const onlyMismatch = diagnostics.length === 1 && diagnostics[0].includes('points at a different endpoint or command');
+    if (
+      recorded !== undefined &&
+      dictGet(recorded, 'digest') === canonicalEntryDigest(raw) &&
+      onlyMismatch
+    ) {
+      dictSet(action, 'action', 'add');
+      dictSet(action, 'personal_regenerate', true);
+      diagnostics.push('recorded generated personal entry is stale and will be regenerated; no hand-edited entry is overwritten');
+    } else {
+      dictSet(action, 'action', 'unsupported');
+      dictSet(action, 'entry', null);
+      dictSet(action, 'approvals', []);
+      diagnostics.push('same-name registration is not recorded as generated by this tool; preserving the hand-edited entry');
+    }
+  }
+
+  const [states, gitDiagnostics] = personalGitDiagnostics(root, action);
+  if (gitDiagnostics.length) {
+    dictSet(action, 'action', 'unsupported');
+    dictSet(action, 'entry', null);
+    dictSet(action, 'approvals', []);
+    (dictGet(action, 'diagnostics') as string[]).push(...gitDiagnostics);
+  }
+  const git = new Map<string, unknown>();
+  for (const [rel, state] of states) git.set(rel, state);
+  dictSet(action, 'git', git);
+  const connection = dictGet(service, 'connection') as Dict;
+  if (dictGet(connection, 'type') === 'stdio') {
+    const command = dictGet(connection, 'command') as string[];
+    for (const field of ['diagnostics', 'prerequisites', 'limitations']) {
+      const messages = dictGet(action, field) as string[] | undefined;
+      if (!Array.isArray(messages)) continue;
+      for (const token of command) {
+        if (token.length === 0) continue;
+        for (const [index, message] of messages.entries()) {
+          messages[index] = message.split(token).join(`<personal:${serviceId}:redacted>`);
+        }
+      }
+    }
+  }
+  if (isDict(dictGet(action, 'entry'))) {
+    dictSet(action, 'entry', redactPersonalValue(dictGet(action, 'entry'), serviceId));
+  }
+  return action;
+}
+
 /** Destination files the action may write under any resolution. */
 function actionFiles(action: Dict): string[] {
   // Python returns a `set` here, so `plan["files"]` order follows CPython
@@ -3774,6 +4118,7 @@ function actionFiles(action: Dict): string[] {
   if (claude) files.push(CLAUDE_SETTINGS);
   if (kind === 'add' || kind === 'conflict-needs-resolution') {
     files.push(dictGet(action, 'file') as string);
+    if (dictGet(action, 'personal') === true) files.push(PERSONAL_OWNERSHIP);
   }
   return files;
 }
@@ -3838,7 +4183,7 @@ export function buildPlan(
   root: string,
   mapping: unknown,
   selections: unknown,
-  options: { machine?: Dict; clients?: readonly string[] } = {},
+  options: { machine?: Dict; clients?: readonly string[]; machineSelections?: McpSelections } = {},
 ): Dict {
   const resolvedRoot = resolvePath(root);
   const machine = isDict(options.machine)
@@ -3870,7 +4215,11 @@ export function buildPlan(
     ['diagnostics', [] as string[]],
     ['prerequisites', clients.includes('codex') ? [CODEX_TRUST_NOTE] : []],
   ]);
-  if (dictGet(manifestInfo, 'present') !== true) {
+  const ownership = readPersonalOwnership(resolvedRoot);
+  const personalSelected = new Map(
+    Object.entries(options.machineSelections?.personal ?? {}),
+  );
+  if (dictGet(manifestInfo, 'present') !== true && personalSelected.size === 0) {
     (dictGet(plan, 'diagnostics') as string[]).push(
       'no readable .agents/mcp-requirements.json; selections cannot be' +
         ' planned without a manifest',
@@ -3878,25 +4227,39 @@ export function buildPlan(
     return plan;
   }
   for (const sid of pySortedStrings(selected.keys())) {
-    const service = byId.get(sid);
+    let service = byId.get(sid);
+    const personalSpec = personalSelected.get(sid);
+    const isPersonal = service === undefined && personalSpec !== undefined;
+    if (isPersonal) service = personalServiceDict(sid, personalSpec);
     if (service === undefined) {
       (dictGet(plan, 'diagnostics') as string[]).push(
         `selected service ${pyStrRepr(sid)} is not declared in` +
-          ' .agents/mcp-requirements.json; nothing planned for it',
+          ' .agents/mcp-requirements.json or machine-local personal selections; nothing planned for it',
       );
       continue;
+    }
+    if (!isPersonal && personalSpec !== undefined) {
+      (dictGet(plan, 'diagnostics') as string[]).push(
+        `machine-local personal service ${pyStrRepr(sid)} collides with a declared manifest service; the manifest service is used`,
+      );
     }
     const spec = selected.get(sid) as {
       clients: string[];
       source: Dict | null;
     };
+    const specClients = isPersonal
+      ? spec.clients.filter((client) => (personalSpec.clients as Record<string, PersonalClientSelection | undefined>)[client] !== undefined)
+      : spec.clients;
     const [entry, sourceDiags] = sourceEntry(parsed, spec.source);
     const sourceRaw = rawSourceFields(resolvedRoot, spec.source);
-    const resolved = resolvedConnection(service, machine, entry);
-    for (const client of spec.clients) {
+    for (const client of specClients) {
+      const effectiveService = isPersonal
+        ? augmentPersonalCommand(service, client, personalSpec)
+        : service;
+      const resolved = resolvedConnection(effectiveService, machine, entry);
       const [block, entries, aux] = parsed.get(client) as ParsedClient;
-      const action = planAction(
-        service,
+      let action = planAction(
+        effectiveService,
         client,
         block,
         entries,
@@ -3909,6 +4272,16 @@ export function buildPlan(
         sourceRaw,
         spec.source,
       );
+      if (isPersonal) {
+        action = finalizePersonalAction(
+          resolvedRoot,
+          action,
+          effectiveService,
+          client,
+          machine,
+          ownership,
+        );
+      }
       (dictGet(plan, 'actions') as Dict[]).push(action);
       const files = dictGet(plan, 'files') as Map<string, unknown>;
       for (const rel of actionFiles(action)) {
@@ -3916,6 +4289,7 @@ export function buildPlan(
       }
     }
   }
+  dictSet(plan, 't3_personal', personalT3Report(options.machineSelections, selected.keys()));
   flagDuplicateRegistrations(plan);
   return plan;
 }
@@ -4763,7 +5137,13 @@ function applyActions(
       continue;
     }
     if (kind === 'add' || kind === 'replace') {
-      putEntry(state, current, action, kind === 'replace', machine);
+      putEntry(
+        state,
+        current,
+        action,
+        kind === 'replace' || dictGet(action, 'personal_regenerate') === true,
+        machine,
+      );
       if (dictGet(action, 'client') === 'claude') {
         clearDisabled(state, current, dictGet(action, 'registration') as string);
       }
@@ -5083,7 +5463,7 @@ function verifyToml(
 export function apply(
   plan: unknown,
   root?: string,
-  options?: { machine?: Dict },
+  options?: { machine?: Dict; machineSelections?: McpSelections },
 ): Dict {
   validatePlan(plan);
   const planDict = plan as Dict;
@@ -5151,12 +5531,54 @@ export function apply(
     }
     current.set(rel, present ? readText(path) : null);
   }
-  const [state, applied, skipped] = applyActions(
+  for (const action of dictGet(planDict, 'actions') as Dict[]) {
+    if (dictGet(action, 'personal') === true) enforcePersonalGit(resolvedRoot, action);
+  }
+  const machine = isDict(options?.machine)
+    ? (dictCopy(options.machine as Dict) as Dict)
+    : (new Map<string, unknown>() as Dict);
+  const executionPlan = materializePersonalPlan(
     planDict,
+    options?.machineSelections,
+    machine,
+  );
+  const [state, applied, skipped] = applyActions(
+    executionPlan,
     current,
     options?.machine,
   );
   const writes = serializeWrites(state);
+  const ownershipEntries = readPersonalOwnership(resolvedRoot);
+  let ownershipTouched = false;
+  for (const action of applied) {
+    const original = (dictGet(planDict, 'actions') as Dict[]).find(
+      (candidate) =>
+        dictGet(candidate, 'service') === dictGet(action, 'service') &&
+        dictGet(candidate, 'client') === dictGet(action, 'client') &&
+        dictGet(candidate, 'registration') === dictGet(action, 'registration'),
+    );
+    if (
+      original !== undefined &&
+      dictGet(original, 'personal') === true &&
+      isDict(dictGet(original, 'entry')) &&
+      effectiveKind(original) === 'add'
+    ) {
+      ownershipEntries.set(
+        `${dictGet(original, 'client')}/${dictGet(original, 'service')}`,
+        new Map<string, unknown>([
+          ['registration', dictGet(original, 'registration')],
+          ['digest', dictGet(original, 'entry_digest')],
+        ]),
+      );
+      ownershipTouched = true;
+    }
+  }
+  if (ownershipTouched) {
+    const ownershipText = personalOwnershipText(ownershipEntries);
+    if (current.get(PERSONAL_OWNERSHIP) !== ownershipText) {
+      writes.set(PERSONAL_OWNERSHIP, ownershipText);
+    }
+  }
   for (const [rel, text] of writes) {
     atomic(join(resolvedRoot, rel), text);
     dictSet(dictGet(planDict, 'files') as Dict, rel, new Map<string, unknown>([
@@ -5293,13 +5715,17 @@ const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover,adopt-ma
 const CHECK_USAGE =
   `usage: ${PROG} check [-h] [--root ROOT] [--clients CLIENTS]\n` +
   '                              [--mapping MAPPING] [--machine MACHINE]\n' +
-  '                              [--inventory INVENTORY] [--no-inventory]';
+  '                              [--inventory INVENTORY] [--no-inventory]\n' +
+  '                              [--machine-selections MACHINE_SELECTIONS]';
 const PLAN_USAGE =
   `usage: ${PROG} plan [-h] [--root ROOT] [--clients CLIENTS] --mapping\n` +
   '                             MAPPING [--machine MACHINE]\n' +
-  '                             [--selections SELECTIONS] [--out OUT]';
+  '                             [--selections SELECTIONS] [--out OUT]\n' +
+  '                             [--machine-selections MACHINE_SELECTIONS]';
 const APPLY_USAGE =
-  `usage: ${PROG} apply [-h] --plan PLAN_FILE [--confirm]`;
+  `usage: ${PROG} apply [-h] --plan PLAN_FILE [--confirm]\n` +
+  '                             [--machine MACHINE]\n' +
+  '                             [--machine-selections MACHINE_SELECTIONS]';
 const HARNESSES_USAGE =
   `usage: ${PROG} harnesses [-h] [--root ROOT] [--format {json,summary}]`;
 const DISCOVER_USAGE =
@@ -5369,7 +5795,10 @@ const CHECK_HELP =
   '                     checkout registrations; its machine descriptor is used\n' +
   '                     when --machine is absent. Without this option check\n' +
   '                     runs the same read-only discovery itself.\n' +
-  '  --no-inventory     skip discovery and the undeclared comparison\n';
+  '  --no-inventory     skip discovery and the undeclared comparison\n' +
+  '  --machine-selections MACHINE_SELECTIONS\n' +
+  '                     machine-local selections file outside the checkout\n' +
+  '                     (default: XDG agent-workflows/mcp-selections.json)\n';
 
 const PLAN_HELP =
   `${PLAN_USAGE}\n\n` +
@@ -5384,7 +5813,10 @@ const PLAN_HELP =
   '  --selections SELECTIONS\n' +
   '                        JSON file naming the selected services; defaults to\n' +
   '                        every declared service\n' +
-  '  --out OUT             write the plan to this file instead of stdout\n';
+  '  --out OUT             write the plan to this file instead of stdout\n' +
+  '  --machine-selections MACHINE_SELECTIONS\n' +
+  '                        machine-local selections file outside the checkout\n' +
+  '                        (default: XDG agent-workflows/mcp-selections.json)\n';
 
 const HARNESSES_HELP =
   `${HARNESSES_USAGE}\n\n` +
@@ -5414,7 +5846,10 @@ const APPLY_HELP =
   '  -h, --help        show this help message and exit\n' +
   '  --plan PLAN_FILE  the reviewed plan JSON file\n' +
   '  --confirm         the recorded explicit go-ahead after the owner reviewed\n' +
-  '                    the plan\n';
+  '                    the plan\n' +
+  '  --machine MACHINE   JSON file describing this machine\n' +
+  '  --machine-selections MACHINE_SELECTIONS\n' +
+  '                      machine-local selections file outside the checkout\n';
 
 const ADOPT_MANIFEST_HELP =
   `${ADOPT_MANIFEST_USAGE}\n\n` +
@@ -5461,6 +5896,7 @@ const CHECK_OPTIONS: OptionSpec[] = [
   { names: ['--machine'], dest: 'machine', takesValue: true },
   { names: ['--inventory'], dest: 'inventory', takesValue: true },
   { names: ['--no-inventory'], dest: 'no_inventory', takesValue: false },
+  { names: ['--machine-selections'], dest: 'machine_selections', takesValue: true },
 ];
 const PLAN_OPTIONS: OptionSpec[] = [
   { names: ['-h', '--help'], dest: 'help', takesValue: false },
@@ -5470,11 +5906,14 @@ const PLAN_OPTIONS: OptionSpec[] = [
   { names: ['--machine'], dest: 'machine', takesValue: true },
   { names: ['--selections'], dest: 'selections', takesValue: true },
   { names: ['--out'], dest: 'out', takesValue: true },
+  { names: ['--machine-selections'], dest: 'machine_selections', takesValue: true },
 ];
 const APPLY_OPTIONS: OptionSpec[] = [
   { names: ['-h', '--help'], dest: 'help', takesValue: false },
   { names: ['--plan'], dest: 'plan_file', takesValue: true },
   { names: ['--confirm'], dest: 'confirm', takesValue: false },
+  { names: ['--machine'], dest: 'machine', takesValue: true },
+  { names: ['--machine-selections'], dest: 'machine_selections', takesValue: true },
 ];
 const HARNESSES_OPTIONS: OptionSpec[] = [
   { names: ['-h', '--help'], dest: 'help', takesValue: false },
@@ -5810,10 +6249,15 @@ function runMain(argv: string[]): number {
         const embedded = dictGetOr(inventory, 'machine', undefined);
         if (isDict(embedded)) machine = embedded;
       }
+      const machineSelectionsPath =
+        (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
+      assertOutsideCheckout(root, machineSelectionsPath);
+      const machineSelections = readSelections(machineSelectionsPath);
       const report = assess(
         root,
         {
           machine,
+          machineSelections,
           mapping:
             values['mapping'] !== undefined
               ? jsonFile(values['mapping'] as string, 'mapping')
@@ -5872,10 +6316,25 @@ function runMain(argv: string[]): number {
     }
     if (command === 'plan') {
       const root = (values['root'] as string | undefined) ?? '.';
-      const selections =
-        values['selections'] !== undefined
-          ? jsonFile(values['selections'] as string, 'selections')
-          : defaultSelections(root);
+      const clients = cliClients(
+        (values['clients'] as string | undefined) ?? CLIENTS.join(','),
+      );
+      const machineSelectionsPath =
+        (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
+      assertOutsideCheckout(root, machineSelectionsPath);
+      const machineSelections = readSelections(machineSelectionsPath);
+      let selections: unknown;
+      if (values['selections'] !== undefined) {
+        selections = jsonFile(values['selections'] as string, 'selections');
+      } else {
+        const defaults = defaultSelections(root);
+        const personalIds = Object.keys(machineSelections.personal).filter((id) =>
+          clients.some((client) => (machineSelections.personal[id].clients as Record<string, PersonalClientSelection | undefined>)[client] !== undefined),
+        );
+        selections = Array.isArray(defaults)
+          ? [...new Set([...defaults, ...personalIds])]
+          : defaults;
+      }
       const plan = buildPlan(
         root,
         jsonFile(values['mapping'] as string, 'mapping'),
@@ -5885,9 +6344,8 @@ function runMain(argv: string[]): number {
             values['machine'] !== undefined
               ? (jsonFile(values['machine'] as string, 'machine') as Dict)
               : undefined,
-          clients: cliClients(
-            (values['clients'] as string | undefined) ?? CLIENTS.join(','),
-          ),
+          clients,
+          machineSelections,
         },
       );
       const text = `${jsonDumps(plan)}\n`;
@@ -5907,7 +6365,28 @@ function runMain(argv: string[]): number {
       return 1;
     }
     const plan = jsonFile(values['plan_file'] as string, 'plan');
-    const outcome = apply(plan);
+    const machineSelectionsPath =
+      (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
+    const needsMachineSelections =
+      isDict(plan) &&
+      Array.isArray(dictGet(plan, 'actions')) &&
+      (dictGet(plan, 'actions') as unknown[]).some(
+        (action) => isDict(action) && dictGet(action, 'personal') === true,
+      );
+    let machineSelections = emptySelections();
+    if (needsMachineSelections) {
+      if (isDict(plan) && typeof dictGet(plan, 'root') === 'string') {
+        assertOutsideCheckout(dictGet(plan, 'root') as string, machineSelectionsPath);
+      }
+      machineSelections = readSelections(machineSelectionsPath);
+    }
+    const outcome = apply(plan, undefined, {
+      machine:
+        values['machine'] !== undefined
+          ? (jsonFile(values['machine'] as string, 'machine') as Dict)
+          : undefined,
+      machineSelections,
+    });
     // Refresh the plan file in place so a re-run is a verified no-op:
     // destination digests and 'applied' markers now reflect reality.
     writeFileSync(values['plan_file'] as string, `${jsonDumps(plan)}\n`);
