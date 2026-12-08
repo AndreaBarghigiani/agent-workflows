@@ -704,6 +704,19 @@ test('stdio command_ref enforces machine-local git boundary and redacts private 
   const planPath = join(temp, 'plan.json');
   writeJson(mappingPath, { tool: { claude: 'tool' } });
   writeJson(machinePath, {
+    executables: [],
+    local_config_refs: { TOOL_CMD: { command: [privateTool, '--serve'] } },
+  });
+  const missing = runCliPlan(root, fakeHome, mappingPath, planPath, [
+    '--machine',
+    machinePath,
+  ]);
+  assert.equal(missing.status, 0, missing.stderr);
+  const missingPlan = readFileSync(planPath, 'utf8');
+  assert.match(missingPlan, /the configured executable does not resolve/);
+  assert.ok(!missingPlan.includes(privateTool));
+
+  writeJson(machinePath, {
     executables: [privateTool],
     local_config_refs: { TOOL_CMD: { command: [privateTool, '--serve'] } },
   });

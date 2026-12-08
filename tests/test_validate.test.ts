@@ -26,6 +26,8 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 function makeRoot(description: string, name = 'yaml-words'): string {
   const root = mkdtempSync(join(tmpdir(), 'validate-'));
   cpSync(join(ROOT, 'scripts'), join(root, 'scripts'), { recursive: true });
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  cpSync(join(ROOT, 'docs', 'mcp-catalog.json'), join(root, 'docs', 'mcp-catalog.json'));
   // Bare `yaml` imports resolve through this link; the Markdown walk
   // skips `node_modules` like the real root's.
   symlinkSync(join(ROOT, 'node_modules'), join(root, 'node_modules'));

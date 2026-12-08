@@ -563,7 +563,7 @@ function escapePointer(part: string): string {
   return part.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
-function jsonDiff(before: unknown, after: unknown, path = ''): JsonObject[] {
+export function jsonDiff(before: unknown, after: unknown, path = ''): JsonObject[] {
   if (pyJson(before) === pyJson(after)) return [];
   if (isObject(before) && isObject(after)) {
     const operations: JsonObject[] = [];
@@ -595,11 +595,15 @@ function sortedObject<T>(value: Record<string, T>): Record<string, T> {
 }
 
 function sortSelections(selections: McpSelections): McpSelections {
-  return {
+  const sorted: McpSelections = {
     version: selections.version,
     declined: sortedObject(selections.declined),
     personal: sortedObject(selections.personal),
   };
+  if (selections.catalog !== undefined) {
+    sorted.catalog = sortedObject(selections.catalog);
+  }
+  return sorted;
 }
 
 /** Build the redacted adoption preview. This function writes nothing. */
