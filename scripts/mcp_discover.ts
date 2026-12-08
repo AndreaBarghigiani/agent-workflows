@@ -8,10 +8,9 @@
  * Environment inputs are used only for existence checks by variable name;
  * executable checks are filesystem metadata checks over `PATH`.
  *
- * Emitted endpoint data strips userinfo, path, query and fragment. Public
- * hostnames may be reported for identification; loopback, private-address,
- * link-local and local/intranet hostnames are replaced by `null` plus a
- * classification. Command arguments and env/header values are never emitted.
+ * Emitted endpoint data carries classifications and omits hostnames, userinfo,
+ * paths, queries and fragments. Command arguments and env/header values
+ * are never emitted.
  */
 import {
   accessSync,
@@ -66,9 +65,6 @@ const STANDARD_BIN_DIRS = new Set([
   '/opt/homebrew/sbin',
 ]);
 const STANDARD_HOME_BIN_DIRS = new Set(['bin', '.local/bin']);
-const ENV_REFERENCE =
-  /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{env:[A-Za-z_][A-Za-z0-9_]*\}/;
-
 type Dict = Record<string, unknown> | Map<string, unknown>;
 type Scope = 'project' | 'user' | 'checkout-local';
 type Inspection = 'ok' | 'unsupported' | 'unknown-inspection';
@@ -507,18 +503,18 @@ function serversDocument(client: string, doc: unknown, spec: SourceSpec): {
   sectionState: 'present' | 'absent' | 'unknown';
 } {
   if (client === 'claude') {
+    if (spec.scope !== 'project' && !isDict(doc)) {
+      return { document: null, diagnostics: ['top-level JSON is not an object'], sectionState: 'unknown' };
+    }
     if (spec.scope === 'user') {
       return {
-        document: { mcpServers: isDict(doc) ? dictGetOr(doc, 'mcpServers', {}) : {} },
+        document: { mcpServers: dictGetOr(doc as Dict, 'mcpServers', {}) },
         diagnostics: [],
         sectionState: 'present',
       };
     }
     if (spec.scope === 'checkout-local') {
-      if (!isDict(doc)) {
-        return { document: null, diagnostics: ['top-level JSON is not an object'], sectionState: 'unknown' };
-      }
-      const projects = dictGetOr(doc, 'projects', {});
+      const projects = dictGetOr(doc as Dict, 'projects', {});
       if (!isDict(projects)) {
         return { document: null, diagnostics: ["'projects' is not an object"], sectionState: 'unknown' };
       }
@@ -549,7 +545,7 @@ function inspectionOf(entry: InspectEntry): Inspection {
 function ipv4Class(parts: number[]): 'private' | 'loopback' | 'link-local' | 'public' {
   const [a, b] = parts;
   if (a === 127) return 'loopback';
-  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+  if (a === 0 || a === 10 || (a === 100 && b >= 64 && b <= 127) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
     return 'private';
   }
   if (a === 169 && b === 254) return 'link-local';
@@ -567,7 +563,14 @@ function hostClass(hostname: string): EndpointReport['host_class'] {
     return ipv4Class(ipv4.map(Number));
   }
   if (host.includes(':')) {
-    if (host === '::1' || host === '0:0:0:0:0:0:0:1') return 'loopback';
+    if (host === '::1') return 'loopback';
+    if (host === '::') return 'private';
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+    if (mapped) {
+      const high = Number.parseInt(mapped[1], 16);
+      const low = Number.parseInt(mapped[2], 16);
+      return ipv4Class([high >> 8, high & 255, low >> 8, low & 255]);
+    }
     if (/^(fc|fd)[0-9a-f]/.test(host)) return 'private';
     if (/^fe[89ab][0-9a-f]/.test(host)) return 'link-local';
     return 'public';
@@ -593,13 +596,14 @@ function endpointReport(url: string | null): EndpointReport | null {
     const hostname = parts.hostname;
     const port = parts.port;
     if (!parts.scheme || hostname === null || hostname === '') return null;
-    const classification = hostClass(hostname);
+    const normalized = new URL(url).hostname.replace(/^\[|\]$/g, '');
+    const classification = hostClass(normalized);
     return {
-      scheme: parts.scheme,
-      host: classification === 'public' ? hostname : null,
+      scheme: ['http', 'https', 'ws', 'wss'].includes(parts.scheme) ? parts.scheme : null,
+      host: null,
       host_class: classification,
       port,
-      host_redacted: classification !== 'public',
+      host_redacted: true,
       userinfo_redacted: parts.username !== null || parts.password !== null,
       path_redacted: parts.path !== '',
       query_redacted: parts.query !== '' || url.includes('?'),
@@ -624,8 +628,7 @@ function redactExecutablePath(
   const inRoot =
     !isFsRoot && !insidePath(home, root) && insidePath(normalized, root);
   if (inRoot) {
-    const rel = relative(root, normalized);
-    return rel === '' ? '<project>' : `<project>/${slashPath(rel)}`;
+    return `<project>/.../${command}`;
   }
   if (insidePath(normalized, home)) {
     const relDir = slashPath(relative(home, dir));
@@ -652,16 +655,17 @@ function commandReport(
   if (command === null || command.length === 0) return null;
   const name = command[0];
   const base: Omit<CommandReport, 'resolution' | 'path'> = {
-    name,
+    name: '<redacted-command>',
     args: command.length - 1,
   };
-  if (name === '' || ENV_REFERENCE.test(name) || name.startsWith('~')) {
+  if (!/^[A-Za-z0-9_./+-]+$/.test(name) || name.startsWith('-')) {
     return { ...base, resolution: 'unknown-inspection', path: null };
   }
   if (name.includes('/')) {
     if (!isAbsolute(name)) {
       return { ...base, resolution: 'unknown-inspection', path: null };
     }
+    base.name = basename(name);
     if (executableAt(name)) {
       return {
         ...base,
@@ -671,6 +675,7 @@ function commandReport(
     }
     return { ...base, resolution: 'missing', path: null };
   }
+  base.name = name;
   const pathValue = context.env.PATH ?? '';
   const directories = pathValue.split(':').filter((part) => part.length > 0);
   for (const directory of directories) {
@@ -752,7 +757,6 @@ function applyShadowing(registrations: RegistrationReport[]): void {
     let ordered: string[] | null = null;
     const client = group[0].client;
     if (client === 'claude') ordered = ['checkout-local', 'project', 'user'];
-    else if (client === 'opencode') ordered = ['project', 'user'];
     if (ordered !== null && uniqueScopes.every((scope) => scopeCounts.get(scope) === 1)) {
       const best = ordered.find((scope) => scopeCounts.has(scope)) as string;
       for (const entry of group) {
@@ -854,6 +858,7 @@ function inspectSource(
 function machineDescriptor(
   env: Record<string, string | undefined>,
   executables: Iterable<string>,
+  registrations: RegistrationReport[],
 ): MachineDescriptor {
   return {
     name: 'discovered-machine',
@@ -861,7 +866,17 @@ function machineDescriptor(
       .filter((name) => env[name] !== undefined)
       .sort(),
     executables: [...new Set([...executables].map((name) => basename(name)))].sort(),
-    local_config_refs: {},
+    local_config_refs: Object.fromEntries(
+      registrations.flatMap((entry, index) =>
+        entry.transport === 'remote'
+          ? [[`discovered-endpoint-${index + 1}`, {
+              client: entry.client,
+              registration: entry.name,
+              source: entry.source,
+            }]]
+          : [],
+      ),
+    ),
     registrations: {},
   };
 }
@@ -938,7 +953,7 @@ export function discoverMcpRegistrations(
     harness_detection: harness,
     sources,
     registrations,
-    machine: machineDescriptor(env, executables),
+    machine: machineDescriptor(env, executables, registrations),
     notes,
   };
 }

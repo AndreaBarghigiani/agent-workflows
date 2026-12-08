@@ -82,32 +82,28 @@ environment/header names, credential-reference names and a count of literal
 values. Command arguments and env/header values are never emitted. Command
 resolution is lexical: simple command names are checked as executable regular
 files in non-empty `PATH` segments; absolute paths are checked directly;
-relative paths and reference-containing commands are `unknown-inspection`.
+relative paths, reference-containing commands and shell-like launch strings
+are `unknown-inspection` and their raw names are hidden.
 No executable is launched.
 
 All registrations with the same client and name remain in the inventory,
 including lower-precedence duplicates. Claude's documented
 `checkout-local > project > user` whole-entry precedence marks lower entries
-`shadowed`. OpenCode project-over-user overlap is marked in the same
-whole-entry manner only when the overlap is unambiguous. Codex field-level
-merging, Antigravity's unverified precedence, and multiple same-scope layers
-are `overlap-unverified` rather than silently choosing an effective entry.
+`shadowed`. Codex, OpenCode, Antigravity, and multiple same-scope layers
+are reported as `overlap-unverified` when discovery cannot establish
+whole-entry precedence.
 
 ## Redaction boundary
 
 The inventory never emits environment-variable values, header values,
 command arguments or URL userinfo, paths, query strings or fragments. Remote
-endpoints are reduced to scheme, optional port, host classification and a
-public hostname. Loopback addresses, private/link-local IP addresses,
-single-label hostnames, and `.localhost`, `.local`, `.lan`, `.internal`,
-`.home`, `.corp` and `.ts.net` names have their host replaced by `null` in
-JSON and `<redacted-host>` in the summary. Because offline inspection cannot
-prove that every dotted DNS name is public, treat host visibility as a
-convenience rather than a declassification decision and keep sensitive names
-out of endpoint hostnames.
+endpoints are reduced to scheme, optional port and host classification.
+JSON uses `null` for the host and the summary shows `<redacted-host>`.
+This also protects private DNS names under public suffixes, which cannot
+be identified reliably from local configuration alone.
 
 Executable paths follow harness detection's redaction: standard OS binary
-directories literally, `<project>/...` inside the checkout, allowlisted home
+directories literally, `<project>/.../<command>` inside the checkout, allowlisted home
 binary directories or `~/.../<command>` beneath the home directory, and
 `<PATH>/<command>` elsewhere. T3 Antigravity instance names remain
 `<instance>` placeholders in the nested harness report and source paths.
@@ -120,15 +116,15 @@ The descriptor has the shape `mcp_configure check --machine` accepts:
   never values;
 - `executables`: launch commands from inventoried registrations that resolve
   on this machine;
-- `local_config_refs` and `registrations`: empty objects, because inferring
-  machine-local reference details or service bindings from registrations
-  would be an unconfirmed ownership decision.
+- `local_config_refs`: each discovered remote registration has a report-local
+  reference with its client, registration name and source identifier.
+- `registrations`: empty, pending explicit service-to-registration bindings.
 
-This covers name-only machine facts without hand transcription. A service
-whose manifest uses a machine-local `local_config_ref` or command detail that
-cannot be represented through those names still needs an owner-reviewed
-descriptor file; discovery does not read credential values or invent the
-missing reference.
+The generated descriptor supplies the same check inputs as a hand-written
+descriptor with equivalent name-only facts. A manifest reference that requires
+an actual endpoint or stdio command still requires an owner-reviewed descriptor
+with those details. Discovery emits neither connection values nor inferred
+bindings between manifest references and registered endpoints.
 
 ## Non-goals
 

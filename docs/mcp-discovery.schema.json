@@ -216,7 +216,7 @@
         },
         "local_config_refs": {
           "type": "object",
-          "description": "Machine-local reference details. Discovery emits an empty object when no safe name-only resolution exists."
+          "description": "Report-local references to remote registrations by client, registration name and source identifier."
         },
         "registrations": {
           "type": "object",

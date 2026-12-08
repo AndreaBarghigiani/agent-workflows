@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -349,7 +350,9 @@ test('inventory covers every supported client, scopes, ownership and shadowing',
 
   assert.ok(report.machine.env.includes('PRESENT_TOKEN'));
   assert.ok(report.machine.executables.includes('fake-tool'));
-  assert.deepEqual(report.machine.local_config_refs, {});
+  assert.ok(Object.values(report.machine.local_config_refs).some((ref) =>
+    (ref as { registration: string }).registration === 'shared',
+  ));
   assert.deepEqual(report.machine.registrations, {});
 });
 
@@ -374,10 +377,49 @@ test('secret values and private endpoint material never appear in JSON or summar
   assert.equal(local.endpoint?.query_redacted, true);
   assert.equal(local.endpoint?.fragment_redacted, true);
   const publicEntry = registration(report, 'claude', 'project', 'shared');
-  assert.equal(publicEntry.endpoint?.host, 'claude.example.test');
+  assert.equal(publicEntry.endpoint?.host, null);
   assert.equal(publicEntry.endpoint?.host_class, 'public');
   assert.ok(summary.includes('<redacted-host>'));
   assert.ok(summary.includes('literal env/header values'));
+});
+
+test('launch strings, absolute command directories and special IPs are redacted', () => {
+  const fixture = makeFixture();
+  const absolute = join(fixture.home, SECRET, 'launcher');
+  writeExecutable(absolute);
+  const addresses = [
+    '100.101.102.103',
+    '[::ffff:192.168.1.5]',
+    '0.0.0.0',
+    '0xc0a80105',
+    '[::]',
+  ];
+  writeText(join(fixture.root, '.mcp.json'), JSON.stringify({ mcpServers: {
+    shell: { command: `API_KEY=${SECRET} npx srv` },
+    absolute: { command: absolute },
+    ...Object.fromEntries(addresses.map((host, index) => [
+      `remote${index}`, { type: 'http', url: `http://${host}/mcp` },
+    ])),
+  } }));
+  writeText(join(fixture.home, '.claude.json'), '[]');
+  const report = discover(fixture);
+  validateReport(report);
+  const shell = registration(report, 'claude', 'project', 'shell').command;
+  assert.equal(shell?.resolution, 'unknown-inspection');
+  assert.equal(shell?.name, '<redacted-command>');
+  const command = registration(report, 'claude', 'project', 'absolute').command;
+  assert.equal(command?.name, 'launcher');
+  assert.equal(command?.path, '~/.../launcher');
+  assert.equal(report.sources.find((source) => source.path === '~/.claude.json' &&
+    source.scope === 'user')?.inspection, 'unknown-inspection');
+  for (const [index] of addresses.entries()) {
+    const endpoint = registration(report, 'claude', 'project', `remote${index}`).endpoint;
+    assert.equal(endpoint?.host_class, 'private');
+    assert.equal(endpoint?.host, null);
+  }
+  for (const output of [JSON.stringify(report), formatDiscoverySummary(report)]) {
+    for (const value of [SECRET, ...addresses]) assert.ok(!output.includes(value));
+  }
 });
 
 test('unparseable configuration is unknown-inspection, never missing', () => {
@@ -472,13 +514,24 @@ test('mcp_configure discover CLI emits json, summary and machine formats read-on
 
 test('generated machine descriptor is accepted and equivalent to a hand-written one', () => {
   const fixture = makeFixture();
-  populateInventoryFixture(fixture);
+  cpSync(MCP_PROJECT, fixture.root, { recursive: true });
+  writeExecutable(join(fixture.pathDir, 'lint-mcp'));
+  fixture.env.TRACKER_API_TOKEN = SECRET;
+  fixture.env.LINT_BACKEND_TOKEN = SECRET;
+  writeText(join(fixture.home, '.claude.json'), JSON.stringify({ mcpServers: {
+    privateMemory: { type: 'http', url: `https://${PRIVATE_HOST}/mcp` },
+  } }));
   const generated = discover(fixture).machine;
+  assert.ok(Object.values(generated.local_config_refs).some((reference) =>
+    (reference as { registration: string }).registration === 'privateMemory',
+  ));
+  assert.ok(!JSON.stringify(generated).includes(PRIVATE_HOST));
   const handWritten = {
-    registrations: {},
-    local_config_refs: {},
-    executables: [...generated.executables].reverse(),
-    env: [...generated.env].reverse(),
+    env: ['TRACKER_API_TOKEN', 'LINT_BACKEND_TOKEN'],
+    executables: ['lint-mcp'],
+    local_config_refs: {
+      'private-memory-registration': { client: 'claude', registration: 'privateMemory' },
+    },
     name: 'discovered-machine',
   };
   const generatedFile = join(fixture.base, 'generated-machine.json');
@@ -495,7 +548,7 @@ test('generated machine descriptor is accepted and equivalent to a hand-written 
         MCP_CONFIGURE,
         'check',
         '--root',
-        MCP_PROJECT,
+        fixture.root,
         '--clients',
         'claude,codex,opencode',
         '--mapping',
