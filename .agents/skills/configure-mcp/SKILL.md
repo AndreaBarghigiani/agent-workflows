@@ -34,6 +34,32 @@ executables present on this machine and the resolved `local_config_ref`/
 `command_ref` details. Both contain names and pointers only — never values.
 Without a mapping, matching registrations surface as unconfirmed candidates.
 
+When no reviewed `--machine` file exists, use the read-only discovery
+inventory's generated descriptor rather than writing one by hand. The full
+inventory embeds it as `machine`; `--format machine` prints only that
+descriptor, so Bash process substitution can feed it without creating a
+file:
+
+```bash
+node bin/agent-workflows.ts mcp_configure check --root . \
+  --clients claude,codex,opencode,antigravity [--mapping FILE] \
+  --machine <(node bin/agent-workflows.ts mcp_configure discover --root . --format machine)
+```
+
+Inspect the full inventory separately when registration scope, shadowing or
+parse state matters:
+
+```bash
+node bin/agent-workflows.ts mcp_configure discover --root . --format json
+node bin/agent-workflows.ts mcp_configure discover --root . --format summary
+```
+
+Discovery is read-only and never launches clients or MCP servers. It checks
+referenced environment variables by name only and redacts env/header values,
+URL userinfo/query material and private endpoint hostnames. Machine-local
+`local_config_ref` details that cannot be represented as names or references
+still need an owner-reviewed descriptor file.
+
 Report each declared service per client with its state:
 
 - `satisfied` — configuration covers the declared connection.

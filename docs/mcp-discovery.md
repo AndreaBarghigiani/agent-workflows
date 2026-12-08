@@ -1,0 +1,138 @@
+# MCP registration discovery
+
+`scripts/mcp_discover.ts` inventories MCP registrations for the supported
+MCP clients detected on this machine. It answers which registrations exist in
+project files, user files and Claude's checkout-specific sections of
+`~/.claude.json`, whether stdio launch commands resolve here, and whether
+referenced environment variables are set — by name only. It is exposed as
+`mcp_configure discover`; the reusable library API is
+[`scripts/mcp_discover.ts`](../scripts/mcp_discover.ts).
+
+## Invocation
+
+```sh
+node bin/agent-workflows.ts mcp_configure discover [--root ROOT] [--format json|summary|machine]
+node scripts/mcp_configure.ts discover [--root ROOT] [--format json|summary|machine]
+node scripts/mcp_discover.ts [--root ROOT] [--format json|summary|machine]
+```
+
+`--root` selects the project checkout and defaults to `.`. `json` is the
+default and prints the versioned inventory, including the harness-detection
+report and the generated machine descriptor. `summary` prints a deterministic
+human-readable rendering of the already-redacted inventory. `machine` prints
+only the generated descriptor in the shape accepted by
+`mcp_configure check --machine`.
+
+Discovery itself writes nothing. In Bash, the machine descriptor can feed a
+check without creating a file:
+
+```sh
+node bin/agent-workflows.ts mcp_configure check --root . \
+  --machine <(node bin/agent-workflows.ts mcp_configure discover --root . --format machine)
+```
+
+Library callers use:
+
+```ts
+import {
+  discoverMcpRegistrations,
+  formatDiscoverySummary,
+} from './scripts/mcp_discover.ts';
+
+const report = discoverMcpRegistrations({ root: '.' });
+const text = formatDiscoverySummary(report);
+```
+
+`discoverMcpRegistrations` accepts `platform`, `env` and `home` overrides for
+fixture tests and captured environments, matching the harness-detection API.
+
+## Inspected configuration
+
+Discovery first runs [harness detection](harness-detection.md) and inspects
+only the supported clients it reports as detected: Claude Code, Codex,
+OpenCode and Antigravity. Unsupported harnesses remain visible in the nested
+harness report but their registrations are outside this inventory because the
+toolkit has no verified translator/parser contract for them.
+
+| Client | Project registration files | User registration files |
+| --- | --- | --- |
+| Claude Code | `.mcp.json` | `~/.claude.json` top-level `mcpServers`; when `CLAUDE_CONFIG_DIR` is set, `$CLAUDE_CONFIG_DIR/.claude.json` as an additional candidate |
+| Claude Code checkout-local | none — this is user-file storage | `projects[<checkout>].mcpServers` in the same `.claude.json` files |
+| Codex | `.codex/config.toml` | `$CODEX_HOME/config.toml` when `CODEX_HOME` is set, otherwise `~/.codex/config.toml` |
+| OpenCode | `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`, `.opencode/opencode.jsonc` | `<xdg>/opencode/opencode.json`, `<xdg>/opencode/opencode.jsonc`, plus `$OPENCODE_CONFIG` when set |
+| Antigravity | `.agents/mcp_config.json` | T3 provider instance `config/mcp_config.json` files and `~/.gemini/antigravity/mcp_config.json` |
+
+Here `<xdg>` is `$XDG_CONFIG_HOME` when non-empty and `~/.config` otherwise.
+Sources use `storage: "checkout"` for files inside the checkout and
+`storage: "user"` for user-machine files. Claude checkout-local entries are
+therefore distinguishable from checkout-owned project files even though they
+affect only this checkout.
+
+A present file whose text or relevant section cannot be parsed is reported in
+`sources` as `unknown-inspection`; absence is not conflated with a parse
+failure. Individual registrations whose shape cannot be classified also use
+`unknown-inspection`. Tolerant JSONC parsing mirrors the existing project
+parsers.
+
+## Inventory metadata and shadowing
+
+Each registration reports name, client, scope, source, transport, disabled
+state, inspection state, redacted endpoint metadata, launch-command metadata,
+environment/header names, credential-reference names and a count of literal
+values. Command arguments and env/header values are never emitted. Command
+resolution is lexical: simple command names are checked as executable regular
+files in non-empty `PATH` segments; absolute paths are checked directly;
+relative paths and reference-containing commands are `unknown-inspection`.
+No executable is launched.
+
+All registrations with the same client and name remain in the inventory,
+including lower-precedence duplicates. Claude's documented
+`checkout-local > project > user` whole-entry precedence marks lower entries
+`shadowed`. OpenCode project-over-user overlap is marked in the same
+whole-entry manner only when the overlap is unambiguous. Codex field-level
+merging, Antigravity's unverified precedence, and multiple same-scope layers
+are `overlap-unverified` rather than silently choosing an effective entry.
+
+## Redaction boundary
+
+The inventory never emits environment-variable values, header values,
+command arguments or URL userinfo, paths, query strings or fragments. Remote
+endpoints are reduced to scheme, optional port, host classification and a
+public hostname. Loopback addresses, private/link-local IP addresses,
+single-label hostnames, and `.localhost`, `.local`, `.lan`, `.internal`,
+`.home`, `.corp` and `.ts.net` names have their host replaced by `null` in
+JSON and `<redacted-host>` in the summary. Because offline inspection cannot
+prove that every dotted DNS name is public, treat host visibility as a
+convenience rather than a declassification decision and keep sensitive names
+out of endpoint hostnames.
+
+Executable paths follow harness detection's redaction: standard OS binary
+directories literally, `<project>/...` inside the checkout, allowlisted home
+binary directories or `~/.../<command>` beneath the home directory, and
+`<PATH>/<command>` elsewhere. T3 Antigravity instance names remain
+`<instance>` placeholders in the nested harness report and source paths.
+
+## Generated machine descriptor
+
+The descriptor has the shape `mcp_configure check --machine` accepts:
+
+- `env`: all environment-variable names present in the supplied environment,
+  never values;
+- `executables`: launch commands from inventoried registrations that resolve
+  on this machine;
+- `local_config_refs` and `registrations`: empty objects, because inferring
+  machine-local reference details or service bindings from registrations
+  would be an unconfirmed ownership decision.
+
+This covers name-only machine facts without hand transcription. A service
+whose manifest uses a machine-local `local_config_ref` or command detail that
+cannot be represented through those names still needs an owner-reviewed
+descriptor file; discovery does not read credential values or invent the
+missing reference.
+
+## Non-goals
+
+Discovery does not write configuration, decide what belongs in a manifest,
+confirm service-to-registration mappings, check authentication, contact MCP
+servers, launch clients or expose live tool availability. Those remain
+separate authorized steps in `configure-mcp` and client-specific verification.

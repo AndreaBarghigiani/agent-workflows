@@ -90,6 +90,10 @@ import {
 } from './lib/pyloads.ts';
 import { ANTIGRAVITY_DESTINATION, ANTIGRAVITY_SETUP } from './lib/antigravity_setup.ts';
 import { detectHarnesses, formatHarnessSummary } from './harness_detect.ts';
+import {
+  discoverMcpRegistrations,
+  formatDiscoverySummary,
+} from './mcp_discover.ts';
 import { readText } from './lib/pyio.ts';
 import {
   AttributeError,
@@ -1202,6 +1206,36 @@ function antigravityEntries(
     }
   }
   return [entries, diagnostics];
+}
+
+/**
+ * Inspect one already-parsed client configuration document.
+ *
+ * This pure helper exposes the same per-client registration parsers used
+ * for project files to read-only inventory code. It performs no file or
+ * environment access; callers own locating and reading the document.
+ */
+export function inspectRegistrationDocument(
+  client: string,
+  doc: unknown,
+): [Map<string, InspectEntry>, string[], OpencodeAux] {
+  if (client === 'claude') {
+    const [entries, diagnostics] = claudeEntries(doc);
+    return [entries, diagnostics, { shadowed: new Set<string>() }];
+  }
+  if (client === 'codex') {
+    const [entries, diagnostics] = codexEntries(doc);
+    return [entries, diagnostics, { shadowed: new Set<string>() }];
+  }
+  if (client === 'opencode') return opencodeEntries(doc);
+  if (client === 'antigravity') {
+    const [entries, diagnostics] = antigravityEntries(doc);
+    return [entries, diagnostics, { shadowed: new Set<string>() }];
+  }
+  throw new ValueError(
+    `unknown client ${pyStrRepr(client)}; supported:` +
+      ` ${Object.keys(CLIENT_PATHS).join(', ')}`,
+  );
 }
 
 function antigravityEntryInspect(name: string, raw: unknown): InspectEntry {
@@ -5212,7 +5246,7 @@ function jsonFile(path: string, what: string): unknown {
 }
 
 const PROG = 'agent-workflows.ts mcp_configure';
-const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses} ...`;
+const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover} ...`;
 const CHECK_USAGE =
   `usage: ${PROG} check [-h] [--root ROOT] [--clients CLIENTS]\n` +
   '                              [--mapping MAPPING] [--machine MACHINE]';
@@ -5224,11 +5258,15 @@ const APPLY_USAGE =
   `usage: ${PROG} apply [-h] --plan PLAN_FILE [--confirm]`;
 const HARNESSES_USAGE =
   `usage: ${PROG} harnesses [-h] [--root ROOT] [--format {json,summary}]`;
+const DISCOVER_USAGE =
+  `usage: ${PROG} discover [-h] [--root ROOT]\n` +
+  '                               [--format {json,summary,machine}]';
 const USAGES: Record<string, string> = {
   check: CHECK_USAGE,
   plan: PLAN_USAGE,
   apply: APPLY_USAGE,
   harnesses: HARNESSES_USAGE,
+  discover: DISCOVER_USAGE,
 };
 
 /** Raised to unwind `parser.error`/`--help` through `main`. */
@@ -5255,11 +5293,12 @@ const TOP_HELP =
   "is read-only; 'plan' emits an unconfirmed redacted plan; 'apply' executes only\n" +
   'a plan the owner confirmed.\n\n' +
   'positional arguments:\n' +
-  '  {check,plan,apply,harnesses}\n' +
+  '  {check,plan,apply,harnesses,discover}\n' +
   '    check             print the redacted classification report; writes nothing\n' +
   '    plan              emit a redacted, unconfirmed plan for owner review\n' +
   '    apply             execute a confirmed plan file; refuses otherwise\n' +
-  '    harnesses         detect installed MCP client harnesses; writes nothing\n\n' +
+  '    harnesses         detect installed MCP client harnesses; writes nothing\n' +
+  '    discover          inventory MCP registrations read-only\n\n' +
   'options:\n' +
   '  -h, --help          show this help message and exit\n';
 
@@ -5300,6 +5339,18 @@ const HARNESSES_HELP =
   '  --root ROOT             project checkout root (default: .)\n' +
   '  --format {json,summary} output format (default: json)\n';
 
+const DISCOVER_HELP =
+  `${DISCOVER_USAGE}\n\n` +
+  'Inventory project and user MCP registrations for detected supported clients.\n' +
+  'The probe is read-only: it parses configuration, checks command resolution\n' +
+  'lexically on PATH and checks referenced environment variables by name only.\n' +
+  'The machine format prints only the generated check --machine descriptor.\n\n' +
+  'options:\n' +
+  '  -h, --help              show this help message and exit\n' +
+  '  --root ROOT             project checkout root (default: .)\n' +
+  '  --format {json,summary,machine}\n' +
+  '                          output format (default: json)\n';
+
 const APPLY_HELP =
   `${APPLY_USAGE}\n\n` +
   'options:\n' +
@@ -5313,6 +5364,7 @@ function cliHelp(command: string | null): string {
   if (command === 'plan') return PLAN_HELP;
   if (command === 'apply') return APPLY_HELP;
   if (command === 'harnesses') return HARNESSES_HELP;
+  if (command === 'discover') return DISCOVER_HELP;
   return TOP_HELP;
 }
 
@@ -5348,11 +5400,17 @@ const HARNESSES_OPTIONS: OptionSpec[] = [
   { names: ['--root'], dest: 'root', takesValue: true },
   { names: ['--format'], dest: 'format', takesValue: true },
 ];
+const DISCOVER_OPTIONS: OptionSpec[] = [
+  { names: ['-h', '--help'], dest: 'help', takesValue: false },
+  { names: ['--root'], dest: 'root', takesValue: true },
+  { names: ['--format'], dest: 'format', takesValue: true },
+];
 const COMMAND_OPTIONS: Record<string, OptionSpec[]> = {
   check: CHECK_OPTIONS,
   plan: PLAN_OPTIONS,
   apply: APPLY_OPTIONS,
   harnesses: HARNESSES_OPTIONS,
+  discover: DISCOVER_OPTIONS,
 };
 
 /**
@@ -5555,7 +5613,7 @@ function runMain(argv: string[]): number {
       USAGE,
       PROG,
       `argument command: invalid choice: ${pyStrRepr(command)}` +
-        ' (choose from check, plan, apply, harnesses)',
+        ' (choose from check, plan, apply, harnesses, discover)',
     );
   }
   const usage = USAGES[command];
@@ -5606,6 +5664,25 @@ function runMain(argv: string[]): number {
       });
       if (format === 'json') process.stdout.write(`${jsonDumps(report)}\n`);
       else process.stdout.write(formatHarnessSummary(report));
+      return 0;
+    }
+    if (command === 'discover') {
+      const format = (values['format'] as string | undefined) ?? 'json';
+      if (format !== 'json' && format !== 'summary' && format !== 'machine') {
+        parserError(
+          usage,
+          prog,
+          `argument --format: invalid choice: ${pyStrRepr(format)}` +
+            ' (choose from json, summary, machine)',
+        );
+      }
+      const report = discoverMcpRegistrations({
+        root: (values['root'] as string | undefined) ?? '.',
+      });
+      if (format === 'json') process.stdout.write(`${jsonDumps(report)}\n`);
+      else if (format === 'machine') {
+        process.stdout.write(`${jsonDumps(report.machine)}\n`);
+      } else process.stdout.write(formatDiscoverySummary(report));
       return 0;
     }
     if (command === 'check') {
