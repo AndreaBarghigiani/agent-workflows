@@ -106,6 +106,11 @@ import {
   discoverMcpRegistrations,
   formatDiscoverySummary,
 } from './mcp_discover.ts';
+import {
+  assessT3,
+  buildT3Plan,
+  verifyT3Recovery,
+} from './mcp_t3.ts';
 import { readText } from './lib/pyio.ts';
 import {
   AttributeError,
@@ -1021,13 +1026,20 @@ export const CODEX_TRUST_NOTE =
   ' applied configuration.';
 
 function checkClients(clients: readonly string[]): readonly string[] {
+  const supported = [...Object.keys(CLIENT_PATHS), 't3'];
   const unknown = clients.filter(
-    (client) => !Object.hasOwn(CLIENT_PATHS, client),
+    (client) => client !== 't3' && !Object.hasOwn(CLIENT_PATHS, client),
   );
   if (unknown.length) {
     throw new ValueError(
       `unknown client(s) ${unknown.join(', ')}; supported:` +
-        ` ${Object.keys(CLIENT_PATHS).join(', ')}`,
+        ` ${supported.join(', ')}`,
+    );
+  }
+  if (clients.includes('t3') && clients.length !== 1) {
+    throw new ValueError(
+      'client t3 uses agent-led machine state and must be selected alone; ' +
+        'run checkout-client checks and plans separately',
     );
   }
   return clients;
@@ -2661,18 +2673,32 @@ export function assess(
     mapping?: unknown;
     clients?: readonly string[];
     environment?: string;
+    t3State?: unknown;
+    t3Inventory?: unknown;
+    t3Scope?: 'project' | 'environment';
   } = {},
 ): Dict {
   const machine = isDict(options.machine)
     ? (dictCopy(options.machine) as Dict)
     : (new Map<string, unknown>() as Dict);
   const mapping = checkMapping(options.mapping ?? new Map<string, unknown>());
+  const clients = checkClients(options.clients ?? CLIENTS);
+  if (clients.includes('t3')) {
+    return assessT3(root, {
+      machine,
+      mapping,
+      environment: options.environment,
+      state: options.t3State,
+      inventory: options.t3Inventory,
+      scope: options.t3Scope,
+    });
+  }
   const environment =
     options.environment ??
     (dictGetOr(machine, 'name', null) as string | null) ??
     'this machine';
   const parsed = new Map<string, ParsedClient>();
-  for (const client of checkClients(options.clients ?? CLIENTS)) {
+  for (const client of clients) {
     parsed.set(client, parseClient(root, client, machine));
   }
   const [manifestInfo, services] = manifestOf(root);
@@ -4501,6 +4527,9 @@ export function buildPlan(
     clients?: readonly string[];
     external?: unknown[];
     home?: string;
+    t3State?: unknown;
+    t3Inventory?: unknown;
+    t3Scope?: 'project' | 'environment';
   } = {},
 ): Dict {
   const resolvedRoot = resolvePath(root);
@@ -4509,6 +4538,19 @@ export function buildPlan(
     : (new Map<string, unknown>() as Dict);
   const checkedMapping = checkMapping(mapping ?? new Map<string, unknown>());
   const clients = checkClients(options.clients ?? CLIENTS);
+  if (clients.includes('t3')) {
+    if (options.external !== undefined) {
+      throw new ValueError(
+        'outside-helper checkout proposals cannot enter an agent-led T3 plan',
+      );
+    }
+    return buildT3Plan(resolvedRoot, checkedMapping, selections, {
+      machine,
+      state: options.t3State,
+      inventory: options.t3Inventory,
+      scope: options.t3Scope,
+    });
+  }
   let inGitRepo = false;
   try {
     inGitRepo =
@@ -6118,6 +6160,18 @@ export function apply(
   root?: string,
   options?: { machine?: Dict; home?: string },
 ): Dict {
+  if (
+    isDict(plan) &&
+    Array.isArray(dictGetOr(plan, 'actions', [])) &&
+    (dictGetOr(plan, 'actions', []) as unknown[]).some(
+      (action) => isDict(action) && dictGet(action, 'client') === 't3',
+    )
+  ) {
+    throw new ValueError(
+      'T3 plan actions are agent-led through reviewed t3_mcp_server_update ' +
+        'calls, not checkout file writes; refusing — no files written',
+    );
+  }
   validatePlan(plan);
   const planDict = plan as Dict;
   const resolvedRoot = resolvePath(dictGet(planDict, 'root') as string);
@@ -6442,15 +6496,18 @@ function jsonFile(path: string, what: string): unknown {
 }
 
 const PROG = 'agent-workflows.ts mcp_configure';
-const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover} ...`;
+const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover,t3-verify} ...`;
 const CHECK_USAGE =
   `usage: ${PROG} check [-h] [--root ROOT] [--clients CLIENTS]\n` +
-  '                              [--mapping MAPPING] [--machine MACHINE]';
+  '                              [--mapping MAPPING] [--machine MACHINE]\n' +
+  '                              [--t3-state T3_STATE] [--inventory INVENTORY]\n' +
+  '                              [--t3-scope {project,environment}]';
 const PLAN_USAGE =
   `usage: ${PROG} plan [-h] [--root ROOT] [--clients CLIENTS] --mapping\n` +
   '                             MAPPING [--machine MACHINE]\n' +
   '                             [--selections SELECTIONS] [--external EXTERNAL]\n' +
-  '                             [--out OUT]';
+  '                             [--t3-state T3_STATE] [--inventory INVENTORY]\n' +
+  '                             [--t3-scope {project,environment}] [--out OUT]';
 const APPLY_USAGE =
   `usage: ${PROG} apply [-h] --plan PLAN_FILE [--machine MACHINE] [--confirm]`;
 const HARNESSES_USAGE =
@@ -6458,12 +6515,18 @@ const HARNESSES_USAGE =
 const DISCOVER_USAGE =
   `usage: ${PROG} discover [-h] [--root ROOT]\n` +
   '                               [--format {json,summary,machine}]';
+const T3_VERIFY_USAGE =
+  `usage: ${PROG} t3-verify [-h] --plan PLAN_FILE --baseline-state BASELINE_STATE\n` +
+  '                                --observed-state OBSERVED_STATE\n' +
+  '                                [--mapping MAPPING] [--machine MACHINE]\n' +
+  '                                [--selections SELECTIONS] [--inventory INVENTORY]';
 const USAGES: Record<string, string> = {
   check: CHECK_USAGE,
   plan: PLAN_USAGE,
   apply: APPLY_USAGE,
   harnesses: HARNESSES_USAGE,
   discover: DISCOVER_USAGE,
+  't3-verify': T3_VERIFY_USAGE,
 };
 
 /** Raised to unwind `parser.error`/`--help` through `main`. */
@@ -6490,12 +6553,13 @@ const TOP_HELP =
   "is read-only; 'plan' emits an unconfirmed redacted plan; 'apply' executes only\n" +
   'a plan the owner confirmed.\n\n' +
   'positional arguments:\n' +
-  '  {check,plan,apply,harnesses,discover}\n' +
+  '  {check,plan,apply,harnesses,discover,t3-verify}\n' +
   '    check             print the redacted classification report; writes nothing\n' +
   '    plan              emit a redacted, unconfirmed plan for owner review\n' +
-  '    apply             execute a confirmed plan file; refuses otherwise\n' +
+  '    apply             execute a confirmed checkout plan file; refuses otherwise\n' +
   '    harnesses         detect installed MCP client harnesses; writes nothing\n' +
-  '    discover          inventory MCP registrations read-only\n\n' +
+  '    discover          inventory MCP registrations read-only\n' +
+  '    t3-verify         verify an interrupted agent-led T3 apply offline\n\n' +
   'options:\n' +
   '  -h, --help          show this help message and exit\n';
 
@@ -6505,11 +6569,18 @@ const CHECK_HELP =
   '  -h, --help         show this help message and exit\n' +
   '  --root ROOT\n' +
   '  --clients CLIENTS  comma-separated clients (claude, codex, opencode,\n' +
-  '                     antigravity); defaults to claude,codex,opencode\n' +
+  '                     antigravity, t3); defaults to claude,codex,opencode;\n' +
+  '                     t3 must be selected alone\n' +
   '  --mapping MAPPING  JSON file with the confirmed\n' +
   '                     service->client->registration names\n' +
   '  --machine MACHINE  JSON file describing this machine: present env-var names,\n' +
-  '                     resolvable executables and local_config_refs details\n';
+  '                     resolvable executables and local_config_refs details\n' +
+  '  --t3-state T3_STATE\n' +
+  '                     JSON capture of T3 project and environment server state\n' +
+  '  --inventory INVENTORY\n' +
+  '                     JSON checkout registration inventory for T3 collision checks\n' +
+  '  --t3-scope {project,environment}\n' +
+  '                     T3 write scope (default: project)\n';
 
 const PLAN_HELP =
   `${PLAN_USAGE}\n\n` +
@@ -6517,7 +6588,8 @@ const PLAN_HELP =
   '  -h, --help            show this help message and exit\n' +
   '  --root ROOT\n' +
   '  --clients CLIENTS     comma-separated clients (claude, codex, opencode,\n' +
-  '                        antigravity); defaults to claude,codex,opencode\n' +
+  '                        antigravity, t3); defaults to claude,codex,opencode;\n' +
+  '                        t3 must be selected alone\n' +
   '  --mapping MAPPING     JSON file with the confirmed\n' +
   '                        service->client->registration names\n' +
   '  --machine MACHINE     JSON file describing this machine\n' +
@@ -6525,6 +6597,10 @@ const PLAN_HELP =
   '                        JSON file naming the selected services; defaults to\n' +
   '                        every declared service\n' +
   '  --external EXTERNAL   JSON file listing outside-helper checkout proposals\n' +
+  '  --t3-state T3_STATE   JSON capture of T3 project and environment server state\n' +
+  '  --inventory INVENTORY JSON checkout registration inventory for T3 collision checks\n' +
+  '  --t3-scope {project,environment}\n' +
+  '                        T3 write scope (default: project)\n' +
   '  --out OUT             write the plan to this file instead of stdout\n';
 
 const HARNESSES_HELP =
@@ -6553,11 +6629,31 @@ const APPLY_HELP =
   `${APPLY_USAGE}\n\n` +
   'options:\n' +
   '  -h, --help        show this help message and exit\n' +
-  '  --plan PLAN_FILE  the reviewed plan JSON file\n' +
+  '  --plan PLAN_FILE  the reviewed checkout plan JSON file\n' +
   '  --confirm         the recorded explicit go-ahead after the owner reviewed\n' +
   '                    the plan\n' +
   '  --machine MACHINE  machine descriptor resolving local_config_ref and\n' +
   '                    command_ref values at apply time only\n';
+
+const T3_VERIFY_HELP =
+  `${T3_VERIFY_USAGE}\n\n` +
+  'Verify an interrupted agent-led T3 apply offline. This writes nothing and\n' +
+  'never calls T3; it compares the confirmed plan, baseline and observed state\n' +
+  'captures, identity/access evidence and resolution inputs, then reports an\n' +
+  'exact observable prefix, ambiguity, or a fresh-plan stop.\n\n' +
+  'options:\n' +
+  '  -h, --help          show this help message and exit\n' +
+  '  --plan PLAN_FILE    the owner-confirmed T3 plan JSON file\n' +
+  '  --baseline-state BASELINE_STATE\n' +
+  '                      the reviewed T3 state capture used to build the plan\n' +
+  '  --observed-state OBSERVED_STATE\n' +
+  '                      a fresh T3 state capture after interruption\n' +
+  '  --mapping MAPPING   the approved mapping input\n' +
+  '  --machine MACHINE   the approved machine descriptor\n' +
+  '  --selections SELECTIONS\n' +
+  '                      the approved selections input, when one was used\n' +
+  '  --inventory INVENTORY\n' +
+  '                      the approved checkout inventory input\n';
 
 function cliHelp(command: string | null): string {
   if (command === 'check') return CHECK_HELP;
@@ -6565,6 +6661,7 @@ function cliHelp(command: string | null): string {
   if (command === 'apply') return APPLY_HELP;
   if (command === 'harnesses') return HARNESSES_HELP;
   if (command === 'discover') return DISCOVER_HELP;
+  if (command === 't3-verify') return T3_VERIFY_HELP;
   return TOP_HELP;
 }
 
@@ -6580,6 +6677,9 @@ const CHECK_OPTIONS: OptionSpec[] = [
   { names: ['--clients'], dest: 'clients', takesValue: true },
   { names: ['--mapping'], dest: 'mapping', takesValue: true },
   { names: ['--machine'], dest: 'machine', takesValue: true },
+  { names: ['--t3-state'], dest: 't3_state', takesValue: true },
+  { names: ['--inventory', '--t3-inventory', '--target-inventory'], dest: 'inventory', takesValue: true },
+  { names: ['--t3-scope'], dest: 't3_scope', takesValue: true },
 ];
 const PLAN_OPTIONS: OptionSpec[] = [
   { names: ['-h', '--help'], dest: 'help', takesValue: false },
@@ -6589,6 +6689,9 @@ const PLAN_OPTIONS: OptionSpec[] = [
   { names: ['--machine'], dest: 'machine', takesValue: true },
   { names: ['--selections'], dest: 'selections', takesValue: true },
   { names: ['--external'], dest: 'external', takesValue: true },
+  { names: ['--t3-state'], dest: 't3_state', takesValue: true },
+  { names: ['--inventory', '--t3-inventory', '--target-inventory'], dest: 'inventory', takesValue: true },
+  { names: ['--t3-scope'], dest: 't3_scope', takesValue: true },
   { names: ['--out'], dest: 'out', takesValue: true },
 ];
 const APPLY_OPTIONS: OptionSpec[] = [
@@ -6607,12 +6710,23 @@ const DISCOVER_OPTIONS: OptionSpec[] = [
   { names: ['--root'], dest: 'root', takesValue: true },
   { names: ['--format'], dest: 'format', takesValue: true },
 ];
+const T3_VERIFY_OPTIONS: OptionSpec[] = [
+  { names: ['-h', '--help'], dest: 'help', takesValue: false },
+  { names: ['--plan'], dest: 'plan_file', takesValue: true },
+  { names: ['--baseline-state'], dest: 'baseline_state', takesValue: true },
+  { names: ['--observed-state'], dest: 'observed_state', takesValue: true },
+  { names: ['--mapping'], dest: 'mapping', takesValue: true },
+  { names: ['--machine'], dest: 'machine', takesValue: true },
+  { names: ['--selections'], dest: 'selections', takesValue: true },
+  { names: ['--inventory', '--t3-inventory', '--target-inventory'], dest: 'inventory', takesValue: true },
+];
 const COMMAND_OPTIONS: Record<string, OptionSpec[]> = {
   check: CHECK_OPTIONS,
   plan: PLAN_OPTIONS,
   apply: APPLY_OPTIONS,
   harnesses: HARNESSES_OPTIONS,
   discover: DISCOVER_OPTIONS,
+  't3-verify': T3_VERIFY_OPTIONS,
 };
 
 /**
@@ -6740,14 +6854,14 @@ function cliClients(raw: string): string[] {
     .map((part) => part.trim())
     .filter((part) => part);
   const unknown = clients.filter(
-    (client) => !Object.hasOwn(CLIENT_PATHS, client),
+    (client) => client !== 't3' && !Object.hasOwn(CLIENT_PATHS, client),
   );
   if (!clients.length || unknown.length) {
     parserError(
       USAGE,
       PROG,
       `--clients must name supported clients` +
-        ` (${Object.keys(CLIENT_PATHS).join(', ')}); got ${pyStrRepr(raw)}`,
+        ` (${[...Object.keys(CLIENT_PATHS), 't3'].join(', ')}); got ${pyStrRepr(raw)}`,
     );
   }
   return clients;
@@ -6769,6 +6883,23 @@ function defaultSelections(root: string): string[] {
 }
 
 /** Thin CLI over the library functions; exit 0 ok, 1 refusal, 2 usage. */
+function cliT3Scope(
+  raw: string | undefined,
+  usage: string,
+  prog: string,
+): 'project' | 'environment' | undefined {
+  if (raw === undefined) return undefined;
+  if (raw !== 'project' && raw !== 'environment') {
+    parserError(
+      usage,
+      prog,
+      `argument --t3-scope: invalid choice: ${pyStrRepr(raw)}` +
+        ' (choose from project, environment)',
+    );
+  }
+  return raw;
+}
+
 function runMain(argv: string[]): number {
   // Top-level parse: option-like tokens before the subcommand are parsed
   // against the main parser's options (`-h` fires immediately, the rest
@@ -6815,7 +6946,7 @@ function runMain(argv: string[]): number {
       USAGE,
       PROG,
       `argument command: invalid choice: ${pyStrRepr(command)}` +
-        ' (choose from check, plan, apply, harnesses, discover)',
+        ' (choose from check, plan, apply, harnesses, discover, t3-verify)',
     );
   }
   const usage = USAGES[command];
@@ -6841,6 +6972,25 @@ function runMain(argv: string[]): number {
       prog,
       'the following arguments are required: --plan',
     );
+  }
+  if (command === 't3-verify') {
+    const required: string[] = [];
+    for (const [key, label] of [
+      ['plan_file', '--plan'],
+      ['baseline_state', '--baseline-state'],
+      ['observed_state', '--observed-state'],
+      ['mapping', '--mapping'],
+      ['machine', '--machine'],
+    ] as Array<[string, string]>) {
+      if (values[key] === undefined) required.push(label);
+    }
+    if (required.length) {
+      parserError(
+        usage,
+        prog,
+        `the following arguments are required: ${required.join(', ')}`,
+      );
+    }
   }
   const allExtras = [...topExtras, ...extras];
   if (allExtras.length) {
@@ -6902,9 +7052,39 @@ function runMain(argv: string[]): number {
           clients: cliClients(
             (values['clients'] as string | undefined) ?? CLIENTS.join(','),
           ),
+          t3State:
+            values['t3_state'] !== undefined
+              ? jsonFile(values['t3_state'] as string, 't3 state')
+              : undefined,
+          t3Inventory:
+            values['inventory'] !== undefined
+              ? jsonFile(values['inventory'] as string, 'inventory')
+              : undefined,
+          t3Scope: cliT3Scope(values['t3_scope'] as string | undefined, usage, prog),
         },
       );
       console.log(jsonDumps(report));
+      return 0;
+    }
+    if (command === 't3-verify') {
+      const verdict = verifyT3Recovery(
+        jsonFile(values['plan_file'] as string, 'plan'),
+        jsonFile(values['baseline_state'] as string, 'baseline state'),
+        jsonFile(values['observed_state'] as string, 'observed state'),
+        {
+          mapping: jsonFile(values['mapping'] as string, 'mapping'),
+          selections:
+            values['selections'] !== undefined
+              ? jsonFile(values['selections'] as string, 'selections')
+              : undefined,
+          machine: jsonFile(values['machine'] as string, 'machine') as Dict,
+          inventory:
+            values['inventory'] !== undefined
+              ? jsonFile(values['inventory'] as string, 'inventory')
+              : undefined,
+        },
+      );
+      console.log(jsonDumps(verdict));
       return 0;
     }
     if (command === 'plan') {
@@ -6929,6 +7109,15 @@ function runMain(argv: string[]): number {
             values['external'] !== undefined
               ? (jsonFile(values['external'] as string, 'external') as unknown[])
               : undefined,
+          t3State:
+            values['t3_state'] !== undefined
+              ? jsonFile(values['t3_state'] as string, 't3 state')
+              : undefined,
+          t3Inventory:
+            values['inventory'] !== undefined
+              ? jsonFile(values['inventory'] as string, 'inventory')
+              : undefined,
+          t3Scope: cliT3Scope(values['t3_scope'] as string | undefined, usage, prog),
         },
       );
       const text = `${jsonDumps(plan)}\n`;

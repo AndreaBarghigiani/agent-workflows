@@ -1,6 +1,6 @@
 ---
 name: configure-mcp
-description: Check this project's MCP requirements and align selected services with Claude, Codex, OpenCode and Antigravity on this machine; check-only by default, edits only after explicit owner confirmation of a redacted plan.
+description: Check this project's MCP requirements and align selected services with Claude, Codex, OpenCode, Antigravity and T3 Code on this machine; check-only by default, edits only after explicit owner confirmation of a redacted plan, with T3 writes agent-led through T3 tools.
 ---
 
 # Configure MCP
@@ -175,6 +175,70 @@ recorded sequence:
   report exactly that and never invent requirements.
 - Fields a translation cannot carry are reported by name, not dropped or
   guessed; unsupported syntax refuses rather than rewriting.
+
+## T3 Code target (offline planning, agent-led apply)
+
+T3 Code MCP configuration is not file-based inside the checkout: registrations
+live in T3 environment/project state and change only through the T3 tools.
+The helper therefore never writes T3 configuration. It evaluates explicit
+review inputs offline, and the agent performs any approved writes itself:
+
+1. **Read (agent, live).** With the owner's request in scope, read T3 state
+   through `t3_mcp_servers_read` for both environment and project scopes.
+   Resolve the project from the thread's project association, or by paging
+   projects when exactly one unique match exists — never guess among
+   ambiguous projects. Record the capture as JSON: kind `t3-mcp-state`,
+   version 1, identity (`environment_id`, `project_id`, `checkout`,
+   `environment_verified: true`, `project_registered: true`), access
+   evidence, and both scope server maps. Record the checkout inventory with
+   `mcp_configure discover` (or an equivalent registrations-only JSON).
+2. **Preflight access (agent, live).** Before any write, establish a
+   reachable, unexpired, full-access remote environment link and an
+   eligible caller. Report access state separately from registration state;
+   a denied or expired link stops the flow before writes.
+3. **Check/plan (helper, offline).** Run
+   `node bin/agent-workflows.ts mcp_configure check --root . --clients t3 \
+   --mapping FILE --machine FILE --t3-state CAPTURE --inventory INVENTORY \
+   [--t3-scope project|environment]` and the matching `plan` command. `t3`
+   must be selected alone — never mixed with checkout clients — because it
+   consumes agent-fed machine state instead of checkout files. Project
+   scope is the default write scope; environment scope is explicit only.
+   Output is redacted: credential values, opaque stored values, endpoint
+   hosts and stdio arguments never appear. The plan binds a canonical
+   recursive object-key-normalized digest of both scope maps, the verified
+   environment, registered project, checkout, write scope, resolution-input
+   digests and the ordered actions.
+4. **Confirm (owner).** The owner reviews the redacted plan, sets
+   `"confirmed": true` and records resolutions on conflicted actions.
+   Stale inputs — a changed capture, mapping, machine descriptor, inventory
+   or identity — prevent writes: discard and re-read.
+5. **Apply (agent, live, ordered).** After confirmation, perform each write
+   action in order through `t3_mcp_server_update`, re-reading after every
+   action (per-action readback). Stop at the first failure or mismatched
+   readback. A conditional-update race or any unexpected difference means
+   stop — never force-write over concurrent changes. Never edit
+   `settings.json` directly.
+6. **Re-read and verify recovery (helper, offline).** Capture state again.
+   If the apply completed, verify each registration. If interrupted, run
+   `node bin/agent-workflows.ts mcp_configure t3-verify --plan PLAN \
+   --baseline-state CAPTURE --observed-state RECAPTURE --mapping FILE \
+   --machine FILE [--selections FILE] [--inventory INVENTORY]`. The verdict
+   is offline evidence only: `resume` with the exact remaining confirmed
+   actions when the observed state matches a prefix of the confirmed writes,
+   `complete` when all writes are observed, `stop-ambiguous-in-flight` when
+   exactly one in-flight action is indeterminate, and `stop-fresh-plan`
+   otherwise — a stopped verdict requires a fresh read and a fresh
+   owner-confirmed plan.
+
+Classification and conflict rules match the checkout clients, plus T3-specific
+evidence: T3 silently shadows same-name checkout registrations inside its
+sessions, so exact-name and Codex hyphen/underscore-alias checkout evidence is
+reported as conflict; project-scope enabled overrides and inherited
+environment registrations make exact effective equality unprovable and are
+never guessed. Opaque stored credentials are never equated — exact equality
+must be proven field by field. Tokenless machine profiles, unresolved
+credential effects and unparseable captures stay `unknown-inspection`, never
+`missing`.
 
 For migration scenarios — mixed generated/consumer-owned entries, files
 becoming tracked, deselection and rollback, interrupted operations and
