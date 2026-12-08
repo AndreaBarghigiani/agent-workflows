@@ -18,9 +18,17 @@ import { ValueError } from './lib/pyerrors.ts';
 import { readText } from './lib/pyio.ts';
 import { pyJson } from './lib/pyjson.ts';
 
-export const SELECTIONS_VERSION = 1;
+export const SELECTIONS_VERSION = 3;
+export const SELECTIONS_VERSIONS = [1, 2, 3] as const;
 export const SELECTIONS_BASENAME = 'mcp-selections.json';
 export const SELECTION_CLIENTS = [
+  'claude',
+  'codex',
+  'opencode',
+  'antigravity',
+  't3',
+] as const;
+export const CHECKOUT_SELECTION_CLIENTS = [
   'claude',
   'codex',
   'opencode',
@@ -29,6 +37,11 @@ export const SELECTION_CLIENTS = [
 
 export type SelectionClient = (typeof SELECTION_CLIENTS)[number];
 export type DeclinedDisposition = 'ignore' | 'personal';
+export type CatalogDisposition = 'declined';
+
+export interface CatalogRecipeSelection {
+  disposition: CatalogDisposition;
+}
 
 export interface DeclinedSelection {
   client: SelectionClient;
@@ -40,20 +53,37 @@ export interface PersonalClientSelection {
   args: string[];
 }
 
-export interface PersonalServiceSelection {
+export interface PersonalStdioServiceSelection {
   type: 'stdio';
   command: string[];
   clients: Partial<Record<SelectionClient, PersonalClientSelection>>;
 }
 
+export type PersonalRemoteAuth =
+  | { mechanism: 'oauth' }
+  | { mechanism: 'api-key'; credential_ref: string };
+
+export interface PersonalRemoteServiceSelection {
+  type: 'remote';
+  url: string;
+  auth?: PersonalRemoteAuth;
+  clients: Partial<Record<SelectionClient, PersonalClientSelection>>;
+}
+
+export type PersonalServiceSelection =
+  | PersonalStdioServiceSelection
+  | PersonalRemoteServiceSelection;
+
 export interface McpSelections {
-  version: typeof SELECTIONS_VERSION;
+  version: (typeof SELECTIONS_VERSIONS)[number];
   declined: Record<string, DeclinedSelection>;
   personal: Record<string, PersonalServiceSelection>;
+  catalog?: Record<string, CatalogRecipeSelection>;
 }
 
 const SERVICE_ID = /^[a-z][a-z0-9-]*$/;
 const NO_CONTROLS = /^[^\x00-\x1f]+$/;
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -136,7 +166,7 @@ export function defaultSelectionsPath(
 
 /** An empty versioned selections document. */
 export function emptySelections(): McpSelections {
-  return { version: SELECTIONS_VERSION, declined: {}, personal: {} };
+  return { version: SELECTIONS_VERSION, declined: {}, personal: {}, catalog: {} };
 }
 
 function validateDeclined(
@@ -151,6 +181,9 @@ function validateDeclined(
     exactKeys(entry, ['client', 'name', 'disposition'], entryWhere);
     const [keyClient, keyName] = splitSelectionKey(key);
     const client = clientOf(entry.client, entryWhere);
+    if (client === 't3') {
+      throw new ValueError(`${entryWhere}: declined registrations are checkout-client only`);
+    }
     const name = registrationNameOf(entry.name, entryWhere);
     if (keyClient !== client || keyName !== name) {
       throw new ValueError(
@@ -167,9 +200,51 @@ function validateDeclined(
   return out;
 }
 
+function validatePersonalClients(
+  value: unknown,
+  where: string,
+  version: number,
+): Partial<Record<SelectionClient, PersonalClientSelection>> {
+  if (!isRecord(value) || Object.keys(value).length === 0) {
+    throw new ValueError(`${where}: must name at least one client`);
+  }
+  const clients: Partial<Record<SelectionClient, PersonalClientSelection>> = {};
+  for (const [clientName, clientEntry] of Object.entries(value)) {
+    const clientWhere = `${where}.${clientName}`;
+    const client = clientOf(clientName, clientWhere);
+    if (version === 1 && client === 't3') {
+      throw new ValueError(`${clientWhere}: client t3 requires selections schema v2`);
+    }
+    if (!isRecord(clientEntry)) {
+      throw new ValueError(`${clientWhere}: must be an object`);
+    }
+    exactKeys(clientEntry, ['args'], clientWhere);
+    clients[client] = { args: stringArrayOf(clientEntry.args, `${clientWhere}.args`) };
+  }
+  return clients;
+}
+
+function validateRemoteAuth(value: unknown, where: string): PersonalRemoteAuth {
+  if (!isRecord(value)) throw new ValueError(`${where}: must be an object`);
+  const mechanism = value.mechanism;
+  if (mechanism === 'oauth') {
+    exactKeys(value, ['mechanism'], where);
+    return { mechanism: 'oauth' };
+  }
+  if (mechanism === 'api-key') {
+    exactKeys(value, ['mechanism', 'credential_ref'], where);
+    if (typeof value.credential_ref !== 'string' || !ENV_NAME.test(value.credential_ref)) {
+      throw new ValueError(`${where}.credential_ref must match ^[A-Z][A-Z0-9_]*$`);
+    }
+    return { mechanism: 'api-key', credential_ref: value.credential_ref };
+  }
+  throw new ValueError(`${where}.mechanism must be 'oauth' or 'api-key'`);
+}
+
 function validatePersonal(
   value: unknown,
   where: string,
+  version: number,
 ): Record<string, PersonalServiceSelection> {
   if (!isRecord(value)) throw new ValueError(`${where}: must be an object`);
   const out: Record<string, PersonalServiceSelection> = {};
@@ -181,28 +256,71 @@ function validatePersonal(
       );
     }
     if (!isRecord(entry)) throw new ValueError(`${entryWhere}: must be an object`);
-    exactKeys(entry, ['type', 'command', 'clients'], entryWhere);
-    if (entry.type !== 'stdio') {
-      throw new ValueError(`${entryWhere}: type must be 'stdio' in schema v1`);
-    }
-    const command = stringArrayOf(entry.command, `${entryWhere}.command`);
-    if (command.length === 0 || command.some((part) => part.length === 0)) {
-      throw new ValueError(`${entryWhere}.command: must be a non-empty command array`);
-    }
-    if (!isRecord(entry.clients) || Object.keys(entry.clients).length === 0) {
-      throw new ValueError(`${entryWhere}.clients: must name at least one client`);
-    }
-    const clients: Partial<Record<SelectionClient, PersonalClientSelection>> = {};
-    for (const [clientName, clientEntry] of Object.entries(entry.clients)) {
-      const clientWhere = `${entryWhere}.clients.${clientName}`;
-      const client = clientOf(clientName, clientWhere);
-      if (!isRecord(clientEntry)) {
-        throw new ValueError(`${clientWhere}: must be an object`);
+    if (entry.type === 'stdio') {
+      exactKeys(entry, ['type', 'command', 'clients'], entryWhere);
+      const command = stringArrayOf(entry.command, `${entryWhere}.command`);
+      if (command.length === 0 || command.some((part) => part.length === 0)) {
+        throw new ValueError(`${entryWhere}.command: must be a non-empty command array`);
       }
-      exactKeys(clientEntry, ['args'], clientWhere);
-      clients[client] = { args: stringArrayOf(clientEntry.args, `${clientWhere}.args`) };
+      out[id] = {
+        type: 'stdio',
+        command,
+        clients: validatePersonalClients(entry.clients, `${entryWhere}.clients`, version),
+      };
+      continue;
     }
-    out[id] = { type: 'stdio', command, clients };
+    if (entry.type === 'remote') {
+      if (version === 1) {
+        throw new ValueError(`${entryWhere}: remote personal services require selections schema v2`);
+      }
+      const keys = ['type', 'url', 'clients'];
+      if (Object.hasOwn(entry, 'auth')) keys.push('auth');
+      exactKeys(entry, keys, entryWhere);
+      if (
+        typeof entry.url !== 'string' ||
+        (!entry.url.startsWith('https://') && !entry.url.startsWith('http://'))
+      ) {
+        throw new ValueError(`${entryWhere}.url must be an http or https URL`);
+      }
+      const service: PersonalRemoteServiceSelection = {
+        type: 'remote',
+        url: entry.url,
+        clients: validatePersonalClients(entry.clients, `${entryWhere}.clients`, version),
+      };
+      if (Object.hasOwn(entry, 'auth')) {
+        service.auth = validateRemoteAuth(entry.auth, `${entryWhere}.auth`);
+      }
+      out[id] = service;
+      continue;
+    }
+    throw new ValueError(
+      version === 1
+        ? `${entryWhere}: type must be 'stdio' in schema v1`
+        : `${entryWhere}: type must be 'stdio' or 'remote' in schema v2`,
+    );
+  }
+  return out;
+}
+
+function validateCatalog(
+  value: unknown,
+  where: string,
+): Record<string, CatalogRecipeSelection> {
+  if (!isRecord(value)) throw new ValueError(`${where}: must be an object`);
+  const out: Record<string, CatalogRecipeSelection> = {};
+  for (const [id, entry] of Object.entries(value)) {
+    const entryWhere = `${where}.${id}`;
+    if (!SERVICE_ID.test(id)) {
+      throw new ValueError(
+        `${entryWhere}: catalog recipe ids must match ^[a-z][a-z0-9-]*$`,
+      );
+    }
+    if (!isRecord(entry)) throw new ValueError(`${entryWhere}: must be an object`);
+    exactKeys(entry, ['disposition'], entryWhere);
+    if (entry.disposition !== 'declined') {
+      throw new ValueError(`${entryWhere}.disposition must be 'declined'`);
+    }
+    out[id] = { disposition: 'declined' };
   }
   return out;
 }
@@ -212,17 +330,25 @@ export function validateSelections(value: unknown): McpSelections {
   if (!isRecord(value)) {
     throw new ValueError('MCP selections: root must be an object');
   }
-  exactKeys(value, ['version', 'declined', 'personal'], 'MCP selections');
-  if (value.version !== SELECTIONS_VERSION) {
+  if (!SELECTIONS_VERSIONS.includes(value.version as (typeof SELECTIONS_VERSIONS)[number])) {
     throw new ValueError(
-      `MCP selections: unsupported version ${JSON.stringify(value.version)}; supported version is ${SELECTIONS_VERSION}`,
+      `MCP selections: unsupported version ${JSON.stringify(value.version)}; supported versions are ${SELECTIONS_VERSIONS.join(', ')}`,
     );
   }
-  return {
-    version: SELECTIONS_VERSION,
+  const version = value.version as (typeof SELECTIONS_VERSIONS)[number];
+  const rootKeys = version === 3
+    ? ['version', 'declined', 'personal', 'catalog']
+    : ['version', 'declined', 'personal'];
+  exactKeys(value, rootKeys, 'MCP selections');
+  const out: McpSelections = {
+    version,
     declined: validateDeclined(value.declined, 'MCP selections.declined'),
-    personal: validatePersonal(value.personal, 'MCP selections.personal'),
+    personal: validatePersonal(value.personal, 'MCP selections.personal', version),
   };
+  if (version === 3) {
+    out.catalog = validateCatalog(value.catalog, 'MCP selections.catalog');
+  }
+  return out;
 }
 
 /** Read the selections file; absence is an empty document, never a write. */
@@ -272,6 +398,19 @@ export function withDeclinedSelection(
 ): McpSelections {
   const copy = structuredClone(selections) as McpSelections;
   copy.declined[selectionKey(client, name)] = { client, name, disposition };
+  return copy;
+}
+
+/** Return a copy with one catalog recipe choice recorded, upgrading to v3. */
+export function withCatalogSelection(
+  selections: McpSelections,
+  id: string,
+  disposition: CatalogDisposition,
+): McpSelections {
+  const copy = structuredClone(selections) as McpSelections;
+  copy.version = SELECTIONS_VERSION;
+  if (copy.catalog === undefined) copy.catalog = {};
+  copy.catalog[id] = { disposition };
   return copy;
 }
 
