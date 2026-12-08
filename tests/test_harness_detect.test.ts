@@ -788,6 +788,60 @@ test('strict redaction leaks no sentinel paths or Antigravity instance hash', ()
   assert.ok(emitted.includes('<instance>'));
 });
 
+test('executable redaction prefers nested project root over home and hides arbitrary home subdirs', () => {
+  const base = mkdtempSync(join(tmpdir(), 'harness-nested-redaction-'));
+  tempDirs.push(base);
+  const home = join(base, 'home');
+  const root = join(home, 'Projects', 'SECRET_PROJECT_NESTED');
+  const projectBin = join(root, 'node_modules', '.bin');
+  const arbitraryHomeBin = join(home, 'SECRET_ORG_DIR', 'mise', 'bin');
+  const standardBin = join(home, 'bin');
+  const localBin = join(home, '.local', 'bin');
+  for (const dir of [projectBin, arbitraryHomeBin, standardBin, localBin]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeExecutable(join(projectBin, 'claude'));
+  writeExecutable(join(arbitraryHomeBin, 'codex'));
+  writeExecutable(join(standardBin, 'opencode'));
+  writeExecutable(join(localBin, 'agy'));
+
+  const env = {
+    HOME: home,
+    PATH: [projectBin, arbitraryHomeBin, standardBin, localBin].join(':'),
+  };
+  const report = detectHarnesses({ root, platform: 'linux', env, home });
+  assertValidShape(report);
+  assert.equal(
+    harness(report, 'claude').executable.path,
+    '<project>/node_modules/.bin/claude',
+  );
+  assert.equal(harness(report, 'codex').executable.path, '~/.../codex');
+  assert.equal(harness(report, 'opencode').executable.path, '~/bin/opencode');
+  assert.equal(harness(report, 'antigravity').executable.path, '~/.local/bin/agy');
+
+  const emitted = `${JSON.stringify(report)}\n${formatHarnessSummary(report)}`;
+  assert.equal(emitted.includes('SECRET_PROJECT_NESTED'), false);
+  assert.equal(emitted.includes('SECRET_ORG_DIR'), false);
+});
+
+test('executable redaction picks home over an enclosing project root', () => {
+  const base = mkdtempSync(join(tmpdir(), 'harness-reverse-nested-'));
+  tempDirs.push(base);
+  const root = join(base, 'workspace');
+  const home = join(root, 'nested-home');
+  const localBin = join(home, '.local', 'bin');
+  mkdirSync(localBin, { recursive: true });
+  writeExecutable(join(localBin, 'opencode'));
+
+  const report = detectHarnesses({
+    root,
+    platform: 'linux',
+    env: { HOME: home, PATH: localBin },
+    home,
+  });
+  assert.equal(harness(report, 'opencode').executable.path, '~/.local/bin/opencode');
+});
+
 const CLI_COMMANDS: [string, (args: string[]) => string[]][] = [
   ['bin', (args) => [BIN, 'mcp_configure', 'harnesses', ...args]],
   ['mcp_configure', (args) => [MCP_CONFIGURE, 'harnesses', ...args]],

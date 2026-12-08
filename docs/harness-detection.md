@@ -80,10 +80,13 @@ Output is deliberately redacted:
 - User configuration locations use `~` or the environment variable that
   supplied the base directory (`$XDG_CONFIG_HOME`, `$CLAUDE_CONFIG_DIR`,
   `$CODEX_HOME` or `$OPENCODE_CONFIG`), never the raw directory value.
-- Executable paths below the home directory are rendered as `~/...`; below
-  the project root as `<project>/...`; in standard operating-system binary
-  directories with that standard directory literal; and anywhere else as
-  `<PATH>/<command>`.
+- Executable paths are matched to the most specific directory when the project
+  root and home directory are nested: below the project root they render as
+  `<project>/...`; below the home directory, allowlisted user binary
+  directories (`~/bin`, `~/.local/bin`) render literally and any other home
+  subdirectory reduces to `~/.../<command>`; in standard operating-system
+  binary directories they use that standard directory literal; and anywhere
+  else they reduce to `<PATH>/<command>`.
 - T3 Antigravity instance directory names are replaced by `<instance>` for a
   single instance or `<instance-1>`, `<instance-2>`, ... in sorted order for
   multiple instances.

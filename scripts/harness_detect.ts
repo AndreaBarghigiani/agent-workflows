@@ -111,6 +111,8 @@ const STANDARD_BIN_DIRS = new Set([
   '/opt/homebrew/sbin',
 ]);
 
+const STANDARD_HOME_BIN_DIRS = new Set(['bin', '.local/bin']);
+
 function nonEmpty(value: string | undefined): value is string {
   return value !== undefined && value.length > 0;
 }
@@ -135,14 +137,21 @@ function redactExecutablePath(
 ): string {
   const normalized = resolve(fullPath);
   const home = resolve(context.home);
-  if (insidePath(normalized, home)) {
-    const rel = relative(home, normalized);
-    return rel === '' ? '~' : `~/${slashPath(rel)}`;
-  }
   const root = resolve(context.root);
-  if (insidePath(normalized, root)) {
+  const inRoot = insidePath(normalized, root);
+  const inHome = insidePath(normalized, home);
+  // Prefer the more specific containing directory (so a checkout nested under
+  // $HOME reports <project>/... rather than leaking ~/path-to-project/...).
+  if (inRoot && (!inHome || root.length >= home.length)) {
     const rel = relative(root, normalized);
     return rel === '' ? '<project>' : `<project>/${slashPath(rel)}`;
+  }
+  if (inHome) {
+    const relDir = slashPath(relative(home, dirname(normalized)));
+    if (STANDARD_HOME_BIN_DIRS.has(relDir)) {
+      return `~/${relDir}/${command}`;
+    }
+    return `~/.../${command}`;
   }
   const dir = dirname(normalized);
   if (STANDARD_BIN_DIRS.has(dir)) return `${dir}/${command}`;

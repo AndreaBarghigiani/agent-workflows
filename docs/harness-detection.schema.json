@@ -124,7 +124,7 @@
         },
         "path": {
           "type": ["string", "null"],
-          "description": "Redacted executable path, or null. Standard OS binary directories may appear literally; arbitrary PATH entries are reduced to <PATH>/<command>."
+          "description": "Redacted executable path, or null. Project-root hits render as <project>/... (winning over an enclosing home); home hits keep ~/bin or ~/.local/bin literally and reduce other subdirectories to ~/.../<command>; standard OS binary directories appear literally; arbitrary PATH entries reduce to <PATH>/<command>."
         }
       },
       "required": ["candidates", "found", "command", "path"],
