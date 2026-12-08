@@ -6900,6 +6900,40 @@ function cliT3Scope(
   return raw;
 }
 
+function validateCliT3Options(
+  clients: string[],
+  values: Record<string, unknown>,
+  usage: string,
+  prog: string,
+): void {
+  const t3Only: Array<[string, string]> = [
+    ['t3_state', '--t3-state'],
+    ['inventory', '--inventory'],
+    ['t3_scope', '--t3-scope'],
+  ];
+  const supplied = t3Only.filter(([key]) => values[key] !== undefined);
+  const selected = clients.includes('t3');
+  if (!selected && supplied.length) {
+    parserError(
+      usage,
+      prog,
+      `argument ${supplied[0][1]}: only valid when --clients t3`,
+    );
+  }
+  if (selected) {
+    const missing: string[] = [];
+    if (values['t3_state'] === undefined) missing.push('--t3-state');
+    if (values['inventory'] === undefined) missing.push('--inventory');
+    if (missing.length) {
+      parserError(
+        usage,
+        prog,
+        `the following arguments are required when --clients t3: ${missing.join(', ')}`,
+      );
+    }
+  }
+}
+
 function runMain(argv: string[]): number {
   // Top-level parse: option-like tokens before the subcommand are parsed
   // against the main parser's options (`-h` fires immediately, the rest
@@ -7038,6 +7072,10 @@ function runMain(argv: string[]): number {
       return 0;
     }
     if (command === 'check') {
+      const clients = cliClients(
+        (values['clients'] as string | undefined) ?? CLIENTS.join(','),
+      );
+      validateCliT3Options(clients, values, usage, prog);
       const report = assess(
         (values['root'] as string | undefined) ?? '.',
         {
@@ -7049,9 +7087,7 @@ function runMain(argv: string[]): number {
             values['mapping'] !== undefined
               ? jsonFile(values['mapping'] as string, 'mapping')
               : undefined,
-          clients: cliClients(
-            (values['clients'] as string | undefined) ?? CLIENTS.join(','),
-          ),
+          clients,
           t3State:
             values['t3_state'] !== undefined
               ? jsonFile(values['t3_state'] as string, 't3 state')
@@ -7089,6 +7125,10 @@ function runMain(argv: string[]): number {
     }
     if (command === 'plan') {
       const root = (values['root'] as string | undefined) ?? '.';
+      const clients = cliClients(
+        (values['clients'] as string | undefined) ?? CLIENTS.join(','),
+      );
+      validateCliT3Options(clients, values, usage, prog);
       const selections =
         values['selections'] !== undefined
           ? jsonFile(values['selections'] as string, 'selections')
@@ -7102,9 +7142,7 @@ function runMain(argv: string[]): number {
             values['machine'] !== undefined
               ? (jsonFile(values['machine'] as string, 'machine') as Dict)
               : undefined,
-          clients: cliClients(
-            (values['clients'] as string | undefined) ?? CLIENTS.join(','),
-          ),
+          clients,
           external:
             values['external'] !== undefined
               ? (jsonFile(values['external'] as string, 'external') as unknown[])

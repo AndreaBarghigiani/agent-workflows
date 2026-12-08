@@ -192,10 +192,13 @@ review inputs offline, and the agent performs any approved writes itself:
    `environment_verified: true`, `project_registered: true`), access
    evidence, and both scope server maps. Record the checkout inventory with
    `mcp_configure discover` (or an equivalent registrations-only JSON).
-2. **Preflight access (agent, live).** Before any write, establish a
-   reachable, unexpired, full-access remote environment link and an
-   eligible caller. Report access state separately from registration state;
-   a denied or expired link stops the flow before writes.
+2. **Preflight access (agent, live).** Before any write, identify whether
+   the target is local or linked. For a local environment, establish the
+   local environment/project/checkout binding and caller access evidence.
+   For a linked or remote environment, establish a reachable, unexpired,
+   full-access link and an eligible caller. Report access state separately
+   from registration state; a denied, expired or mismatched access result
+   stops the flow before writes.
 3. **Check/plan (helper, offline).** Run
    `node bin/agent-workflows.ts mcp_configure check --root . --clients t3 \
    --mapping FILE --machine FILE --t3-state CAPTURE --inventory INVENTORY \
@@ -203,32 +206,61 @@ review inputs offline, and the agent performs any approved writes itself:
    must be selected alone — never mixed with checkout clients — because it
    consumes agent-fed machine state instead of checkout files. Project
    scope is the default write scope; environment scope is explicit only.
-   Output is redacted: credential values, opaque stored values, endpoint
-   hosts and stdio arguments never appear. The plan binds a canonical
-   recursive object-key-normalized digest of both scope maps, the verified
+   Output is redacted: credential values, opaque stored values, captured
+   endpoint hosts, machine-local private endpoints, local paths and stdio
+   argv never appear. The plan binds a canonical recursive
+   object-key-normalized digest of both scope maps, the verified
    environment, registered project, checkout, write scope, resolution-input
    digests and the ordered actions.
 4. **Confirm (owner).** The owner reviews the redacted plan, sets
-   `"confirmed": true` and records resolutions on conflicted actions.
-   Stale inputs — a changed capture, mapping, machine descriptor, inventory
-   or identity — prevent writes: discard and re-read.
-5. **Apply (agent, live, ordered).** After confirmation, perform each write
-   action in order through `t3_mcp_server_update`, re-reading after every
-   action (per-action readback). Stop at the first failure or mismatched
-   readback. A conditional-update race or any unexpected difference means
-   stop — never force-write over concurrent changes. Never edit
+   `"confirmed": true` and records a resolution object whose only field is
+   `"kind"` (`keep`, `reenable`, `replace` or `add`) on every conflicted
+   action. Those are the only owner-editable fields: `applied` stays false,
+   non-conflicted actions keep `"resolution": null`, and no other metadata
+   may be added or changed. Stale inputs — a changed capture, mapping,
+   machine descriptor, inventory or identity — prevent writes: discard and
+   re-read.
+5. **Gate and reconstruct (agent, offline/private).** Before the first
+   write, run `t3-verify` with the approved baseline capture as both
+   `--baseline-state` and `--observed-state`. Continue only when the verdict
+   is `resume` with `confirmed_prefix` exactly `0`; every later resumption
+   requires a fresh `t3-verify` and may use only the confirmed
+   `remaining_actions` it returns, in order. The verdict deliberately carries
+   redacted work orders, never resolved local payloads. For each remaining
+   action use its service, registration, scope, `local_config_ref` and
+   `command_ref` as references only. Re-read the exact owner-reviewed machine
+   descriptor bound by the verification digest, validate the target
+   checkout, project and environment again, and reconstruct the write payload
+   privately in memory: copy the verified redacted entry as the structural
+   template, keep its explicitly portable fields unchanged, and replace only
+   placeholders. A local endpoint comes only from that descriptor's matching
+   `local_config_refs` entry and must be valid http(s); command and argv come
+   only from the matching `command_ref` entry. Keep credential fields as
+   environment-variable references. Never accept resolved endpoints, commands
+   or argv from the plan, verdict, another client configuration or a pasted
+   value, and never print or log the reconstructed payload.
+6. **Apply (agent, live, ordered).** Distinguish target access before any
+   write. For a local environment, validate the local environment/project/checkout
+   binding and the recorded caller access evidence. For a linked or
+   remote environment, first re-establish a reachable, unexpired,
+   full-access link and an eligible caller; local access evidence never
+   substitutes for that linked preflight, and link access never substitutes
+   for project registration. Perform each confirmed remaining write through
+   `t3_mcp_server_update` in order. T3 exposes no compare-and-swap write:
+   digests detect drift but cannot make an update conditional, so never
+   force-write over concurrent changes. After every write, re-read both
+   scopes, capture the state, and run `t3-verify` again. Continue only when
+   `confirmed_prefix` advanced by exactly the write just performed (or the
+   verdict is `complete` after the final write); otherwise stop. Never edit
    `settings.json` directly.
-6. **Re-read and verify recovery (helper, offline).** Capture state again.
-   If the apply completed, verify each registration. If interrupted, run
-   `node bin/agent-workflows.ts mcp_configure t3-verify --plan PLAN \
-   --baseline-state CAPTURE --observed-state RECAPTURE --mapping FILE \
-   --machine FILE [--selections FILE] [--inventory INVENTORY]`. The verdict
-   is offline evidence only: `resume` with the exact remaining confirmed
-   actions when the observed state matches a prefix of the confirmed writes,
-   `complete` when all writes are observed, `stop-ambiguous-in-flight` when
-   exactly one in-flight action is indeterminate, and `stop-fresh-plan`
-   otherwise — a stopped verdict requires a fresh read and a fresh
-   owner-confirmed plan.
+7. **Recovery (helper, offline).** The `t3-verify` verdict is offline
+   evidence only: `resume` with the exact remaining confirmed actions when
+   the observed state matches a prefix of the confirmed writes, `complete`
+   when all writes are observed, `stop-ambiguous-in-flight` when exactly one
+   in-flight action is indeterminate, and `stop-fresh-plan` otherwise. An
+   ambiguous prefix is not a successful write and must not be retried,
+   completed or overwritten in place. A stopped or ambiguous verdict requires
+   a fresh read and a fresh owner-confirmed plan.
 
 Classification and conflict rules match the checkout clients, plus T3-specific
 evidence: T3 silently shadows same-name checkout registrations inside its

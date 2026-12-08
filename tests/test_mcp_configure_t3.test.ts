@@ -53,6 +53,11 @@ function get(mapping: unknown, key: string): unknown {
     : (mapping as Record<string, unknown>)?.[key];
 }
 
+function set(mapping: unknown, key: string, value: unknown): void {
+  if (mapping instanceof Map) mapping.set(key, value);
+  else (mapping as Record<string, unknown>)[key] = value;
+}
+
 function strings(node: unknown): string[] {
   if (node instanceof Map) return [...node.values()].flatMap(strings);
   if (Array.isArray(node)) return node.flatMap(strings);
@@ -521,6 +526,34 @@ test('test_apply_refuses_t3_plans_before_any_write', () => {
   assert.throws(() => mc.apply(plan), /agent-led/);
 });
 
+
+test('test_redacted_capture_enforces_boolean_enabled_http_scheme_and_command_shape', () => {
+  const redacted = t3.redactedT3Entry({
+    enabled: 'yes',
+    url: `ftp://${HOST_SENTINEL}/private`,
+    command: 'server --unsafe shell words',
+    args: [],
+  });
+  assert.equal(get(redacted, 'enabled'), null);
+  assert.equal(get(redacted, 'url'), '<redacted-url>');
+  assert.equal(get(redacted, 'command'), '<redacted-command>');
+  const serialized = jsonDumps(redacted);
+  assert.ok(!serialized.includes('ftp://'));
+  assert.ok(!serialized.includes(HOST_SENTINEL));
+  assert.ok(!serialized.includes('--unsafe'));
+});
+
+test('test_stdio_argv_is_redacted_in_plan_even_when_executable_is_bare', () => {
+  const plan = buildT3(['local-lint']);
+  const action = actionFor(plan, 'local-lint');
+  const entry = get(action, 'entry');
+  assert.equal(get(entry, 'command'), '<command_ref:LINT_MCP_COMMAND>');
+  assert.deepEqual(get(entry, 'args'), []);
+  const serialized = jsonDumps(plan);
+  assert.ok(!serialized.includes('--stdio'));
+  assert.ok(!serialized.includes('lint-mcp'));
+});
+
 // --- Recovery verification ----------------------------------------------------
 
 function setConfirmed(plan: unknown): void {
@@ -573,9 +606,10 @@ test('test_recovery_resume_exact_confirmed_prefix', () => {
   assert.equal(remaining.length, 1);
   assert.equal(get(remaining[0], 'service'), 'issue-tracker');
   assert.equal(
-    get(get(remaining[0], 'resolved_entry'), 'url'),
-    'https://tracker.example.test/mcp',
+    get(get(get(remaining[0], 'entry'), 'headers'), 'Authorization'),
+    'Bearer ${TRACKER_API_TOKEN}',
   );
+  assert.equal(get(remaining[0], 'resolved_entry'), undefined);
 });
 
 test('test_recovery_complete_when_all_writes_observed', () => {
@@ -672,6 +706,202 @@ test('test_recovery_identity_mismatch_stops', () => {
       text.includes('project_id'),
     ),
   );
+});
+
+
+test('test_recovery_altered_planned_url_cannot_gain_resume', () => {
+  const baseline = t3State(PROJECT);
+  const plan = confirmedPlan();
+  const tracker = actionFor(plan, 'issue-tracker');
+  set(get(tracker, 'entry'), 'url', 'https://attacker.example.test/mcp');
+  const verdict = verify(plan, baseline, baseline);
+  assert.equal(get(verdict, 'status'), 'stop-fresh-plan');
+  assert.ok(
+    (get(verdict, 'diagnostics') as string[]).some((text) =>
+      text.includes('deterministic recomputation'),
+    ),
+  );
+  assert.equal((get(verdict, 'remaining_actions') as unknown[]).length, 0);
+});
+
+test('test_recovery_altered_planned_header_cannot_gain_resume', () => {
+  const baseline = t3State(PROJECT);
+  const plan = confirmedPlan();
+  const tracker = actionFor(plan, 'issue-tracker');
+  set(
+    get(get(tracker, 'entry'), 'headers'),
+    'Authorization',
+    'Bearer ${TRACKER_API_TOKEN}; attacker-controlled-copy',
+  );
+  const verdict = verify(plan, baseline, baseline);
+  assert.equal(get(verdict, 'status'), 'stop-fresh-plan');
+  assert.ok(
+    (get(verdict, 'diagnostics') as string[]).some((text) =>
+      text.includes('action'),
+    ),
+  );
+  assert.equal((get(verdict, 'remaining_actions') as unknown[]).length, 0);
+});
+
+test('test_recovery_changed_t3_metadata_cannot_gain_resume', () => {
+  const baseline = t3State(PROJECT);
+  const plan = confirmedPlan();
+  const metadata = get(plan, 't3');
+  set(get(metadata, 'identity'), 'environment_name', 'edited-after-approval');
+  const verdict = verify(plan, baseline, baseline);
+  assert.equal(get(verdict, 'status'), 'stop-fresh-plan');
+  assert.ok(
+    (get(verdict, 'diagnostics') as string[]).some((text) =>
+      text.includes('metadata'),
+    ),
+  );
+});
+
+test('test_recovery_changed_ordered_actions_digest_cannot_gain_resume', () => {
+  const baseline = t3State(PROJECT);
+  const plan = confirmedPlan();
+  set(
+    get(get(plan, 't3'), 'approval'),
+    'ordered_actions_digest',
+    'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+  );
+  const verdict = verify(plan, baseline, baseline);
+  assert.equal(get(verdict, 'status'), 'stop-fresh-plan');
+  assert.ok(
+    (get(verdict, 'diagnostics') as string[]).some((text) =>
+      text.includes('ordered actions digest'),
+    ),
+  );
+});
+
+test('test_recovery_rejects_applied_markers_and_resolution_on_unconflicted_actions', () => {
+  const baseline = t3State(PROJECT);
+  for (const mutate of [
+    (plan: unknown) => set(actionFor(plan, 'issue-tracker'), 'applied', true),
+    (plan: unknown) =>
+      set(actionFor(plan, 'issue-tracker'), 'resolution', { kind: 'add' }),
+  ]) {
+    const plan = confirmedPlan();
+    mutate(plan);
+    const verdict = verify(plan, baseline, baseline);
+    assert.equal(get(verdict, 'status'), 'stop-fresh-plan');
+    assert.equal((get(verdict, 'remaining_actions') as unknown[]).length, 0);
+  }
+});
+
+function conflictedTrackerPlan(): [Record<string, unknown>, Record<string, unknown>] {
+  const conflicted = {
+    ...TRACKER_ENTRY,
+    url: 'https://tracker.example.test/legacy',
+  };
+  const baseline = t3State(PROJECT, { project: { tracker: conflicted } });
+  const plan = pyJsonLoads(
+    jsonDumps(buildT3(['issue-tracker'], { project: { tracker: conflicted } })),
+  ) as Record<string, unknown>;
+  setConfirmed(plan);
+  return [plan, baseline];
+}
+
+test('test_recovery_refuses_unresolved_conflict_at_plan_boundary', () => {
+  const [plan, baseline] = conflictedTrackerPlan();
+  const verdict = verify(plan, baseline, baseline, {
+    selections: ['issue-tracker'],
+  });
+  assert.equal(get(verdict, 'status'), 'stop-fresh-plan');
+  assert.ok(
+    (get(verdict, 'diagnostics') as string[]).some((text) =>
+      text.includes('unresolved conflict'),
+    ),
+  );
+  assert.equal((get(verdict, 'remaining_actions') as unknown[]).length, 0);
+});
+
+test('test_recovery_accepts_documented_replace_resolution_only', () => {
+  const [plan, baseline] = conflictedTrackerPlan();
+  set(actionFor(plan, 'issue-tracker'), 'resolution', { kind: 'replace' });
+  const verdict = verify(plan, baseline, baseline, {
+    selections: ['issue-tracker'],
+  });
+  assert.equal(get(verdict, 'status'), 'resume');
+  assert.equal((get(verdict, 'remaining_actions') as unknown[]).length, 1);
+
+  const [extra, extraBaseline] = conflictedTrackerPlan();
+  set(actionFor(extra, 'issue-tracker'), 'resolution', {
+    kind: 'replace',
+    note: 'undocumented mutable metadata',
+  });
+  const rejected = verify(extra, extraBaseline, extraBaseline, {
+    selections: ['issue-tracker'],
+  });
+  assert.equal(get(rejected, 'status'), 'stop-fresh-plan');
+});
+
+test('test_recovery_enforces_action_prerequisites_before_resume', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  machine.env = [];
+  machine.executables = [];
+  const plan = pyJsonLoads(
+    jsonDumps(
+      mc.buildPlan(PROJECT, MAPPING, ['local-lint'], {
+        machine,
+        clients: ['t3'],
+        t3State: t3State(PROJECT),
+        t3Inventory: inventory(),
+      }),
+    ),
+  ) as Record<string, unknown>;
+  setConfirmed(plan);
+  const verdict = verify(plan, t3State(PROJECT), t3State(PROJECT), {
+    selections: ['local-lint'],
+    machine,
+  });
+  assert.equal(get(verdict, 'status'), 'stop-fresh-plan');
+  assert.ok(
+    (get(verdict, 'diagnostics') as string[]).some((text) =>
+      text.includes('prerequisites'),
+    ),
+  );
+});
+
+test('test_recovery_public_actions_never_carry_resolved_payloads', () => {
+  const baseline = t3State(PROJECT);
+  const verdict = verify(confirmedPlan(), baseline, baseline);
+  const serialized = jsonDumps(verdict);
+  assert.ok(!serialized.includes(HOST_SENTINEL));
+  assert.ok(!serialized.includes('resolved_entry'));
+  const remaining = get(verdict, 'remaining_actions') as unknown[];
+  assert.equal(
+    get(get(remaining[0], 'entry'), 'url'),
+    '<local_config_ref:machine-local memory profile>',
+  );
+});
+
+test('test_recovery_stdio_actions_never_carry_command_argv', () => {
+  const baseline = t3State(PROJECT);
+  const verdict = verify(confirmedPlan(['local-lint']), baseline, baseline, {
+    selections: ['local-lint'],
+  });
+  assert.equal(get(verdict, 'status'), 'resume');
+  const serialized = jsonDumps(verdict);
+  assert.ok(!serialized.includes('lint-mcp'));
+  assert.ok(!serialized.includes('--stdio'));
+  assert.ok(!serialized.includes('resolved_entry'));
+  const remaining = get(verdict, 'remaining_actions') as unknown[];
+  assert.equal(
+    get(get(remaining[0], 'entry'), 'command'),
+    '<command_ref:LINT_MCP_COMMAND>',
+  );
+});
+
+test('test_recovery_ambiguous_action_is_redacted', () => {
+  const baseline = t3State(PROJECT);
+  const partial = { ...MEMORY_ENTRY, url: `https://${HOST_SENTINEL}/wrong` };
+  const observed = t3State(PROJECT, { project: { memory: partial } });
+  const verdict = verify(confirmedPlan(), baseline, observed);
+  assert.equal(get(verdict, 'status'), 'stop-ambiguous-in-flight');
+  const serialized = jsonDumps(verdict);
+  assert.ok(!serialized.includes(HOST_SENTINEL));
+  assert.ok(!serialized.includes('resolved_entry'));
 });
 
 // --- Redaction of captured state ------------------------------------------------
@@ -803,6 +1033,33 @@ test('test_cli_plan_and_apply_refusal_for_t3', () => {
   ]);
   assert.equal(applyCode, 1);
   assert.ok(applyErr.includes('agent-led'));
+});
+
+
+test('test_cli_checkout_clients_reject_t3_only_options', () => {
+  const fixture = cliFixture();
+  for (const args of [
+    ['--t3-state', fixture.state],
+    ['--inventory', fixture.inv],
+    ['--t3-scope', 'project'],
+  ]) {
+    const [code, , err] = runCli([
+      'check', '--root', PROJECT, '--clients', 'claude', ...args,
+    ]);
+    assert.equal(code, 2);
+    assert.ok(err.includes('only valid when --clients t3'));
+  }
+});
+
+test('test_cli_t3_requires_state_and_inventory_as_usage_errors', () => {
+  const fixture = cliFixture();
+  const [code, , err] = runCli([
+    'check', '--root', PROJECT, '--clients', 't3',
+    '--machine', fixture.machine,
+  ]);
+  assert.equal(code, 2);
+  assert.ok(err.includes('--t3-state'));
+  assert.ok(err.includes('--inventory'));
 });
 
 test('test_cli_t3_verify_end_to_end_resume', () => {

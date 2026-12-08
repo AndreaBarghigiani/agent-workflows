@@ -95,6 +95,11 @@ function dictSet(mapping: Dict, key: string, value: unknown): void {
   else mapping[key] = value;
 }
 
+function dictDel(mapping: Dict, key: string): void {
+  if (mapping instanceof Map) mapping.delete(key);
+  else delete mapping[key];
+}
+
 function dictKeys(mapping: Dict): string[] {
   return mapping instanceof Map ? [...mapping.keys()] : Object.keys(mapping);
 }
@@ -462,7 +467,7 @@ function redactPlannedEntry(
   if (
     commandRef !== null &&
     command !== null &&
-    commandHasMachinePath(command)
+    (commandHasMachinePath(command) || command.length > 1)
   ) {
     dictSet(redacted, 'command', `<command_ref:${commandRef}>`);
     dictSet(redacted, 'args', []);
@@ -784,7 +789,10 @@ function redactUrl(value: unknown): string | null {
   if (typeof value !== 'string' || !value) return null;
   try {
     const parts = pyUrlsplit(value);
-    if (!parts.scheme) return '<redacted-url>';
+    if (parts.scheme !== 'http' && parts.scheme !== 'https') {
+      return '<redacted-url>';
+    }
+    if (parts.hostname === null || parts.hostname === '') return '<redacted-url>';
     return `${parts.scheme}://<redacted-host>${parts.port === null ? '' : `:${parts.port}`}`;
   } catch {
     return '<redacted-url>';
@@ -793,7 +801,14 @@ function redactUrl(value: unknown): string | null {
 
 function redactCommand(value: unknown): string | null {
   if (typeof value !== 'string' || !value) return null;
-  return value.includes('/') || value.includes('\\') || value.startsWith('~')
+  if (!/^[A-Za-z0-9_./+-]+$/.test(value) || value.startsWith('-')) {
+    return '<redacted-command>';
+  }
+  return value === '.' ||
+    value === '..' ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    value.startsWith('~')
     ? '<redacted-command>'
     : value;
 }
@@ -848,7 +863,7 @@ export function redactedT3Entry(raw: unknown): Dict {
     ['shape', remote ? 'remote' : stdio ? 'stdio' : 'unknown'],
     ['transport', remote ? 'remote' : stdio ? 'stdio' : null],
     ['inspection', remote || stdio ? 'ok' : 'unknown-inspection'],
-    ['enabled', dictGet(entry, 'enabled')],
+    ['enabled', typeof dictGet(entry, 'enabled') === 'boolean' ? dictGet(entry, 'enabled') : null],
     ['url', redactUrl(dictGet(entry, 'url'))],
     ['command', redactCommand(dictGet(entry, 'command'))],
     ['args', Array.isArray(dictGet(entry, 'args')) ? (dictGet(entry, 'args') as unknown[]).length : 0],
@@ -999,7 +1014,7 @@ function classifyT3Service(
     dictSet(
       result,
       'state',
-      translation.unresolvedCredentials.length ? 'unknown-inspection' : 'unknown-inspection',
+      'unknown-inspection',
     );
     diagnostics.push(...translation.unresolvedCredentials);
     limitations.push('the exact T3 connection or credential effect is unresolved; nothing is guessed');
@@ -1351,6 +1366,20 @@ function planT3Block(plan: unknown): Dict {
   return block;
 }
 
+function validHttpEndpoint(value: unknown): value is string {
+  if (typeof value !== 'string' || value === '') return false;
+  try {
+    const parts = pyUrlsplit(value);
+    if (parts.scheme !== 'http' && parts.scheme !== 'https') return false;
+    if (parts.hostname === null || parts.hostname === '') return false;
+    if (parts.username !== null || parts.password !== null) return false;
+    void parts.port;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function writeActions(plan: Dict, machine: Dict | null): Dict[] {
   const actions = dictGetOr(plan, 'actions', []);
   if (!Array.isArray(actions)) throw new ValueError('T3 plan actions are malformed');
@@ -1377,28 +1406,53 @@ function writeActions(plan: Dict, machine: Dict | null): Dict[] {
     }
     const localRef = dictGet(raw, 'local_config_ref');
     const commandRef = dictGet(raw, 'command_ref');
-    if (typeof localRef === 'string' && machine !== null) {
+    if (typeof localRef === 'string') {
+      if (machine === null) {
+        throw new ValueError(
+          `local_config_ref ${pyStrRepr(localRef)} requires the reverified machine input`,
+        );
+      }
       const details = localDetails(machine, localRef);
       const endpoint = details === null ? null : dictGet(details, 'endpoint');
-      if (typeof endpoint !== 'string' || !endpoint) {
+      if (!validHttpEndpoint(endpoint)) {
         throw new ValueError(
-          `machine input no longer resolves local_config_ref ${pyStrRepr(localRef)}`,
+          `machine input no longer resolves local_config_ref ${pyStrRepr(localRef)} ` +
+            'to a valid http(s) endpoint',
+        );
+      }
+      if (dictGet(entry, 'url') !== `<local_config_ref:${localRef}>`) {
+        throw new ValueError(
+          `local_config_ref ${pyStrRepr(localRef)} write entry does not carry its redacted placeholder`,
         );
       }
       dictSet(entry, 'url', endpoint);
     }
-    if (typeof commandRef === 'string' && machine !== null) {
+    if (typeof commandRef === 'string') {
+      if (machine === null) {
+        throw new ValueError(
+          `command_ref ${pyStrRepr(commandRef)} requires the reverified machine input`,
+        );
+      }
       const details = localDetails(machine, commandRef);
       const command = details === null ? null : dictGet(details, 'command');
       const argv = typeof command === 'string' ? [command] : Array.isArray(command) ? command : null;
-      if (argv === null || !argv.length || argv.some((part) => typeof part !== 'string')) {
+      if (argv === null || !argv.length || argv.some((part) => typeof part !== 'string' || part === '')) {
         throw new ValueError(
           `machine input no longer resolves command_ref ${pyStrRepr(commandRef)}`,
         );
       }
-      if (dictGet(entry, 'command') === `<command_ref:${commandRef}>`) {
+      const placeholder = `<command_ref:${commandRef}>`;
+      if (dictGet(entry, 'command') === placeholder) {
         dictSet(entry, 'command', argv[0]);
         dictSet(entry, 'args', argv.slice(1));
+      } else if (
+        dictGet(entry, 'command') !== argv[0] ||
+        !Array.isArray(dictGet(entry, 'args')) ||
+        !sameCanonical(dictGet(entry, 'args'), argv.slice(1))
+      ) {
+        throw new ValueError(
+          `command_ref ${pyStrRepr(commandRef)} write entry does not match the reverified machine input`,
+        );
       }
     }
     const copy = deepCopy(raw) as Dict;
@@ -1457,25 +1511,174 @@ function changedServerNames(expected: Dict, observed: Dict): string[] {
   return sortedStrings(changed);
 }
 
-function copyInputDigestInputs(inputs: {
-  mapping?: unknown;
-  selections?: unknown;
-  machine?: Dict;
-  inventory?: unknown;
-}): Dict {
-  return new Map<string, unknown>([
-    ['mapping', inputs.mapping],
-    ['selections', inputs.selections],
+function publicRecoveryAction(action: Dict): Dict {
+  const copy = deepCopy(action) as Dict;
+  dictDel(copy, 'resolved_entry');
+  return copy;
+}
+
+function validateBoundInputDigests(
+  approval: Dict,
+  inputs: {
+    mapping?: unknown;
+    selections?: unknown;
+    machine?: Dict;
+    inventory?: unknown;
+  },
+  effectiveSelections: unknown,
+  diagnostics: string[],
+): void {
+  const digests = dictGetOr(approval, 'input_digests', null);
+  if (!isDict(digests)) {
+    diagnostics.push('the approved plan does not bind resolution-input digests');
+    return;
+  }
+  const supplied = new Map<string, unknown>([
+    ['mapping', inputs.mapping ?? new Map()],
+    ['selections', effectiveSelections],
     ['machine', inputs.machine],
     ['inventory', inputs.inventory],
   ]);
+  for (const name of ['mapping', 'selections', 'machine', 'inventory']) {
+    const expected = dictGet(digests, name);
+    const actual = dictGet(supplied, name);
+    if (actual === undefined) {
+      diagnostics.push(`resolution input ${name} was not supplied for recovery verification`);
+    } else if (canonicalDigest(actual) !== expected) {
+      diagnostics.push(`resolution input ${name} changed since approval`);
+    }
+  }
+}
+
+function validateApprovedActions(
+  planDict: Dict,
+  recomputed: Dict,
+  diagnostics: string[],
+): Dict[] {
+  const actualActions = dictGetOr(planDict, 'actions', undefined);
+  const expectedActions = dictGetOr(recomputed, 'actions', []);
+  if (!Array.isArray(actualActions) || !Array.isArray(expectedActions)) {
+    diagnostics.push('approved T3 plan actions are malformed');
+    return [];
+  }
+  if (actualActions.length !== expectedActions.length) {
+    diagnostics.push('approved T3 action count differs from deterministic recomputation');
+  }
+  const trusted: Dict[] = [];
+  for (let index = 0; index < expectedActions.length; index += 1) {
+    const expected = expectedActions[index];
+    const actual = actualActions[index];
+    if (!isDict(expected) || !isDict(actual)) {
+      diagnostics.push(`approved T3 action at order ${index} is malformed`);
+      continue;
+    }
+    const service = pyRepr(dictGetOr(expected, 'service', `order ${index}`));
+    if (!dictHas(actual, 'applied') || dictGet(actual, 'applied') !== false) {
+      diagnostics.push(
+        `approved T3 action for ${service} carries an unsupported applied field; ` +
+          'agent-led recovery never trusts applied markers',
+      );
+    }
+    const expectedKind = dictGet(expected, 'action');
+    const hasResolution = dictHas(actual, 'resolution');
+    const resolution = hasResolution ? dictGet(actual, 'resolution') : undefined;
+    let usableResolution: Dict | null = null;
+    if (expectedKind === 'conflict-needs-resolution') {
+      if (!isDict(resolution)) {
+        diagnostics.push(
+          `approved T3 action for ${service} is an unresolved conflict; ` +
+            'recovery cannot continue at the plan boundary',
+        );
+      } else {
+        const keys = sortedStrings(dictKeys(resolution));
+        const kind = dictGet(resolution, 'kind');
+        if (keys.length !== 1 || keys[0] !== 'kind') {
+          diagnostics.push(
+            `approved T3 action for ${service} carries unsupported resolution metadata`,
+          );
+        }
+        if (typeof kind !== 'string' || !ALL_RESOLUTIONS.has(kind)) {
+          diagnostics.push(
+            `approved T3 action for ${service} carries an unsupported resolution kind`,
+          );
+        } else if (keys.length === 1 && keys[0] === 'kind') {
+          usableResolution = resolution;
+        }
+      }
+    } else if (!hasResolution || resolution !== null) {
+      diagnostics.push(
+        `approved T3 action for ${service} carries a resolution outside a conflicted action`,
+      );
+    }
+    const normalized = deepCopy(actual) as Dict;
+    dictSet(normalized, 'resolution', null);
+    dictSet(normalized, 'applied', false);
+    if (!sameCanonical(normalized, expected)) {
+      diagnostics.push(
+        `approved T3 action for ${service} differs from deterministic recomputation`,
+      );
+    }
+    const trustedAction = deepCopy(expected) as Dict;
+    if (usableResolution !== null) {
+      dictSet(trustedAction, 'resolution', deepCopy(usableResolution));
+    }
+    trusted.push(trustedAction);
+  }
+  return trusted;
+}
+
+function validateApprovedPlanArtifact(
+  planDict: Dict,
+  recomputed: Dict,
+  diagnostics: string[],
+): Dict[] {
+  const actualKeys = new Set(dictKeys(planDict));
+  const expectedKeys = dictKeys(recomputed);
+  if (
+    actualKeys.size !== expectedKeys.length ||
+    expectedKeys.some((key) => !actualKeys.has(key))
+  ) {
+    diagnostics.push('approved plan object shape differs from deterministic recomputation');
+  }
+  for (const key of expectedKeys) {
+    if (key === 'confirmed' || key === 'actions' || key === 't3') continue;
+    if (!dictHas(planDict, key)) continue;
+    if (!sameCanonical(dictGet(planDict, key), dictGet(recomputed, key))) {
+      diagnostics.push(
+        `approved plan field '${key}' differs from deterministic recomputation`,
+      );
+    }
+  }
+  const expectedMetadata = dictGet(recomputed, 't3');
+  const actualMetadata = dictGet(planDict, 't3');
+  if (!sameCanonical(actualMetadata, expectedMetadata)) {
+    diagnostics.push('approved T3 metadata differs from deterministic recomputation');
+  }
+  if (isDict(actualMetadata) && isDict(expectedMetadata)) {
+    const actualApproval = dictGet(actualMetadata, 'approval');
+    const expectedApproval = dictGet(expectedMetadata, 'approval');
+    if (isDict(actualApproval) && isDict(expectedApproval)) {
+      if (
+        dictGet(actualApproval, 'ordered_actions_digest') !==
+        dictGet(expectedApproval, 'ordered_actions_digest')
+      ) {
+        diagnostics.push(
+          'approved ordered actions digest differs from deterministic recomputation',
+        );
+      }
+    }
+  }
+  return validateApprovedActions(planDict, recomputed, diagnostics);
 }
 
 /**
  * Offline observable-prefix recovery verification for an interrupted agent-led
- * T3 apply. The function writes nothing and never calls T3. It verifies the
- * original approval artifact, identity/access evidence, resolution inputs and
- * both scope maps before deciding whether an exact confirmed prefix exists.
+ * T3 apply. The function writes nothing and never calls T3. It recomputes the
+ * deterministic reviewed plan from the baseline capture and the exact bound
+ * inputs, accepts only the documented owner-editable fields (`confirmed` and a
+ * kind-only conflict `resolution`), and compares both scope maps before
+ * deciding whether an exact confirmed prefix exists. Public verdict actions
+ * stay redacted; resolved local payloads are used only inside the comparison.
  */
 export function verifyT3Recovery(
   plan: unknown,
@@ -1520,36 +1723,93 @@ export function verifyT3Recovery(
   if (t3BaselineDigest(baseline, root, scope) !== dictGet(approval, 'baseline_digest')) {
     diagnostics.push('the supplied baseline input does not match the approved baseline digest');
   }
-  const digests = dictGetOr(approval, 'input_digests', null);
-  if (!isDict(digests)) {
-    diagnostics.push('the approved plan does not bind resolution-input digests');
-  } else {
-    const supplied = copyInputDigestInputs(inputs);
-    for (const name of ['mapping', 'selections', 'machine', 'inventory']) {
-      const expected = dictGet(digests, name);
-      const actual = dictGet(supplied, name);
-      if (actual === undefined) {
-        diagnostics.push(`resolution input ${name} was not supplied for recovery verification`);
-      } else if (canonicalDigest(actual) !== expected) {
-        diagnostics.push(`resolution input ${name} changed since approval`);
+
+  for (const [name, value] of [
+    ['mapping', inputs.mapping],
+    ['machine', inputs.machine],
+    ['inventory', inputs.inventory],
+  ] as Array<[string, unknown]>) {
+    if (value === undefined) {
+      diagnostics.push(`resolution input ${name} was not supplied for recovery verification`);
+    }
+  }
+
+  let recomputed: Dict | null = null;
+  if (
+    inputs.mapping !== undefined &&
+    inputs.machine !== undefined &&
+    inputs.inventory !== undefined
+  ) {
+    try {
+      recomputed = buildT3Plan(root, inputs.mapping, inputs.selections, {
+        machine: inputs.machine,
+        state: baseline,
+        inventory: inputs.inventory,
+        scope,
+      });
+    } catch (error) {
+      if ((error as Error)?.name !== 'ValueError') throw error;
+      diagnostics.push('bound inputs cannot deterministically recompute the approved T3 plan');
+    }
+  }
+
+  let trustedActions: Dict[] = [];
+  if (recomputed !== null) {
+    trustedActions = validateApprovedPlanArtifact(planDict, recomputed, diagnostics);
+    const effectiveSelections =
+      inputs.selections === undefined
+        ? dictGet(recomputed, 'selections')
+        : inputs.selections;
+    validateBoundInputDigests(approval, inputs, effectiveSelections, diagnostics);
+  }
+
+  let writes: Dict[] = [];
+  if (!diagnostics.length && recomputed !== null) {
+    const trustedPlan = deepCopy(recomputed) as Dict;
+    dictSet(trustedPlan, 'actions', trustedActions);
+    try {
+      writes = writeActions(trustedPlan, inputs.machine ?? null);
+    } catch (error) {
+      if ((error as Error)?.name !== 'ValueError') throw error;
+      diagnostics.push(
+        'confirmed T3 writes cannot be privately resolved from the reverified bound inputs',
+      );
+    }
+    for (const action of trustedActions) {
+      const prerequisites = dictGetOr(action, 'prerequisites', []);
+      const machinePrerequisites = Array.isArray(prerequisites)
+        ? prerequisites.filter(
+            (item) => typeof item === 'string' && item.endsWith('(machine descriptor)'),
+          )
+        : [];
+      if (machinePrerequisites.length) {
+        diagnostics.push(
+          `confirmed T3 action for ${pyStrRepr(dictGet(action, 'service') as string)} ` +
+            'has unmet machine prerequisites; recovery cannot resume',
+        );
+      }
+      if (dictGet(action, 'action') === 'unsupported') {
+        diagnostics.push(
+          `confirmed T3 action for ${pyStrRepr(dictGet(action, 'service') as string)} ` +
+            'is unsupported; recovery cannot treat the plan as complete',
+        );
       }
     }
   }
-  let writes: Dict[] = [];
-  if (!diagnostics.length) {
-    writes = writeActions(planDict, inputs.machine ?? null);
-  }
+
   const observedNow = observedScopes(observed);
   let exactPrefix = -1;
-  for (let count = 0; count <= writes.length; count += 1) {
-    const expected = scopesAfterWrites(baseline, writes, count, scope);
-    if (sameCanonical(expected, observedNow)) {
-      exactPrefix = count;
-      break;
+  if (!diagnostics.length) {
+    for (let count = 0; count <= writes.length; count += 1) {
+      const expected = scopesAfterWrites(baseline, writes, count, scope);
+      if (sameCanonical(expected, observedNow)) {
+        exactPrefix = count;
+        break;
+      }
     }
   }
   let ambiguous: Dict | null = null;
-  if (exactPrefix < 0 && writes.length) {
+  if (!diagnostics.length && exactPrefix < 0 && writes.length) {
     for (let count = 0; count < writes.length; count += 1) {
       const expected = scopesAfterWrites(baseline, writes, count, scope);
       const changed = changedServerNames(expected, observedNow);
@@ -1565,7 +1825,9 @@ export function verifyT3Recovery(
   else if (exactPrefix === writes.length) status = 'complete';
   else if (exactPrefix >= 0) status = 'resume';
   else if (ambiguous !== null) status = 'stop-ambiguous-in-flight';
-  const remaining = exactPrefix >= 0 ? writes.slice(exactPrefix) : [];
+  const publicWrites = writes.map(publicRecoveryAction);
+  const remaining =
+    !diagnostics.length && exactPrefix >= 0 ? publicWrites.slice(exactPrefix) : [];
   return new Map<string, unknown>([
     ['kind', 't3-recovery-verdict'],
     ['version', 1],
@@ -1573,7 +1835,7 @@ export function verifyT3Recovery(
     ['confirmed_prefix', exactPrefix < 0 ? null : exactPrefix],
     ['write_actions', writes.length],
     ['remaining_actions', remaining],
-    ['ambiguous_action', ambiguous],
+    ['ambiguous_action', ambiguous === null ? null : publicRecoveryAction(ambiguous)],
     ['diagnostics', diagnostics],
     ['scopes_checked', ['project', 'environment']],
     ['notes', [
