@@ -31,7 +31,7 @@ session.
 | --- | --- | --- | --- | --- |
 | `basic-memory` | project | remote `local_config_ref` pointing at `$XDG_CONFIG_HOME/agent-workflows/memory-connection.toml` | Checkout clients need no recipe-specific launch arguments. | Activation declares the project requirement only. Profile routing, project identity, schema and upstream skill setup remain owned by `setup-basic-memory`. |
 | `polypane` | personal | stdio `<executable> --mcp` plus per-client arguments | Claude Code uses `--client=claude-code` from issue-supplied vendor-dialog evidence. Linux `/opt/Polypane/polypane` and the documented macOS/Windows install locations are detection hints. | Codex, OpenCode and Antigravity client IDs are pending because the public documentation does not expose those exact `--client` values. An owner-supplied value must match `--client=<id>`; it is not inferred. |
-| `paper` | personal | default stdio `<paper-cli> mcp`; alternate activation `remote` uses OAuth `https://mcp.paper.design` | Codex, OpenCode and Antigravity have vendor-documented stdio shapes with no extra per-client arguments. For the remote activation, the deferred `t3` machine-local target is ready. | Paper Desktop installs the CLI at a machine-specific path and the documentation tells the owner to copy that path, so detection cannot assume a fixed location. Claude stdio remains pending because Paper documents a one-click plugin/extension rather than the raw generated checkout entry. Checkout-client remote snippets are pending and are not guessed. T3 project settings application remains deferred to issue #23; the remote selection is persisted only in the machine-local file. |
+| `paper` | personal | default stdio `<paper-cli> mcp`; alternate activation `remote` uses OAuth `https://mcp.paper.design` | Codex, OpenCode and Antigravity have vendor-documented stdio shapes with no extra per-client arguments. For the remote activation, the `t3` machine-local target is ready. | Paper Desktop installs the CLI at a machine-specific path and the documentation tells the owner to copy that path, so detection cannot assume a fixed location. Claude stdio remains pending because Paper documents a one-click plugin/extension rather than the raw generated checkout entry. Checkout-client remote snippets are pending and are not guessed. Catalog activation persists the remote selection in the machine-local file. Reviewed T3 actions use the agent-led workflow. |
 
 Vendor install and guidance links are reported for owner action. They are never
 followed as installation instructions by the helper.
@@ -125,9 +125,9 @@ Activation outcomes are bounded:
 - A declined recipe records only `{ "disposition": "declined" }` under the
   schema-v3 `catalog` section of `mcp-selections.json`.
 - Native client configuration, approval entries and T3 project settings are not
-  written by catalog activation. They still require the normal reviewed
-  `configure-mcp plan` / `apply` sequence, and the deferred T3 target remains
-  owned by issue #23.
+  written by catalog activation. Native configuration and approvals use the
+  reviewed `configure-mcp plan` / `apply` sequence. A selected T3 target uses
+  `configure-mcp plan --clients t3` followed by the reviewed agent-led T3 workflow.
 
 If the manifest write succeeds and the selections write fails, remove the
 already-declared project recipe from the decisions and review a fresh preview

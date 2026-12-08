@@ -29,7 +29,7 @@ Schema version 3 is a JSON object with exactly these fields:
 
 `additionalProperties` is false at every level so later tools cannot hide
 unreviewed state in the file. Versions 1 and 2 remain readable for existing
-machine files. Version 2 added remote personal services and the deferred `t3`
+machine files. Version 2 added remote personal services and the `t3`
 selection target. Version 3 adds catalog recipe dispositions. A future
 incompatible shape requires a new `version` and reader support.
 

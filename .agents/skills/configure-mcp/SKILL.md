@@ -232,8 +232,9 @@ machine-local selections file, and a decline updates only that file's schema-v3
 personal selection is written and the recipe remains offerable. Native client
 configuration is not written by activation. Continue through the normal
 selection/mapping, redacted `plan`, owner review and confirmed `apply` sequence
-below. The deferred T3 target is persisted and reported but no T3 project
-settings are written.
+below for native clients. For a selected T3 target, activation records the
+choice in the machine-local file. Continue with `plan --clients t3` and the
+agent-led T3 workflow below.
 
 ## Authorized setup
 

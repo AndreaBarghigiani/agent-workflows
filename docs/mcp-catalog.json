@@ -181,7 +181,7 @@
         "Paper's MCP documentation says the current local setup uses the Paper CLI as a stdio bridge (`paper mcp`) for Codex, OpenCode and Antigravity.",
         "The older loopback HTTP endpoint is documented only as a compatibility path and is not used by this recipe.",
         "Paper's remote MCP documentation gives `https://mcp.paper.design` and says the agent asks the owner to sign in to finish connecting.",
-        "Only the deferred T3 target is ready for the remote activation; no checkout-client remote snippets are guessed."
+        "Only the T3 target is ready for the remote activation; no checkout-client remote snippets are guessed."
       ],
       "alternate_activations": {
         "remote": {
@@ -212,7 +212,7 @@
             "t3": {
               "status": "ready",
               "args": [],
-              "evidence": "Paper documents the hosted endpoint `https://mcp.paper.design` and browser sign-in; T3 project application remains the deferred machine-local target owned by issue #23."
+              "evidence": "Paper documents the hosted endpoint `https://mcp.paper.design` and browser sign-in; Catalog activation records the machine-local T3 selection for subsequent agent-led T3 planning."
             }
           },
           "detection": {
