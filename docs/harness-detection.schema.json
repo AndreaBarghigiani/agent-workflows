@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness detection report",
+  "description": "Versioned, redacted output of scripts/harness_detect.ts. The report describes whether supported and unsupported MCP client harnesses are installed on a machine and where their known configuration locations live. Paths are symbolic or repo-relative; raw home directories, project roots, environment-derived directory values, arbitrary PATH entries and T3 Antigravity instance hashes never appear. additionalProperties is false at every object level.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "harness-detection",
+      "description": "Report contract identity."
+    },
+    "version": {
+      "const": 1,
+      "description": "Report contract version."
+    },
+    "platform": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Node platform identifier that was inspected or declined."
+        },
+        "status": {
+          "enum": ["known", "unknown-inspection"],
+          "description": "known for linux and darwin; unknown-inspection for every other platform."
+        }
+      },
+      "required": ["id", "status"],
+      "additionalProperties": false
+    },
+    "harnesses": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/harness" },
+      "description": "All supported harnesses on known platforms, plus detected unsupported harnesses. On unknown platforms only the supported harness placeholders are present, each marked unknown-inspection."
+    },
+    "probed_unsupported": {
+      "type": "array",
+      "items": {
+        "enum": ["cursor", "devin", "grok", "jetbrains", "zed"]
+      },
+      "description": "Unsupported harness ids probed on a known platform. Empty when the platform is unknown."
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Redacted report-level notes, including unknown-platform inspection notes."
+    }
+  },
+  "required": ["kind", "version", "platform", "harnesses", "probed_unsupported", "notes"],
+  "additionalProperties": false,
+  "$defs": {
+    "harness": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "enum": [
+            "claude",
+            "codex",
+            "opencode",
+            "antigravity",
+            "cursor",
+            "devin",
+            "grok",
+            "jetbrains",
+            "zed"
+          ],
+          "description": "Stable harness identifier."
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable harness name."
+        },
+        "support": {
+          "enum": ["supported", "unsupported", "unknown-inspection"],
+          "description": "Whether this toolkit has a supported MCP translator and verified checkout configuration path, or whether support could not be inspected."
+        },
+        "presence": {
+          "enum": ["detected", "absent", "unknown-inspection"],
+          "description": "Whether executable or configuration evidence was detected. Never absent on an unknown platform."
+        },
+        "mcp_translator": {
+          "enum": ["supported", "unsupported"],
+          "description": "Whether this toolkit can translate MCP registrations for the harness."
+        },
+        "checkout_config_verified": {
+          "type": "boolean",
+          "description": "Whether the project-checkout MCP configuration path is verified by this toolkit."
+        },
+        "executable": { "$ref": "#/$defs/executable" },
+        "config_locations": { "$ref": "#/$defs/configLocations" },
+        "notes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Redacted harness-specific notes."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "support",
+        "presence",
+        "mcp_translator",
+        "checkout_config_verified",
+        "executable",
+        "config_locations",
+        "notes"
+      ],
+      "additionalProperties": false
+    },
+    "executable": {
+      "type": "object",
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Executable names probed, in order."
+        },
+        "found": {
+          "type": ["boolean", "null"],
+          "description": "true when an executable regular file was found on PATH, false when probing completed without one, null when inspection did not run."
+        },
+        "command": {
+          "type": ["string", "null"],
+          "description": "The candidate name found, or null."
+        },
+        "path": {
+          "type": ["string", "null"],
+          "description": "Redacted executable path, or null. Standard OS binary directories may appear literally; arbitrary PATH entries are reduced to <PATH>/<command>."
+        }
+      },
+      "required": ["candidates", "found", "command", "path"],
+      "additionalProperties": false
+    },
+    "configLocations": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/configLocation" },
+          "description": "Repo-relative project-scope configuration probes."
+        },
+        "user": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/configLocation" },
+          "description": "Symbolically redacted user-scope configuration probes."
+        }
+      },
+      "required": ["project", "user"],
+      "additionalProperties": false
+    },
+    "configLocation": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Redacted path: repo-relative for project scope, or prefixed by ~, $XDG_CONFIG_HOME, $CLAUDE_CONFIG_DIR, $CODEX_HOME or $OPENCODE_CONFIG for user scope. T3 Antigravity instance names are placeholders."
+        },
+        "kind": {
+          "enum": ["file", "directory"],
+          "description": "Expected filesystem entry kind."
+        },
+        "exists": {
+          "type": "boolean",
+          "description": "Whether the path exists with the expected kind after following symlinks."
+        }
+      },
+      "required": ["path", "kind", "exists"],
+      "additionalProperties": false
+    }
+  }
+}

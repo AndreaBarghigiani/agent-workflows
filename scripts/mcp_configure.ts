@@ -89,6 +89,7 @@ import {
   pyJsonLoads,
 } from './lib/pyloads.ts';
 import { ANTIGRAVITY_DESTINATION, ANTIGRAVITY_SETUP } from './lib/antigravity_setup.ts';
+import { detectHarnesses, formatHarnessSummary } from './harness_detect.ts';
 import { readText } from './lib/pyio.ts';
 import {
   AttributeError,
@@ -5211,7 +5212,7 @@ function jsonFile(path: string, what: string): unknown {
 }
 
 const PROG = 'agent-workflows.ts mcp_configure';
-const USAGE = `usage: ${PROG} [-h] {check,plan,apply} ...`;
+const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses} ...`;
 const CHECK_USAGE =
   `usage: ${PROG} check [-h] [--root ROOT] [--clients CLIENTS]\n` +
   '                              [--mapping MAPPING] [--machine MACHINE]';
@@ -5221,10 +5222,13 @@ const PLAN_USAGE =
   '                             [--selections SELECTIONS] [--out OUT]';
 const APPLY_USAGE =
   `usage: ${PROG} apply [-h] --plan PLAN_FILE [--confirm]`;
+const HARNESSES_USAGE =
+  `usage: ${PROG} harnesses [-h] [--root ROOT] [--format {json,summary}]`;
 const USAGES: Record<string, string> = {
   check: CHECK_USAGE,
   plan: PLAN_USAGE,
   apply: APPLY_USAGE,
+  harnesses: HARNESSES_USAGE,
 };
 
 /** Raised to unwind `parser.error`/`--help` through `main`. */
@@ -5251,10 +5255,11 @@ const TOP_HELP =
   "is read-only; 'plan' emits an unconfirmed redacted plan; 'apply' executes only\n" +
   'a plan the owner confirmed.\n\n' +
   'positional arguments:\n' +
-  '  {check,plan,apply}\n' +
+  '  {check,plan,apply,harnesses}\n' +
   '    check             print the redacted classification report; writes nothing\n' +
   '    plan              emit a redacted, unconfirmed plan for owner review\n' +
-  '    apply             execute a confirmed plan file; refuses otherwise\n\n' +
+  '    apply             execute a confirmed plan file; refuses otherwise\n' +
+  '    harnesses         detect installed MCP client harnesses; writes nothing\n\n' +
   'options:\n' +
   '  -h, --help          show this help message and exit\n';
 
@@ -5285,6 +5290,16 @@ const PLAN_HELP =
   '                        every declared service\n' +
   '  --out OUT             write the plan to this file instead of stdout\n';
 
+const HARNESSES_HELP =
+  `${HARNESSES_USAGE}\n\n` +
+  'Detect installed MCP client harnesses and print a redacted, versioned report.\n' +
+  'The probe is read-only: it inspects executable candidates on PATH and known\n' +
+  'project/user configuration locations, never writes and never launches them.\n\n' +
+  'options:\n' +
+  '  -h, --help              show this help message and exit\n' +
+  '  --root ROOT             project checkout root (default: .)\n' +
+  '  --format {json,summary} output format (default: json)\n';
+
 const APPLY_HELP =
   `${APPLY_USAGE}\n\n` +
   'options:\n' +
@@ -5297,6 +5312,7 @@ function cliHelp(command: string | null): string {
   if (command === 'check') return CHECK_HELP;
   if (command === 'plan') return PLAN_HELP;
   if (command === 'apply') return APPLY_HELP;
+  if (command === 'harnesses') return HARNESSES_HELP;
   return TOP_HELP;
 }
 
@@ -5327,10 +5343,16 @@ const APPLY_OPTIONS: OptionSpec[] = [
   { names: ['--plan'], dest: 'plan_file', takesValue: true },
   { names: ['--confirm'], dest: 'confirm', takesValue: false },
 ];
+const HARNESSES_OPTIONS: OptionSpec[] = [
+  { names: ['-h', '--help'], dest: 'help', takesValue: false },
+  { names: ['--root'], dest: 'root', takesValue: true },
+  { names: ['--format'], dest: 'format', takesValue: true },
+];
 const COMMAND_OPTIONS: Record<string, OptionSpec[]> = {
   check: CHECK_OPTIONS,
   plan: PLAN_OPTIONS,
   apply: APPLY_OPTIONS,
+  harnesses: HARNESSES_OPTIONS,
 };
 
 /**
@@ -5533,7 +5555,7 @@ function runMain(argv: string[]): number {
       USAGE,
       PROG,
       `argument command: invalid choice: ${pyStrRepr(command)}` +
-        ' (choose from check, plan, apply)',
+        ' (choose from check, plan, apply, harnesses)',
     );
   }
   const usage = USAGES[command];
@@ -5569,6 +5591,23 @@ function runMain(argv: string[]): number {
     );
   }
   try {
+    if (command === 'harnesses') {
+      const format = (values['format'] as string | undefined) ?? 'json';
+      if (format !== 'json' && format !== 'summary') {
+        parserError(
+          usage,
+          prog,
+          `argument --format: invalid choice: ${pyStrRepr(format)}` +
+            ' (choose from json, summary)',
+        );
+      }
+      const report = detectHarnesses({
+        root: (values['root'] as string | undefined) ?? '.',
+      });
+      if (format === 'json') process.stdout.write(`${jsonDumps(report)}\n`);
+      else process.stdout.write(formatHarnessSummary(report));
+      return 0;
+    }
     if (command === 'check') {
       const report = assess(
         (values['root'] as string | undefined) ?? '.',
