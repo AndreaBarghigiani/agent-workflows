@@ -166,7 +166,9 @@ Adoption is bounded:
    the manifest and machine-local selections outcomes. Without `--confirm` it
    writes nothing.
 3. Only after the owner reviews that diff and explicitly confirms does the
-   harness rerun the same command with `--confirm`. Confirmed entries are
+   harness rerun the same command with `--confirm --preview-digest DIGEST`,
+   using the digest printed by the reviewed preview. Changed previews require
+   a new review. Confirmed entries are
    written to a missing `.agents/mcp-requirements.json`; declined entries update
    only `mcp-selections.json` outside the checkout.
 

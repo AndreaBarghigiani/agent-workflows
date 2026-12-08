@@ -390,7 +390,7 @@ test('CLI --confirm writes the reviewed preview and a selections path inside che
   const key = selectionKey('claude', 'private_service');
   writeFileSync(inventoryPath, JSON.stringify(inv));
   writeFileSync(decisionsPath, JSON.stringify(decisions([{ key }], [])));
-  const confirmed = spawnSync(process.execPath, [
+  const args = [
     SCRIPT,
     'adopt-manifest',
     '--root',
@@ -401,8 +401,18 @@ test('CLI --confirm writes the reviewed preview and a selections path inside che
     decisionsPath,
     '--selections-file',
     selectionsPath,
-    '--confirm',
-  ], { encoding: 'utf8' });
+  ];
+  const run = (...extra: string[]) => spawnSync(process.execPath, [...args, ...extra], { encoding: 'utf8' });
+  const preview = run();
+  assert.equal(preview.status, 0, preview.stderr);
+  const digest = JSON.parse(preview.stdout).preview_digest;
+  assert.equal(run('--confirm').status, 1);
+  writeFileSync(decisionsPath, JSON.stringify(decisions([], [])));
+  assert.equal(run('--confirm', '--preview-digest', digest).status, 1);
+  assert.equal(existsSync(join(root, requirements.MANIFEST)), false);
+  assert.equal(existsSync(selectionsPath), false);
+  writeFileSync(decisionsPath, JSON.stringify(decisions([{ key }], [])));
+  const confirmed = run('--confirm', '--preview-digest', digest);
   assert.equal(confirmed.status, 0, confirmed.stderr);
   assert.equal(existsSync(join(root, requirements.MANIFEST)), true);
   const outcome = JSON.parse(confirmed.stdout) as Record<string, unknown>;
@@ -424,12 +434,12 @@ test('CLI --confirm writes the reviewed preview and a selections path inside che
     '--decisions',
     insideDecisions,
     '--selections-file',
-    join(insideRoot, 'mcp-selections.json'),
+    join(insideRoot, '..hidden', 'mcp-selections.json'),
     '--confirm',
   ], { encoding: 'utf8' });
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /outside every checkout/);
-  assert.equal(existsSync(join(insideRoot, 'mcp-selections.json')), false);
+  assert.equal(existsSync(join(insideRoot, '..hidden', 'mcp-selections.json')), false);
 });
 
 test('check discovers inventory itself in a synthetic fake home and excludes user scope', () => {

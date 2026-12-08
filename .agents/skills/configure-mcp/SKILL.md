@@ -131,7 +131,9 @@ node bin/agent-workflows.ts mcp_configure adopt-manifest --root . \
 ```
 
 That command writes nothing. Only after explicit owner confirmation of those
-exact diffs rerun it with `--confirm`. Confirmed entries alone are written to
+exact diffs rerun it with `--confirm --preview-digest DIGEST`, using the
+`preview_digest` from the reviewed output. If the preview changed, show the
+new diff and obtain confirmation again. Confirmed entries alone are written to
 the missing manifest; declined entries update the machine-local selections file
 at `$XDG_CONFIG_HOME/agent-workflows/mcp-selections.json` (`~/.config/...` by
 default), never a file inside the checkout. The schema and ownership contract

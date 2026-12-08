@@ -70,6 +70,8 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
+  mkdirSync,
+  rmdirSync,
   realpathSync,
   statSync,
   writeFileSync,
@@ -5307,7 +5309,7 @@ const ADOPT_MANIFEST_USAGE =
   `usage: ${PROG} adopt-manifest [-h] [--root ROOT] --inventory INVENTORY\n` +
   '                                      --decisions DECISIONS\n' +
   '                                      [--selections-file SELECTIONS_FILE]\n' +
-  '                                      [--confirm]';
+  '                                      [--confirm --preview-digest DIGEST]';
 const USAGES: Record<string, string> = {
   check: CHECK_USAGE,
   plan: PLAN_USAGE,
@@ -5432,7 +5434,8 @@ const ADOPT_MANIFEST_HELP =
   '                       machine-local mcp-selections.json override (tests or\n' +
   '                       reviewed nonstandard layouts); defaults to the user\n' +
   '                       configuration location outside every checkout\n' +
-  '  --confirm            write only after the owner reviewed the preview diff\n';
+  '  --confirm            write only after the owner reviewed the preview diff\n' +
+  '  --preview-digest DIGEST  digest printed by the reviewed preview (required with --confirm)\n';
 
 function cliHelp(command: string | null): string {
   if (command === 'check') return CHECK_HELP;
@@ -5489,6 +5492,7 @@ const ADOPT_MANIFEST_OPTIONS: OptionSpec[] = [
   { names: ['--inventory'], dest: 'inventory', takesValue: true },
   { names: ['--decisions'], dest: 'decisions', takesValue: true },
   { names: ['--selections-file'], dest: 'selections_file', takesValue: true },
+  { names: ['--preview-digest'], dest: 'preview_digest', takesValue: true },
   { names: ['--confirm'], dest: 'confirm', takesValue: false },
 ];
 const COMMAND_OPTIONS: Record<string, OptionSpec[]> = {
@@ -5827,17 +5831,42 @@ function runMain(argv: string[]): number {
         (values['selections_file'] as string | undefined) ??
         defaultSelectionsPath();
       assertOutsideCheckout(root, selectionsPath);
+      const selections = readSelections(selectionsPath);
       const preview = buildManifestAdoption({
         root,
         inventory: jsonFile(values['inventory'] as string, 'inventory'),
         decisions: jsonFile(values['decisions'] as string, 'adoption decisions'),
-        selections: readSelections(selectionsPath),
+        selections,
       });
+      const previewDigest = 'sha256:' + createHash('sha256')
+        .update(jsonDumps([resolve(root), resolve(selectionsPath), preview]))
+        .digest('hex');
       if (values['confirm'] !== true) {
-        process.stdout.write(`${jsonDumps(preview)}\n`);
+        process.stdout.write(`${jsonDumps({ ...preview, preview_digest: previewDigest })}\n`);
         return 0;
       }
-      const outcome = applyManifestAdoption(preview, { root, selectionsPath });
+      if (values['preview_digest'] !== previewDigest) {
+        throw new ValueError(
+          'confirmation requires the digest of the reviewed preview; regenerate and review the diff before applying',
+        );
+      }
+      const apply = () => applyManifestAdoption(preview, { root, selectionsPath });
+      let outcome;
+      if (preview.selections.json_diff.length) {
+        const lock = `${selectionsPath}.lock`;
+        mkdirSync(dirname(lock), { recursive: true });
+        mkdirSync(lock);
+        try {
+          if (jsonDumps(readSelections(selectionsPath)) !== jsonDumps(selections)) {
+            throw new ValueError('machine selections changed since preview; review a fresh diff before applying');
+          }
+          outcome = apply();
+        } finally {
+          rmdirSync(lock);
+        }
+      } else {
+        outcome = apply();
+      }
       process.stdout.write(`${jsonDumps(outcome)}\n`);
       return 0;
     }

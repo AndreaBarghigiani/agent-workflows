@@ -608,7 +608,7 @@ export function buildManifestAdoption(options: {
   inventory: unknown;
   decisions: unknown;
   selections: unknown;
-}): JsonObject {
+}) {
   const root = resolve(options.root);
   const inventory = parseInventory(options.inventory);
   const decisions = parseAdoptionDecisions(options.decisions);
@@ -757,7 +757,7 @@ export function applyManifestAdoption(previewInput: unknown, options: {
         `${mcpRequirements.MANIFEST} appeared after the preview; refusing the whole adoption rather than overwriting it`,
       );
     }
-    atomicWrite(manifestPath, `${pyJson(manifest.document, 2)}\n`);
+    atomicWrite(manifestPath, `${pyJson(manifest.document, 2)}\n`, { createOnly: true });
     written.push(mcpRequirements.MANIFEST);
   }
   const selectionDiff = isObject(preview.selections) && Array.isArray(preview.selections.json_diff)

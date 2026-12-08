@@ -12,7 +12,7 @@
  */
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { atomicWrite } from './lib/atomic.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { readText } from './lib/pyio.ts';
@@ -295,7 +295,7 @@ export function assertOutsideCheckout(root: string, path: string): void {
   const resolvedRoot = canonicalPath(root);
   const resolvedPath = canonicalPath(path);
   const inside = relative(resolvedRoot, resolvedPath);
-  if (inside === '' || (!inside.startsWith('..') && !isAbsolute(inside))) {
+  if (inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) {
     throw new ValueError(
       `MCP selections file ${path} is inside the checkout; it must stay machine-local outside every checkout`,
     );
