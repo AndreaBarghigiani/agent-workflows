@@ -2196,6 +2196,12 @@ function missingExecutable(command: string[] | null, machine: Dict): boolean {
   );
 }
 
+function executableDiagnosticLabel(executable: string): string {
+  return /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(executable)
+    ? `executable ${pyStrRepr(executable)}`
+    : 'the configured executable';
+}
+
 /** Credential names the service or entry carries (names only). */
 function authMaterial(
   entry: InspectEntry,
@@ -2500,7 +2506,7 @@ function applyEntry(
     if (missingExecutable(entry.command, machine)) {
       dictSet(result, 'state', 'missing-executable');
       (dictGet(result, 'diagnostics') as string[]).push(
-        `executable ${pyStrRepr((entry.command as string[])[0])} does not` +
+        `${executableDiagnosticLabel((entry.command as string[])[0])} does not` +
           ' resolve on this machine (machine descriptor); install it' +
           ' before relying on the registration',
       );
@@ -2682,7 +2688,7 @@ function unregistered(
       (dictGet(result, 'diagnostics') as string[]).push(
         dictGet(service, 'layer') === 'personal'
           ? 'personal stdio executable does not resolve on this machine'
-          : `executable ${pyStrRepr((command as string[])[0])} does not` +
+          : `${executableDiagnosticLabel((command as string[])[0])} does not` +
             ' resolve on this machine (machine descriptor); a' +
             ' prerequisite, not a configuration edit',
       );
@@ -3957,7 +3963,7 @@ function translate(
   }
   if (missingExecutable(command, machine)) {
     prerequisites.push(
-      `executable ${pyStrRepr(command[0])} does not resolve on this` +
+      `${executableDiagnosticLabel(command[0])} does not resolve on this` +
         ' machine (machine descriptor); install it before relying on' +
         ' the registration',
     );
@@ -3990,7 +3996,7 @@ function entryPrerequisites(
     missingExecutable(entry.command, machine)
   ) {
     prerequisites.push(
-      `executable ${pyStrRepr((entry.command as string[])[0])} does not` +
+      `${executableDiagnosticLabel((entry.command as string[])[0])} does not` +
         ' resolve on this machine (machine descriptor)',
     );
   }
