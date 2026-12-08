@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MCP registration discovery report",
+  "description": "Versioned, redacted output of scripts/mcp_discover.ts. The report inventories MCP registrations in project and user configuration without credential values, command arguments, URL userinfo, query strings or private endpoint hostnames. additionalProperties is false at every object level defined by this contract.",
+  "type": "object",
+  "properties": {
+    "kind": { "const": "mcp-discovery" },
+    "version": { "const": 1 },
+    "clients": {
+      "type": "array",
+      "items": { "enum": ["claude", "codex", "opencode", "antigravity"] },
+      "description": "Supported clients detected by harness detection and therefore inspected."
+    },
+    "harness_detection": {
+      "type": "object",
+      "description": "The redacted harness-detection v1 report that selected the inspected clients."
+    },
+    "sources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/source" }
+    },
+    "registrations": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/registration" }
+    },
+    "machine": { "$ref": "#/$defs/machine" },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": [
+    "kind",
+    "version",
+    "clients",
+    "harness_detection",
+    "sources",
+    "registrations",
+    "machine",
+    "notes"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "source": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^source-[0-9]+$" },
+        "client": { "enum": ["claude", "codex", "opencode", "antigravity"] },
+        "scope": { "enum": ["project", "user", "checkout-local"] },
+        "path": { "type": "string" },
+        "storage": { "enum": ["checkout", "user"] },
+        "checkout_specific": { "type": "boolean" },
+        "section": { "type": ["string", "null"] },
+        "inspection": { "enum": ["ok", "unknown-inspection"] },
+        "diagnostics": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "required": [
+        "id",
+        "client",
+        "scope",
+        "path",
+        "storage",
+        "checkout_specific",
+        "section",
+        "inspection",
+        "diagnostics"
+      ],
+      "additionalProperties": false
+    },
+    "registration": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "client": { "enum": ["claude", "codex", "opencode", "antigravity"] },
+        "scope": { "enum": ["project", "user", "checkout-local"] },
+        "source": { "type": "string", "pattern": "^source-[0-9]+$" },
+        "transport": { "type": ["string", "null"] },
+        "disabled": { "type": ["boolean", "null"] },
+        "inspection": { "enum": ["ok", "unsupported", "unknown-inspection"] },
+        "endpoint": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/endpoint" }
+          ]
+        },
+        "command": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/command" }
+          ]
+        },
+        "env_names": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "env_refs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/envPresence" }
+        },
+        "credential_names": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/envPresence" }
+        },
+        "header_names": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "literal_values": { "type": "integer", "minimum": 0 },
+        "shadowed": { "type": ["boolean", "null"] },
+        "shadowing": { "$ref": "#/$defs/shadowing" },
+        "notes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "required": [
+        "name",
+        "client",
+        "scope",
+        "source",
+        "transport",
+        "disabled",
+        "inspection",
+        "endpoint",
+        "command",
+        "env_names",
+        "env_refs",
+        "credential_names",
+        "header_names",
+        "literal_values",
+        "shadowed",
+        "shadowing",
+        "notes"
+      ],
+      "additionalProperties": false
+    },
+    "endpoint": {
+      "type": "object",
+      "properties": {
+        "scheme": { "type": ["string", "null"] },
+        "host": {
+          "type": ["string", "null"],
+          "description": "Public hostname only. Private, loopback, link-local and unknown hosts are null."
+        },
+        "host_class": { "enum": ["public", "private", "loopback", "link-local", "unknown"] },
+        "port": { "type": ["integer", "null"] },
+        "host_redacted": { "type": "boolean" },
+        "userinfo_redacted": { "type": "boolean" },
+        "path_redacted": { "type": "boolean" },
+        "query_redacted": { "type": "boolean" },
+        "fragment_redacted": { "type": "boolean" }
+      },
+      "required": [
+        "scheme",
+        "host",
+        "host_class",
+        "port",
+        "host_redacted",
+        "userinfo_redacted",
+        "path_redacted",
+        "query_redacted",
+        "fragment_redacted"
+      ],
+      "additionalProperties": false
+    },
+    "command": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "args": { "type": "integer", "minimum": 0 },
+        "resolution": { "enum": ["resolved", "missing", "unknown-inspection"] },
+        "path": { "type": ["string", "null"] }
+      },
+      "required": ["name", "args", "resolution", "path"],
+      "additionalProperties": false
+    },
+    "envPresence": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "present": { "type": "boolean" }
+      },
+      "required": ["name", "present"],
+      "additionalProperties": false
+    },
+    "shadowing": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": ["none", "effective", "shadowed", "overlap-unverified"]
+        },
+        "group": {
+          "type": "array",
+          "items": { "enum": ["project", "user", "checkout-local"] }
+        }
+      },
+      "required": ["state", "group"],
+      "additionalProperties": false
+    },
+    "machine": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "env": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Environment-variable names present on the machine; values are never included."
+        },
+        "executables": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Registration launch commands resolved through filesystem metadata."
+        },
+        "local_config_refs": {
+          "type": "object",
+          "description": "Report-local references to remote registrations by client, registration name and source identifier."
+        },
+        "registrations": {
+          "type": "object",
+          "description": "Optional service-to-registration bindings. Discovery does not infer bindings and emits an empty object."
+        }
+      },
+      "required": [
+        "name",
+        "env",
+        "executables",
+        "local_config_refs",
+        "registrations"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
