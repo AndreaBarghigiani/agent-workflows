@@ -88,6 +88,33 @@ commit machine-local details or overwrite reviewed content. Tracking the
 file is the consumer's declaration of ownership; the helpers respect it
 and validate instead of writing.
 
+## Checkout-only agent-led boundary
+
+`configure-mcp` writes only inside the checkout. Claude Code project
+registration uses the root `.mcp.json`; Claude `local` and `user` scope write
+`~/.claude.json` and are rejected for agent-led setup even when a scope label
+sounds project-specific. The helper resolves the real destination itself and
+refuses absolute or parent-escaping paths, symlinked parent directories,
+existing or dangling symlinks into `$HOME`, and symlink loops before any
+write. Unsupported clients, and clients without verified evidence of a
+compatible checkout-scoped configuration, are reported as unsupported or
+unverified; any outside-helper proposal must carry that evidence and its
+redacted edit in the same reviewed plan.
+
+Private machine-local endpoints declared through `local_config_ref` are
+redacted in plans as `<local_config_ref:...>` placeholders. `apply --machine
+FILE` resolves them only in memory for the write payload; refreshed plans
+remain redacted. Files receiving those values must be git-ignored through
+repository state that survives a fresh checkout — the portable inputs are
+the tracked `.agents/mcp-requirements.json` and a tracked `.gitignore` rule,
+not committed endpoint values. Tracked destinations, unignored destinations
+and destinations ignored only by a global Git excludes file are refused
+before writing. Unrelated registrations and settings are preserved.
+
+Reports keep three states distinct: registration, trust or approval, and
+live project access. Registration or approval evidence never proves a live
+read; live project access requires separate authorization and evidence.
+
 ## Fresh worktrees
 
 Inherited tracked entries are validated through the same alignment path —
@@ -146,8 +173,8 @@ confirmed `configure-mcp` plan file the owner keeps for review.
 
 ## Which tool does what
 
-- **`configure-mcp`** inspects the requirements manifest against all three
-  clients and applies bounded, confirmed edits — it is the general
+- **`configure-mcp`** inspects the requirements manifest against `claude`,
+  `codex`, `opencode` and opt-in `antigravity` and applies bounded, confirmed edits — it is the general
   alignment tool, including for tracked Basic Memory entries the check
   reports as unaligned.
 - **`setup-basic-memory`** (and `setup_memory_connections.ts`) is Basic

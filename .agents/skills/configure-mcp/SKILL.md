@@ -61,16 +61,34 @@ recorded sequence:
 4. Build the redacted plan:
    `node bin/agent-workflows.ts mcp_configure plan --root . --clients ... \
    --mapping FILE [--machine FILE] [--selections FILE] --out PLAN`.
-   It contains translated entries, approval additions, destination digests
-   and conflicts — names and pointers only.
-5. The owner reviews the plan: sets `"confirmed": true` and records a
+   It contains translated entries, approval additions, destination digests,
+   destination inspection and conflicts — names and pointers only. A
+   machine-local `local_config_ref` endpoint stays as a
+   `<local_config_ref:...>` placeholder; the private endpoint never appears
+   in plan output.
+5. Before asking for confirmation, show every harness's selected service,
+   resolved destination, tracked/ignored Git status (`tracked`, `ignored`
+   plus source, `untracked` or `not-git`) and a redacted change summary.
+   Verify the real destination independently of the client's scope label:
+   Claude `local` writes to `~/.claude.json`, not the checkout; Claude Code
+   project registration must use `.mcp.json`. For supported clients
+   (`claude`, `codex`, `opencode`, `antigravity`) always use this helper.
+   For a client outside the helper, require explicit evidence of a
+   compatible checkout-scoped format and a verified destination inside the
+   checkout, and put the proposed edit in this same reviewed plan. Report
+   unsupported or unverified harnesses explicitly; never step outside the
+   plan to run a client CLI or edit home files.
+6. The owner reviews the plan: sets `"confirmed": true` and records a
    `resolution` (`keep`, `reenable`, `replace` or `add`) on every
    `conflict-needs-resolution` action.
-6. Apply: `node bin/agent-workflows.ts mcp_configure apply --plan PLAN --confirm`.
-   `--confirm` is the recorded explicit go-ahead after owner review. The
-   helper re-reads every destination and refuses the whole plan — zero
-   writes — on a stale digest, a missing confirmation, an unresolved
-   conflict or a malformed plan. A successful apply refreshes the plan
+7. Apply: `node bin/agent-workflows.ts mcp_configure apply --plan PLAN --confirm \
+   [--machine FILE]`. `--confirm` is the recorded explicit go-ahead after
+   owner review. Supply `--machine FILE` when the plan carries
+   `local_config_ref` placeholders: the endpoint is resolved only into the
+   write payload, never back into the refreshed plan. The helper re-reads
+   every destination and refuses the whole plan — zero writes — on a stale
+   digest, a missing confirmation, an unresolved conflict, a malformed plan
+   or a checkout-boundary violation. A successful apply refreshes the plan
    file's digests and applied markers, so re-running it is a verified
    no-op.
 
@@ -88,13 +106,26 @@ recorded sequence:
 - Codex trust stays a separately reported prerequisite; global trust
   settings are not edited. Home-folder client configuration is out of
   scope.
+- Writes stay inside the checkout. Use `.mcp.json` for Claude Code project
+  registration; reject Claude `local`/`user` `~/.claude.json`, absolute or
+  parent-escaping destinations, symlinked parent directories, existing or
+  dangling symlinks into `$HOME`, and symlink loops before any write.
+- Keep private endpoints and credential values out of tracked files and
+  plan output. Generated files carrying machine-local values must be
+  git-ignored by repository state that survives a fresh checkout; tracked,
+  unignored and global-only-excluded destinations are refused. Preserve
+  unrelated registrations and settings byte-for-byte unless the reviewed
+  plan explicitly changes them.
 
 ## Reporting
 
-- Authentication state is unverified unless the owner separately requests a
-  live check; report that check separately with its own evidence. A
-  registration is not proof of an authenticated session, and login success
-  is distinct from read access to the intended account or project.
+- Report **registration**, **trust or approval**, and **live project
+  access** as three distinct states. Authentication state is unverified
+  unless the owner separately requests a live check; report that check
+  separately with its own evidence. A registration is not proof of an
+  authenticated session, approval is not proof of trust, and login success
+  is distinct from read access to the intended account or project. A live
+  read always requires separate authorization.
 - Distinguish prerequisites (missing executable, absent environment
   variable, Codex project trust) from authentication guidance (log in,
   complete the interactive OAuth flow — never copy tokens).
