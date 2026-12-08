@@ -3,15 +3,24 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, test } from 'node:test';
+import { delimiter, join } from 'node:path';
+import { afterEach, beforeEach, test } from 'node:test';
 import * as mc from '../scripts/mcp_configure.ts';
 import { validateSelections } from '../scripts/mcp_selections.ts';
 
 const CLIENTS = ['claude', 'codex', 'opencode', 'antigravity'];
 const tempDirs: string[] = [];
+const originalPath = process.env.PATH;
+
+beforeEach(() => {
+  const bin = temp();
+  writeFileSync(join(bin, 'personal-cmd'), '', { mode: 0o700 });
+  process.env.PATH = [bin, originalPath].filter(Boolean).join(delimiter);
+});
 
 afterEach(() => {
+  if (originalPath === undefined) delete process.env.PATH;
+  else process.env.PATH = originalPath;
   while (tempDirs.length) rmSync(tempDirs.pop() as string, { recursive: true, force: true });
 });
 
@@ -65,14 +74,12 @@ function personalDocument(clients: Record<string, string[]>): unknown {
 
 function build(root: string, docs: unknown, ids = ['personal'], clients = CLIENTS): Map<string, unknown> {
   const machineSelections = selections(docs);
-  const machine = { executables: ['personal-cmd'] };
-  return mc.buildPlan(root, new Map(), ids, { machine, clients, machineSelections }) as Map<string, unknown>;
+  return mc.buildPlan(root, new Map(), ids, { clients, machineSelections }) as Map<string, unknown>;
 }
 
 function confirmedApply(plan: unknown, docs: unknown) {
   (plan as Map<string, unknown>).set('confirmed', true);
   return mc.apply(plan, undefined, {
-    machine: { executables: ['personal-cmd'] },
     machineSelections: selections(docs),
   });
 }
@@ -112,7 +119,6 @@ test('personal stdio entries reach every checkout client native syntax, stay red
   assert.equal(git(root, ['ls-files', '--', '.mcp.json', '.codex/config.toml', 'opencode.json', '.agents/mcp_config.json', '.agents/mcp-personal.json']), '');
 
   const second = mc.apply(plan, undefined, {
-    machine: { executables: ['personal-cmd'] },
     machineSelections: selections(docs),
   }) as Map<string, unknown>;
   assert.deepEqual(second.get('files_written'), []);
@@ -232,4 +238,56 @@ test('Paper-style remote OAuth entries are planned without tokens and T3 remains
     type: 'http',
     url: 'https://paper.example.test/mcp',
   });
+});
+
+test('CLI probes unregistered personal executables and reports T3-only selections in the default plan', () => {
+  const base = temp();
+  const root = rootWithIgnores(base);
+  const home = join(base, 'home');
+  const config = join(base, 'config');
+  mkdirSync(home);
+  mkdirSync(config);
+  const selectionsPath = join(base, 'selections.json');
+  const machinePath = join(base, 'machine.json');
+  const mappingPath = join(base, 'mapping.json');
+  writeFileSync(mappingPath, '{}');
+  const missingPath = join(base, 'missing-private-bin');
+  writeFileSync(selectionsPath, JSON.stringify({
+    version: 2,
+    declined: {},
+    personal: {
+      installed: { type: 'stdio', command: ['personal-cmd'], clients: { claude: { args: [] } } },
+      missing: { type: 'stdio', command: [missingPath], clients: { claude: { args: [] } } },
+      paper: {
+        type: 'remote',
+        url: 'https://paper.example.test/mcp',
+        clients: { t3: { args: [] } },
+      },
+    },
+  }));
+  function cli(script: string, args: string[]): string {
+    const result = spawnSync(process.execPath, [script, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: config },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  }
+
+  const descriptor = cli('scripts/mcp_discover.ts', ['--root', root, '--format', 'machine']);
+  assert.ok(!JSON.parse(descriptor).executables.includes('personal-cmd'));
+  writeFileSync(machinePath, descriptor);
+  const configArgs = ['--root', root, '--clients', 'claude', '--machine-selections', selectionsPath];
+  const checkText = cli('scripts/mcp_configure.ts', ['check', ...configArgs]);
+  assert.ok(!checkText.includes(missingPath));
+  const check = JSON.parse(checkText);
+  assert.deepEqual(check.results.map(({ state }: { state: string }) => state), ['proposed', 'missing-executable']);
+
+  for (const machineArgs of [[], ['--machine', machinePath]]) {
+    const plan = JSON.parse(cli('scripts/mcp_configure.ts', ['plan', ...configArgs, '--mapping', mappingPath, ...machineArgs]));
+    assert.deepEqual(plan.actions.map(({ action }: { action: string }) => action), ['add', 'unsupported']);
+    assert.match(plan.actions[1].diagnostics.join(' '), /missing-executable/);
+    assert.deepEqual(plan.t3_personal.entries.map(({ service }: { service: string }) => service), ['paper']);
+  }
+  assert.equal(existsSync(join(root, '.mcp.json')), false);
 });
