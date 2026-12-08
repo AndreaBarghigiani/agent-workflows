@@ -95,8 +95,9 @@ Use the inventory-backed `check` candidates, not session tool visibility. Ask
 the owner through the harness question UI with a multi-select question for the
 entries to adopt; nothing is preselected. For every entry not adopted, ask
 whether it should be `ignore` or `personal` — or left undecided. `ignore`
-suppresses future proposals. `personal` records the choice for the later
-personal-services implementation; it does not write that section now. Record
+suppresses future proposals. `personal` records the disposition in the
+machine-local selections file. Use the personal registration workflow below
+to save the service configuration. Record
 the result as versioned decision input:
 
 ```json

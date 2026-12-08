@@ -7781,6 +7781,9 @@ function runMain(argv: string[]): number {
         (values['clients'] as string | undefined) ?? CLIENTS.join(','),
       );
       validateCliT3Options(clients, values, usage, prog);
+      if (!clients.includes('t3') && values['inventory'] !== undefined) {
+        parserError(usage, prog, 'argument --inventory: only valid for plan when --clients t3');
+      }
       const machineSelectionsPath =
         (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
       assertOutsideCheckout(root, machineSelectionsPath);

@@ -28,7 +28,7 @@ Schema versions 1 and 2 are JSON objects with exactly these fields:
 
 `additionalProperties` is false at every level so later tools cannot hide
 unreviewed state in the file. Version 1 remains readable for existing
-machine files. Version 2 adds remote personal services and the deferred `t3`
+machine files. Version 2 adds remote personal services and the `t3`
 selection target. A future incompatible shape requires a new `version` and
 reader support.
 
@@ -48,8 +48,8 @@ and records one disposition:
 
 - `ignore` — do not propose this registration for manifest adoption again.
 - `personal` — do not propose it for the project manifest; keep the choice as
-  evidence for the later personal-services implementation, which owns any
-  actual personal-service write.
+  a disposition. Use the personal registration workflow to save the service
+  configuration separately.
 
 The key choice is machine-wide for that client and registration name rather
 than checkout-path-specific. This prevents personal tools from being proposed

@@ -756,7 +756,11 @@ export function translateT3(service: Dict, machine: Dict): T3Translation {
   }
   if (missingExecutable(command, machine)) {
     prerequisites.push(
-      `executable ${pyStrRepr((command as string[])[0])} does not resolve on this machine (machine descriptor)`,
+      dictGet(service, 'layer') === 'personal'
+        ? 'personal stdio executable does not resolve on this machine'
+        : commandRef !== null
+          ? 'stdio executable from command_ref does not resolve on this machine'
+          : `executable ${pyStrRepr((command as string[])[0])} does not resolve on this machine (machine descriptor)`,
     );
   }
   if (dictHas(machine, 'env')) {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Machine-local MCP selections",
-  "description": "Versioned owner choices stored outside every checkout in agent-workflows/mcp-selections.json. Schema v1 records declined registrations and stdio personal services for checkout clients. Schema v2 adds remote personal services and the deferred t3 selection target while keeping the file machine-local. additionalProperties is false throughout.",
+  "description": "Versioned owner choices stored outside every checkout in agent-workflows/mcp-selections.json. Schema v1 records declined registrations and stdio personal services for checkout clients. Schema v2 adds remote personal services and the t3 selection target while keeping the file machine-local. additionalProperties is false throughout.",
   "oneOf": [
     {
       "type": "object",

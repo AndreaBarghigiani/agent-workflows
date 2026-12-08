@@ -194,6 +194,12 @@ test('test_machine_path_stdio_command_is_redacted_in_plan_view', () => {
   assert.equal(get(translation.redactedEntry, 'command'), '<command_ref:LINT_MCP_COMMAND>');
   assert.deepEqual(get(translation.redactedEntry, 'args'), []);
   assert.ok(!strings(translation.redactedEntry).some((text) => text.includes('/opt/private')));
+
+  machine.executables = [];
+  const missing = t3.translateT3(serviceOf('local-lint') as never, machine as never);
+  assert.deepEqual(missing.prerequisites, [
+    'stdio executable from command_ref does not resolve on this machine',
+  ]);
 });
 
 // --- Input validation: no guessing ---------------------------------------
@@ -952,7 +958,7 @@ function personalT3Selections(): Record<string, unknown> {
       },
       'personal-lint': {
         type: 'stdio',
-        command: ['private-lint-bin'],
+        command: ['/opt/private/bin/private-lint-bin'],
         clients: { t3: { args: ['--personal-mode'] } },
       },
     },
@@ -961,7 +967,7 @@ function personalT3Selections(): Record<string, unknown> {
 
 function personalT3Machine(): Record<string, unknown> {
   const machine = structuredClone(MACHINE) as Record<string, unknown>;
-  machine.executables = [...(machine.executables as string[]), 'private-lint-bin'];
+  machine.executables = [...(machine.executables as string[]), '/opt/private/bin/private-lint-bin'];
   return machine;
 }
 
@@ -1011,7 +1017,7 @@ test('test_personal_t3_remote_oauth_and_stdio_combine_with_manifest', () => {
   );
   const serialized = jsonDumps(plan);
   assert.ok(!serialized.includes(PAPER_HOST_SENTINEL));
-  assert.ok(!serialized.includes('private-lint-bin'));
+  assert.ok(!serialized.includes('/opt/private/bin/private-lint-bin'));
   assert.ok(!serialized.includes('--personal-mode'));
 });
 
@@ -1045,10 +1051,19 @@ test('test_personal_stdio_missing_executable_is_prerequisite_not_write', () => {
   const action = actionFor(plan, 'personal-lint');
   assert.equal(get(action, 'action'), 'unsupported');
   assert.ok(
-    (get(action, 'prerequisites') as string[]).some((text) =>
-      text.includes('private-lint-bin') && text.includes('(machine descriptor)'),
+    (get(action, 'prerequisites') as string[]).includes(
+      'personal stdio executable does not resolve on this machine',
     ),
   );
+  const report = mc.assess(PROJECT, {
+    clients: ['t3'],
+    machine: machine as never,
+    machineSelections: personalT3Selections() as never,
+    t3State: t3State(PROJECT),
+    t3Inventory: inventory(),
+  });
+  assert.doesNotMatch(jsonDumps(plan), /private-lint-bin/);
+  assert.doesNotMatch(jsonDumps(report), /private-lint-bin/);
   const plain = pyJsonLoads(jsonDumps(plan)) as Record<string, unknown>;
   setConfirmed(plain);
   const verdict = t3.verifyT3Recovery(plain, t3State(PROJECT), t3State(PROJECT), {
