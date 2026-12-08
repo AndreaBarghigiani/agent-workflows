@@ -1395,6 +1395,7 @@ test('test_check_emits_a_redacted_report_and_writes_nothing', () => {
       mapping,
       '--machine',
       machine,
+      '--no-inventory',
     ]);
     assert.equal(code, 0);
     assert.ok(!out.includes(SENTINEL));
@@ -1421,7 +1422,7 @@ function readJsonText(text: string): Record<string, unknown> {
 }
 
 test('test_check_without_manifest_reports_no_requirements', () => {
-  const [code, out] = runCli(['check', '--root', join(FIXTURES, 'no-manifest')]);
+  const [code, out] = runCli(['check', '--root', join(FIXTURES, 'no-manifest'), '--no-inventory']);
   assert.equal(code, 0);
   const report = readJsonText(out);
   assert.equal(
@@ -1525,14 +1526,14 @@ test('test_apply_refuses_a_stale_plan_naming_the_file', () => {
 });
 
 test('test_unknown_client_is_a_usage_error', () => {
-  const [code] = runCli(['check', '--clients', 'vim']);
+  const [code] = runCli(['check', '--clients', 'vim', '--no-inventory']);
   assert.equal(code, 2);
 });
 
 test('test_cli_runs_as_a_script', () => {
   const proc = spawnSync(
     process.execPath,
-    [SCRIPT, 'check', '--root', PROJECT, '--clients', 'claude'],
+    [SCRIPT, 'check', '--root', PROJECT, '--clients', 'claude', '--no-inventory'],
     { encoding: 'utf8' },
   );
   assert.equal(proc.status, 0, proc.stderr);
@@ -1943,7 +1944,7 @@ test('test_check_cli_completes_and_never_echoes_values', () => {
   cliSetup();
   try {
     writeMalformedDestinations(cliRoot as string);
-    const [code, out, err] = runCli(['check', '--root', cliRoot as string]);
+    const [code, out, err] = runCli(['check', '--root', cliRoot as string, '--no-inventory']);
     assert.equal(code, 0, err);
     assert.ok(!out.includes(REVIEW_SENTINEL));
     assert.ok(!err.includes(REVIEW_SENTINEL));
@@ -1994,7 +1995,7 @@ test('test_codex_trust_is_a_standing_prerequisite', () => {
         mc.CODEX_TRUST_NOTE,
       ),
     );
-    const [code, out] = runCli(['check', '--root', cliRoot as string]);
+    const [code, out] = runCli(['check', '--root', cliRoot as string, '--no-inventory']);
     assert.equal(code, 0);
     assert.ok(out.includes('Codex project trust'));
   } finally {
@@ -2485,6 +2486,7 @@ test('test_antigravity_cli_check_and_opt_in_default', () => {
     PROJECT,
     '--clients',
     'antigravity',
+    '--no-inventory',
   ]);
   assert.equal(code, 0, err);
   assert.ok(!out.includes(SENTINEL));
@@ -2493,7 +2495,7 @@ test('test_antigravity_cli_check_and_opt_in_default', () => {
     'antigravity',
   ]);
   // Default without --clients stays claude, codex, opencode
-  const [defCode, defOut, defErr] = runCli(['check', '--root', PROJECT]);
+  const [defCode, defOut, defErr] = runCli(['check', '--root', PROJECT, '--no-inventory']);
   assert.equal(defCode, 0, defErr);
   const defReport = readJsonText(defOut);
   assert.deepEqual(

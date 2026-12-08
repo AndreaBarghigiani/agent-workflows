@@ -541,7 +541,7 @@ test('generated machine descriptor is accepted and equivalent to a hand-written 
   writeFileSync(handFile, `${JSON.stringify(handWritten)}\n`);
   writeFileSync(mappingFile, '{}\n');
 
-  const runCheck = (machineFile: string) =>
+  const runCheck = (machineFile: string | null) =>
     spawnSync(
       process.execPath,
       [
@@ -553,15 +553,17 @@ test('generated machine descriptor is accepted and equivalent to a hand-written 
         'claude,codex,opencode',
         '--mapping',
         mappingFile,
-        '--machine',
-        machineFile,
+        ...(machineFile === null ? [] : ['--machine', machineFile]),
       ],
       { encoding: 'utf8', env: fixture.env },
     );
   const fromGenerated = runCheck(generatedFile);
   const fromHandWritten = runCheck(handFile);
+  const fromEmbeddedInventory = runCheck(null);
   assert.equal(fromGenerated.status, 0, fromGenerated.stderr);
   assert.equal(fromHandWritten.status, 0, fromHandWritten.stderr);
+  assert.equal(fromEmbeddedInventory.status, 0, fromEmbeddedInventory.stderr);
   assert.equal(fromGenerated.stdout, fromHandWritten.stdout);
+  assert.equal(fromGenerated.stdout, fromEmbeddedInventory.stdout);
   assert.ok(!(fromGenerated.stdout as string).includes(SECRET));
 });

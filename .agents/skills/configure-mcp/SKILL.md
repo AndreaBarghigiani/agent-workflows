@@ -31,8 +31,12 @@ node bin/agent-workflows.ts mcp_configure check --root . \
 service→client→registration names (`{"service-id": {"claude": "name"}}`);
 `--machine` is a JSON descriptor naming the environment variables and
 executables present on this machine and the resolved `local_config_ref`/
-`command_ref` details. Both contain names and pointers only — never values.
+`command_ref` details. `check` runs the same read-only registration discovery
+itself unless `--no-inventory` is passed; `--inventory` supplies a captured
+redacted report instead. All contain names and pointers only — never values.
 Without a mapping, matching registrations surface as unconfirmed candidates.
+When `--machine` is absent, `check` uses the inventory's embedded generated
+machine descriptor.
 
 When no reviewed `--machine` file exists, use the read-only discovery
 inventory's generated descriptor rather than writing one by hand. The full
@@ -73,6 +77,73 @@ Report each declared service per client with its state:
 - `unsupported` — transport or syntax the client cannot express.
 - `unknown-inspection` — the registration cannot be classified; reported as
   unknown, never as missing.
+- `undeclared` — a checkout-affecting registration (project configuration or
+  Claude checkout-local configuration) has no confirmed mapping to any manifest
+  service. Broad user-scope registrations are personal machine state and are
+  never reported as `undeclared`.
+
+## Missing manifest adoption
+
+An absent manifest still means the project declares no MCP requirements; never
+invent intent from tools exposed by the current session. Separately, the owner
+may choose to adopt existing checkout-affecting registrations into a new
+manifest. This is the only flow in which the helper may create
+`.agents/mcp-requirements.json`; install and update never create or populate it.
+
+Use the inventory-backed `check` candidates, not session tool visibility. Ask
+the owner through the harness question UI with a multi-select question for the
+entries to adopt; nothing is preselected. For every entry not adopted, ask
+whether it should be `ignore` or `personal` — or left undecided. `ignore`
+suppresses future proposals. `personal` records the choice for the later
+personal-services implementation; it does not write that section now. Record
+the result as versioned decision input:
+
+```json
+{
+  "version": 1,
+  "adopt": [
+    {
+      "key": "claude/example",
+      "purpose": "Why this project uses the service.",
+      "required": false,
+      "workflows": ["*"],
+      "verification": "One bounded read-only check; no mutation."
+    }
+  ],
+  "declined": [
+    { "key": "codex/local-tool", "disposition": "ignore" }
+  ]
+}
+```
+
+Only `key` is required for an adopted entry; the conservative defaults are
+shown in the diff. Never mark an entry adopted merely because its name or
+redacted endpoint seems similar to a declaration. Unknown or unsupported
+inventory shapes stay pending.
+
+Before confirmation, run the preview and show the owner the exact
+`manifest.json_diff` and `selections.json_diff` values:
+
+```bash
+node bin/agent-workflows.ts mcp_configure adopt-manifest --root . \
+  --inventory <(node bin/agent-workflows.ts mcp_configure discover --root . --format json) \
+  --decisions DECISIONS_JSON
+```
+
+That command writes nothing. Only after explicit owner confirmation of those
+exact diffs rerun it with `--confirm`. Confirmed entries alone are written to
+the missing manifest; declined entries update the machine-local selections file
+at `$XDG_CONFIG_HOME/agent-workflows/mcp-selections.json` (`~/.config/...` by
+default), never a file inside the checkout. The schema and ownership contract
+are in [docs/mcp-selections.md](../../../docs/mcp-selections.md). If a
+consumer uses a reviewed nonstandard location, pass `--selections-file`; paths
+inside the checkout are refused.
+
+Generated guidance references use the client setup documentation shipped with
+the toolkit: `.agent-workflows/docs/<client>.md` when present in a consumer,
+otherwise `docs/<client>.md` in the library checkout. If neither exists, leave
+that adoption pending and direct the owner to the agent-workflows issues;
+do not relax the manifest schema or invent documentation.
 
 ## Authorized setup
 
@@ -103,8 +174,10 @@ recorded sequence:
 ## Authorization
 
 - Prior alignment, earlier runs, tracking state and installed files are
-  never authorization. The confirmed plan alone authorizes the bounded
-  edits it describes; nothing else writes.
+  never authorization. The confirmed plan alone authorizes the bounded client
+  configuration edits it describes. Manifest adoption writes only the entries
+  and machine-local declined choices shown in the separately confirmed exact
+  JSON diffs; nothing else writes.
 - Never copy credential or environment values, tokens or session state —
   entries reference credential names only, in each client's native syntax.
 - Introduce no broad grants: approvals stay scoped to the selected
@@ -127,7 +200,8 @@ recorded sequence:
 - An optional service's failure leaves unrelated work usable; report it
   without blocking.
 - An absent manifest means the project declares no MCP requirements:
-  report exactly that and never invent requirements.
+  report exactly that and never invent requirements. Any creation is limited
+  to the separately confirmed missing-manifest adoption flow above.
 - Fields a translation cannot carry are reported by name, not dropped or
   guessed; unsupported syntax refuses rather than rewriting.
 

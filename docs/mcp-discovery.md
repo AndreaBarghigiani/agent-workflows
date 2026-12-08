@@ -126,6 +126,26 @@ an actual endpoint or stdio command still requires an owner-reviewed descriptor
 with those details. Discovery emits neither connection values nor inferred
 bindings between manifest references and registered endpoints.
 
+## Feeding the bidirectional check
+
+`check` runs this read-only inventory itself by default and uses it to report
+registrations that no manifest service maps. A captured inventory can instead
+be supplied with `--inventory`; `--no-inventory` explicitly skips the
+comparison.
+
+When `--machine` is absent, `check` uses the inventory's embedded generated
+machine descriptor. The inventory adds the registration-to-manifest direction:
+checkout-affecting entries in project files or Claude checkout-specific user
+sections can be `undeclared`; broad user-scope entries are personal machine
+state and are never reported that way. Because the inventory deliberately omits
+connection values, this comparison names registrations and unknowns but does
+not infer that a registration matches a declaration. Confirmed mappings remain
+owner-supplied `--mapping` data.
+
+The same full inventory is the evidence input to the confirmed
+missing-manifest adoption flow documented in
+[`mcp-requirements.md`](mcp-requirements.md#inventory-comparison-and-missing-manifest-adoption).
+
 ## Non-goals
 
 Discovery does not write configuration, decide what belongs in a manifest,

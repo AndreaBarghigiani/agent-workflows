@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Machine-local MCP selections",
+  "description": "Versioned owner choices stored outside every checkout in agent-workflows/mcp-selections.json. The declined section records undeclared registrations the owner does not want proposed again; the personal section defines the machine-local stdio service shape populated by the personal-services slice. additionalProperties is false throughout.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "Selections schema version; unsupported versions are actionable diagnostics."
+    },
+    "declined": {
+      "type": "object",
+      "description": "Keys are '<client>/<url-encoded-registration-name>'. Values repeat client and name so the entry remains self-describing; scripts/mcp_selections.ts verifies that the key and value agree.",
+      "additionalProperties": { "$ref": "#/$defs/declined" }
+    },
+    "personal": {
+      "type": "object",
+      "description": "Machine-local personal stdio services keyed by service id. This shape is defined in schema v1 and populated by the personal-services implementation slice, not by manifest adoption.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*$(?![\\s\\S])"
+      },
+      "additionalProperties": { "$ref": "#/$defs/personalService" }
+    }
+  },
+  "required": ["version", "declined", "personal"],
+  "additionalProperties": false,
+  "$defs": {
+    "declined": {
+      "type": "object",
+      "properties": {
+        "client": {
+          "enum": ["claude", "codex", "opencode", "antigravity"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f]+$(?![\\s\\S])",
+          "description": "Registration name as inventory reported it. This is not a destination write name, so it is not restricted to the stricter client configuration key grammar."
+        },
+        "disposition": {
+          "enum": ["ignore", "personal"],
+          "description": "ignore suppresses future adoption proposals; personal marks the registration for the later personal-services implementation to act on."
+        }
+      },
+      "required": ["client", "name", "disposition"],
+      "additionalProperties": false
+    },
+    "personalService": {
+      "type": "object",
+      "description": "A machine-local stdio personal service. command contains the resolved executable and shared arguments on this machine; per-client arguments are appended by the translator in the personal-services slice.",
+      "properties": {
+        "type": { "const": "stdio" },
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "clients": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": ["claude", "codex", "opencode", "antigravity"]
+          },
+          "additionalProperties": { "$ref": "#/$defs/personalClient" }
+        }
+      },
+      "required": ["type", "command", "clients"],
+      "additionalProperties": false
+    },
+    "personalClient": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Additional arguments for this client, in order; empty when the shared command is sufficient."
+        }
+      },
+      "required": ["args"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -53,7 +53,10 @@
  * shadowed registrations, explicit disables — explicit resolution
  * required), `missing-executable`, `auth-unverified`, `unsupported`
  * (transport or syntax the client cannot express) and
- * `unknown-inspection`.
+ * `unknown-inspection`. When a redacted discovery inventory is supplied,
+ * checkout-affecting registrations with no confirmed manifest mapping are
+ * reported separately as `undeclared`; broad user-scope registrations are
+ * personal machine state and never receive that state.
  *
  * Import cycle, matching Python: `mcp_configure.py` imports `atomic` and
  * `parse_jsonc` from `memory_connections` at module top while
@@ -94,6 +97,16 @@ import {
   discoverMcpRegistrations,
   formatDiscoverySummary,
 } from './mcp_discover.ts';
+import {
+  applyManifestAdoption,
+  buildManifestAdoption,
+  undeclaredRegistrations,
+} from './mcp_manifest_adoption.ts';
+import {
+  assertOutsideCheckout,
+  defaultSelectionsPath,
+  readSelections,
+} from './mcp_selections.ts';
 import { readText } from './lib/pyio.ts';
 import {
   AttributeError,
@@ -501,6 +514,7 @@ export const STATES = [
   'auth-unverified',
   'unsupported',
   'unknown-inspection',
+  'undeclared',
 ] as const;
 
 const CLAUDE_ENTRY_KEYS = new Set([
@@ -2199,6 +2213,7 @@ export function assess(
     mapping?: unknown;
     clients?: readonly string[];
     environment?: string;
+    inventory?: unknown;
   } = {},
 ): Dict {
   const machine = isDict(options.machine)
@@ -2209,8 +2224,9 @@ export function assess(
     options.environment ??
     (dictGetOr(machine, 'name', null) as string | null) ??
     'this machine';
+  const selectedClients = checkClients(options.clients ?? CLIENTS);
   const parsed = new Map<string, ParsedClient>();
-  for (const client of checkClients(options.clients ?? CLIENTS)) {
+  for (const client of selectedClients) {
     parsed.set(client, parseClient(root, client, machine));
   }
   const [manifestInfo, services] = manifestOf(root);
@@ -2233,11 +2249,36 @@ export function assess(
   }
   const clientsBlock = new Map<string, unknown>();
   for (const [client, [block]] of parsed) clientsBlock.set(client, block);
+  const serviceIds = services.map((service) => dictGet(service, 'id') as string);
+  const hasInventory = options.inventory !== undefined;
+  const undeclared = hasInventory
+    ? undeclaredRegistrations(
+        options.inventory,
+        mapping,
+        serviceIds,
+        [...parsed.keys()],
+      )
+    : [];
   return new Map<string, unknown>([
     ['environment', environment],
     ['manifest', manifestInfo],
+    [
+      'inventory',
+      new Map<string, unknown>(
+        hasInventory
+          ? [['present', true]]
+          : [
+              ['present', false],
+              [
+                'note',
+                'no redacted discovery inventory supplied; undeclared comparison unavailable',
+              ],
+            ],
+      ),
+    ],
     ['clients', clientsBlock],
     ['results', results],
+    ['undeclared', undeclared],
     [
       'prerequisites',
       parsed.has('codex') ? [CODEX_TRUST_NOTE] : [],
@@ -5246,10 +5287,11 @@ function jsonFile(path: string, what: string): unknown {
 }
 
 const PROG = 'agent-workflows.ts mcp_configure';
-const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover} ...`;
+const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover,adopt-manifest} ...`;
 const CHECK_USAGE =
   `usage: ${PROG} check [-h] [--root ROOT] [--clients CLIENTS]\n` +
-  '                              [--mapping MAPPING] [--machine MACHINE]';
+  '                              [--mapping MAPPING] [--machine MACHINE]\n' +
+  '                              [--inventory INVENTORY] [--no-inventory]';
 const PLAN_USAGE =
   `usage: ${PROG} plan [-h] [--root ROOT] [--clients CLIENTS] --mapping\n` +
   '                             MAPPING [--machine MACHINE]\n' +
@@ -5261,12 +5303,18 @@ const HARNESSES_USAGE =
 const DISCOVER_USAGE =
   `usage: ${PROG} discover [-h] [--root ROOT]\n` +
   '                               [--format {json,summary,machine}]';
+const ADOPT_MANIFEST_USAGE =
+  `usage: ${PROG} adopt-manifest [-h] [--root ROOT] --inventory INVENTORY\n` +
+  '                                      --decisions DECISIONS\n' +
+  '                                      [--selections-file SELECTIONS_FILE]\n' +
+  '                                      [--confirm]';
 const USAGES: Record<string, string> = {
   check: CHECK_USAGE,
   plan: PLAN_USAGE,
   apply: APPLY_USAGE,
   harnesses: HARNESSES_USAGE,
   discover: DISCOVER_USAGE,
+  'adopt-manifest': ADOPT_MANIFEST_USAGE,
 };
 
 /** Raised to unwind `parser.error`/`--help` through `main`. */
@@ -5293,12 +5341,13 @@ const TOP_HELP =
   "is read-only; 'plan' emits an unconfirmed redacted plan; 'apply' executes only\n" +
   'a plan the owner confirmed.\n\n' +
   'positional arguments:\n' +
-  '  {check,plan,apply,harnesses,discover}\n' +
+  '  {check,plan,apply,harnesses,discover,adopt-manifest}\n' +
   '    check             print the redacted classification report; writes nothing\n' +
   '    plan              emit a redacted, unconfirmed plan for owner review\n' +
   '    apply             execute a confirmed plan file; refuses otherwise\n' +
   '    harnesses         detect installed MCP client harnesses; writes nothing\n' +
-  '    discover          inventory MCP registrations read-only\n\n' +
+  '    discover          inventory MCP registrations read-only\n' +
+  '    adopt-manifest    create a missing manifest from explicitly confirmed entries\n\n' +
   'options:\n' +
   '  -h, --help          show this help message and exit\n';
 
@@ -5312,7 +5361,13 @@ const CHECK_HELP =
   '  --mapping MAPPING  JSON file with the confirmed\n' +
   '                     service->client->registration names\n' +
   '  --machine MACHINE  JSON file describing this machine: present env-var names,\n' +
-  '                     resolvable executables and local_config_refs details\n';
+  '                     resolvable executables and local_config_refs details\n' +
+  '  --inventory INVENTORY\n' +
+  '                     redacted mcp-discovery JSON report used for undeclared\n' +
+  '                     checkout registrations; its machine descriptor is used\n' +
+  '                     when --machine is absent. Without this option check\n' +
+  '                     runs the same read-only discovery itself.\n' +
+  '  --no-inventory     skip discovery and the undeclared comparison\n';
 
 const PLAN_HELP =
   `${PLAN_USAGE}\n\n` +
@@ -5359,12 +5414,33 @@ const APPLY_HELP =
   '  --confirm         the recorded explicit go-ahead after the owner reviewed\n' +
   '                    the plan\n';
 
+const ADOPT_MANIFEST_HELP =
+  `${ADOPT_MANIFEST_USAGE}\n\n` +
+  'Preview or create a missing .agents/mcp-requirements.json from confirmed\n' +
+  'undeclared checkout registrations. Without --confirm the command prints the\n' +
+  'exact JSON diffs and writes nothing. --confirm is the recorded explicit\n' +
+  'go-ahead after the owner reviewed those diffs. Declined entries update only\n' +
+  'the machine-local selections file, never a checkout selections copy.\n\n' +
+  'options:\n' +
+  '  -h, --help           show this help message and exit\n' +
+  '  --root ROOT          project checkout root (default: .)\n' +
+  '  --inventory INVENTORY\n' +
+  '                       redacted mcp-discovery JSON report\n' +
+  '  --decisions DECISIONS\n' +
+  '                       versioned JSON per-entry adopt/decline decisions\n' +
+  '  --selections-file SELECTIONS_FILE\n' +
+  '                       machine-local mcp-selections.json override (tests or\n' +
+  '                       reviewed nonstandard layouts); defaults to the user\n' +
+  '                       configuration location outside every checkout\n' +
+  '  --confirm            write only after the owner reviewed the preview diff\n';
+
 function cliHelp(command: string | null): string {
   if (command === 'check') return CHECK_HELP;
   if (command === 'plan') return PLAN_HELP;
   if (command === 'apply') return APPLY_HELP;
   if (command === 'harnesses') return HARNESSES_HELP;
   if (command === 'discover') return DISCOVER_HELP;
+  if (command === 'adopt-manifest') return ADOPT_MANIFEST_HELP;
   return TOP_HELP;
 }
 
@@ -5380,6 +5456,8 @@ const CHECK_OPTIONS: OptionSpec[] = [
   { names: ['--clients'], dest: 'clients', takesValue: true },
   { names: ['--mapping'], dest: 'mapping', takesValue: true },
   { names: ['--machine'], dest: 'machine', takesValue: true },
+  { names: ['--inventory'], dest: 'inventory', takesValue: true },
+  { names: ['--no-inventory'], dest: 'no_inventory', takesValue: false },
 ];
 const PLAN_OPTIONS: OptionSpec[] = [
   { names: ['-h', '--help'], dest: 'help', takesValue: false },
@@ -5405,12 +5483,21 @@ const DISCOVER_OPTIONS: OptionSpec[] = [
   { names: ['--root'], dest: 'root', takesValue: true },
   { names: ['--format'], dest: 'format', takesValue: true },
 ];
+const ADOPT_MANIFEST_OPTIONS: OptionSpec[] = [
+  { names: ['-h', '--help'], dest: 'help', takesValue: false },
+  { names: ['--root'], dest: 'root', takesValue: true },
+  { names: ['--inventory'], dest: 'inventory', takesValue: true },
+  { names: ['--decisions'], dest: 'decisions', takesValue: true },
+  { names: ['--selections-file'], dest: 'selections_file', takesValue: true },
+  { names: ['--confirm'], dest: 'confirm', takesValue: false },
+];
 const COMMAND_OPTIONS: Record<string, OptionSpec[]> = {
   check: CHECK_OPTIONS,
   plan: PLAN_OPTIONS,
   apply: APPLY_OPTIONS,
   harnesses: HARNESSES_OPTIONS,
   discover: DISCOVER_OPTIONS,
+  'adopt-manifest': ADOPT_MANIFEST_OPTIONS,
 };
 
 /**
@@ -5613,7 +5700,7 @@ function runMain(argv: string[]): number {
       USAGE,
       PROG,
       `argument command: invalid choice: ${pyStrRepr(command)}` +
-        ' (choose from check, plan, apply, harnesses, discover)',
+        ' (choose from check, plan, apply, harnesses, discover, adopt-manifest)',
     );
   }
   const usage = USAGES[command];
@@ -5639,6 +5726,18 @@ function runMain(argv: string[]): number {
       prog,
       'the following arguments are required: --plan',
     );
+  }
+  if (command === 'adopt-manifest') {
+    const missing = [];
+    if (values['inventory'] === undefined) missing.push('--inventory');
+    if (values['decisions'] === undefined) missing.push('--decisions');
+    if (missing.length) {
+      parserError(
+        usage,
+        prog,
+        `the following arguments are required: ${missing.join(', ')}`,
+      );
+    }
   }
   const allExtras = [...topExtras, ...extras];
   if (allExtras.length) {
@@ -5686,23 +5785,60 @@ function runMain(argv: string[]): number {
       return 0;
     }
     if (command === 'check') {
+      const root = (values['root'] as string | undefined) ?? '.';
+      const clients = cliClients(
+        (values['clients'] as string | undefined) ?? CLIENTS.join(','),
+      );
+      if (values['inventory'] !== undefined && values['no_inventory'] === true) {
+        parserError(usage, prog, '--inventory and --no-inventory are mutually exclusive');
+      }
+      const inventory =
+        values['inventory'] !== undefined
+          ? jsonFile(values['inventory'] as string, 'inventory')
+          : values['no_inventory'] === true
+            ? undefined
+            : discoverMcpRegistrations({ root });
+      let machine =
+        values['machine'] !== undefined
+          ? (jsonFile(values['machine'] as string, 'machine') as Dict)
+          : undefined;
+      if (machine === undefined && inventory !== undefined && isDict(inventory)) {
+        const embedded = dictGetOr(inventory, 'machine', undefined);
+        if (isDict(embedded)) machine = embedded;
+      }
       const report = assess(
-        (values['root'] as string | undefined) ?? '.',
+        root,
         {
-          machine:
-            values['machine'] !== undefined
-              ? (jsonFile(values['machine'] as string, 'machine') as Dict)
-              : undefined,
+          machine,
           mapping:
             values['mapping'] !== undefined
               ? jsonFile(values['mapping'] as string, 'mapping')
               : undefined,
-          clients: cliClients(
-            (values['clients'] as string | undefined) ?? CLIENTS.join(','),
-          ),
+          clients,
+          inventory,
         },
       );
       console.log(jsonDumps(report));
+      return 0;
+    }
+    if (command === 'adopt-manifest') {
+      const root = (values['root'] as string | undefined) ?? '.';
+      const selectionsPath =
+        (values['selections_file'] as string | undefined) ??
+        defaultSelectionsPath();
+      assertOutsideCheckout(root, selectionsPath);
+      const preview = buildManifestAdoption({
+        root,
+        inventory: jsonFile(values['inventory'] as string, 'inventory'),
+        decisions: jsonFile(values['decisions'] as string, 'adoption decisions'),
+        selections: readSelections(selectionsPath),
+      });
+      if (values['confirm'] !== true) {
+        process.stdout.write(`${jsonDumps(preview)}\n`);
+        return 0;
+      }
+      const outcome = applyManifestAdoption(preview, { root, selectionsPath });
+      process.stdout.write(`${jsonDumps(outcome)}\n`);
       return 0;
     }
     if (command === 'plan') {

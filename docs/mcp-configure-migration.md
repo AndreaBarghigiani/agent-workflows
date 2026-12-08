@@ -135,14 +135,17 @@ stopped.
 
 ## Metadata and schema compatibility
 
-No persistent alignment-metadata schema exists and none is introduced.
 Alignment decisions, confirmed mappings, machine descriptors and plan
 confirmations are per-invocation inputs — JSON files the owner supplies to
-each command — never stored authorization and never a schema other tools
-must migrate. The only persisted records remain the routing selection
-marker inside generated `.agents/memory/config.md`, the generated-entry
-ownership record `.agents/memory/connections.json` (git-ignored), and the
-confirmed `configure-mcp` plan file the owner keeps for review.
+each command — never stored authorization. The only persisted records remain
+the routing selection marker inside generated `.agents/memory/config.md`, the
+generated-entry ownership record `.agents/memory/connections.json`
+(git-ignored), the confirmed `configure-mcp` plan file the owner keeps for
+review, and the versioned machine-local
+[`mcp-selections.json`](mcp-selections.md) file outside every checkout. The
+selections file records declined undeclared registrations and the future
+personal-service shape; it is not alignment authorization and never lives in a
+checkout.
 
 ## Which tool does what
 

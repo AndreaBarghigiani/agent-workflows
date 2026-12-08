@@ -362,7 +362,7 @@ describe('InstallTests', () => {
 
   test('test_mcp_requirements_manifest_is_never_touched', () => {
     // The consumer-owned .agents/mcp-requirements.json is preserved
-    // byte-for-byte by install and update runs; the helpers never create,
+    // byte-for-byte by install and update runs; those paths never create,
     // modify or delete it, valid or not.
     const manifest = join(ctx.project, '.agents/mcp-requirements.json');
     install();
