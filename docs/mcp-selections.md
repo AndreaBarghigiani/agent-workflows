@@ -16,21 +16,22 @@ unsupported file is preserved and reported for owner review.
 
 ## Versioned root document
 
-Schema versions 1 and 2 are JSON objects with exactly these fields:
+Schema version 3 is a JSON object with exactly these fields:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "declined": {},
-  "personal": {}
+  "personal": {},
+  "catalog": {}
 }
 ```
 
 `additionalProperties` is false at every level so later tools cannot hide
-unreviewed state in the file. Version 1 remains readable for existing
-machine files. Version 2 adds remote personal services and the `t3`
-selection target. A future incompatible shape requires a new `version` and
-reader support.
+unreviewed state in the file. Versions 1 and 2 remain readable for existing
+machine files. Version 2 added remote personal services and the deferred `t3`
+selection target. Version 3 adds catalog recipe dispositions. A future
+incompatible shape requires a new `version` and reader support.
 
 ## `declined`
 
@@ -56,6 +57,28 @@ than checkout-path-specific. This prevents personal tools from being proposed
 again in every worktree while avoiding machine-specific checkout paths in the
 file. The schema records choices only; it does not authorize client
 configuration edits.
+
+## `catalog`
+
+`catalog` records machine-wide dispositions for recipes in the library-known
+service catalog described by [`mcp-catalog.md`](mcp-catalog.md). Version 3
+supports only explicit decline:
+
+```json
+{
+  "polypane": { "disposition": "declined" }
+}
+```
+
+A declined catalog recipe is not offered again on this machine. The choice is
+machine-wide because the selections file deliberately carries no checkout path;
+the owner can still edit the file directly if they later want the offer restored.
+Catalog acceptance is not stored in this section: accepted project recipes are
+represented by the consumer manifest, and accepted personal recipes are
+represented by `personal` entries. When confirmed catalog activation writes a
+personal entry or decline into a version 1 or 2 file, the reviewed diff also
+upgrades that file to version 3 and adds the required `catalog` object; a
+pending activation that writes no selection performs no such upgrade.
 
 ## `personal`
 
@@ -148,9 +171,10 @@ selections file.
 
 ## Write boundary
 
-`configure-mcp` may update `declined` only after the owner explicitly confirms
-per-entry choices and reviews the exact JSON diff. It never infers choices from
-tools visible in a session. Manifest adoption leaves `personal` unchanged;
-owners or the future catalog flow declare personal entries in the machine file.
-Reads and writes use synthetic fixture homes in tests, never the owner's real
-selections file.
+`configure-mcp` may update `declined` or `catalog` only after the owner
+explicitly confirms per-entry choices and reviews the exact JSON diff. It never
+infers choices from tools visible in a session. Manifest adoption leaves
+`personal` unchanged. Confirmed catalog activation may write `personal` entries
+and schema-v3 `catalog` declines through the bounded flow in
+[`mcp-catalog.md`](mcp-catalog.md). Reads and writes use synthetic fixture homes
+in tests, never the owner's real selections file.

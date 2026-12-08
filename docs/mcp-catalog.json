@@ -1,0 +1,234 @@
+{
+  "version": 1,
+  "recipes": [
+    {
+      "id": "basic-memory",
+      "purpose": "Persistent project memory for workflow decisions, patterns and handoffs.",
+      "default_layer": "project",
+      "connection": {
+        "type": "remote",
+        "local_config_ref": "machine-local profile $XDG_CONFIG_HOME/agent-workflows/memory-connection.toml (endpoint and bearer-token env-var name)"
+      },
+      "clients": {
+        "claude": {
+          "status": "ready",
+          "args": [],
+          "evidence": "The project-layer recipe uses the toolkit's machine-local memory profile; no per-client launch arguments are needed."
+        },
+        "codex": {
+          "status": "ready",
+          "args": [],
+          "evidence": "The project-layer recipe uses the toolkit's machine-local memory profile; no per-client launch arguments are needed."
+        },
+        "opencode": {
+          "status": "ready",
+          "args": [],
+          "evidence": "The project-layer recipe uses the toolkit's machine-local memory profile; no per-client launch arguments are needed."
+        },
+        "antigravity": {
+          "status": "ready",
+          "args": [],
+          "evidence": "The project-layer recipe uses the toolkit's machine-local memory profile; no per-client launch arguments are needed."
+        }
+      },
+      "detection": {
+        "required": false,
+        "executables": [
+          "bm",
+          "basic-memory"
+        ],
+        "install_paths": {
+          "linux": [],
+          "macos": [],
+          "windows": []
+        },
+        "notes": [
+          "The remote project connection does not require the local Basic Memory CLI; detection is informational because local installation is only one supported deployment."
+        ]
+      },
+      "install_url": "https://docs.basicmemory.com/local/local-install",
+      "guidance_url": "https://docs.basicmemory.com/start-here/what-is-basic-memory",
+      "project": {
+        "required": false,
+        "workflows": [
+          "*"
+        ],
+        "guidance": [
+          ".agents/skills/setup-basic-memory/references/client-connection.md"
+        ],
+        "verification": "One bounded read-only project search or note read through the configured memory client; no writes."
+      },
+      "vendor_evidence": [
+        "Basic Memory documents local MCP connections as stdio using uvx/basic-memory and cloud MCP as an HTTPS endpoint; this recipe intentionally references the toolkit's machine-local memory profile instead of fixing either deployment.",
+        "Basic Memory routing, project identity, schema and upstream skill setup remain owned by setup-basic-memory."
+      ]
+    },
+    {
+      "id": "polypane",
+      "purpose": "Inspect and control web pages in Polypane while developing responsive or accessibility fixes.",
+      "default_layer": "personal",
+      "connection": {
+        "type": "stdio",
+        "args": [
+          "--mcp"
+        ]
+      },
+      "clients": {
+        "claude": {
+          "status": "ready",
+          "args": [
+            "--client=claude-code"
+          ],
+          "evidence": "The issue records Polypane's Connect an AI tool dialog value for Claude Code as --client=claude-code."
+        },
+        "codex": {
+          "status": "pending",
+          "reason": "Polypane's Codex client id is shown only by its Connect an AI tool dialog or vendor snippet; no verified value is shipped in the catalog.",
+          "argument_template": "--client=<id>",
+          "evidence": "Polypane documents Codex support and the --mcp CLI, but the public automation page does not expose the exact --client value."
+        },
+        "opencode": {
+          "status": "pending",
+          "reason": "Polypane's OpenCode client id is shown only by its Connect an AI tool dialog or vendor snippet; no verified value is shipped in the catalog.",
+          "argument_template": "--client=<id>",
+          "evidence": "Polypane documents OpenCode support and the --mcp CLI, but the public automation page does not expose the exact --client value."
+        },
+        "antigravity": {
+          "status": "pending",
+          "reason": "Polypane's Antigravity client id is shown only by its Connect an AI tool dialog or vendor snippet; no verified value is shipped in the catalog.",
+          "argument_template": "--client=<id>",
+          "evidence": "Polypane documents Antigravity support and the --mcp CLI, but the public automation page does not expose the exact --client value."
+        }
+      },
+      "detection": {
+        "required": true,
+        "executables": [
+          "polypane",
+          "Polypane"
+        ],
+        "install_paths": {
+          "linux": [
+            "/opt/Polypane/polypane"
+          ],
+          "macos": [
+            "/Applications/Polypane.app/Contents/MacOS/Polypane",
+            "$HOME/Applications/Polypane.app/Contents/MacOS/Polypane"
+          ],
+          "windows": [
+            "C:\\Program Files\\Polypane\\Polypane.exe"
+          ]
+        },
+        "notes": [
+          "Polypane documents `polypane` on Linux PATH, `C:\\Program Files\\Polypane\\Polypane.exe` on Windows, and `/Applications/Polypane.app/Contents/MacOS/Polypane` on macOS; its vendor deep-link also checks the macOS user Applications directory and `/opt/Polypane/polypane`."
+        ]
+      },
+      "install_url": "https://polypane.app/download/",
+      "guidance_url": "https://polypane.app/docs/automation/",
+      "vendor_evidence": [
+        "Polypane's automation documentation states that `polypane --mcp` starts the stdio MCP server and that client setup is available from the Connect an AI tool dialog.",
+        "The public documentation verifies the Claude Code client id only through issue-supplied dialog evidence; Codex, OpenCode and Antigravity ids intentionally remain pending rather than guessed."
+      ]
+    },
+    {
+      "id": "paper",
+      "purpose": "Read and write Paper design files through the local Desktop MCP bridge or the hosted Remote MCP endpoint.",
+      "default_layer": "personal",
+      "connection": {
+        "type": "stdio",
+        "args": [
+          "mcp"
+        ]
+      },
+      "clients": {
+        "claude": {
+          "status": "pending",
+          "reason": "Paper documents a one-click extension or plugin for Claude Code but no raw checkout-client configuration snippet; activation through generated checkout files is pending vendor verification.",
+          "evidence": "Paper's MCP documentation says the Claude plugin and extension now use the Paper CLI, but does not show the resulting Claude project-file entry."
+        },
+        "codex": {
+          "status": "ready",
+          "args": [],
+          "evidence": "Paper documents `codex mcp add paper -- /path/to/paper mcp` for Codex CLI."
+        },
+        "opencode": {
+          "status": "ready",
+          "args": [],
+          "evidence": "Paper documents an opencode.json local server whose command is `[\"/path/to/paper\", \"mcp\"]`."
+        },
+        "antigravity": {
+          "status": "ready",
+          "args": [],
+          "evidence": "Paper documents an Antigravity stdio entry with command `/path/to/paper` and args `[\"mcp\"]`."
+        }
+      },
+      "detection": {
+        "required": true,
+        "executables": [
+          "paper"
+        ],
+        "install_paths": {
+          "linux": [],
+          "macos": [],
+          "windows": []
+        },
+        "notes": [
+          "Paper Desktop installs the Paper CLI after the app is opened, but its public documentation tells the owner to copy the exact CLI path from the MCP panel; no fixed per-OS CLI path is vendor-documented."
+        ]
+      },
+      "install_url": "https://paper.design/downloads",
+      "guidance_url": "https://paper.design/docs/mcp",
+      "vendor_evidence": [
+        "Paper's MCP documentation says the current local setup uses the Paper CLI as a stdio bridge (`paper mcp`) for Codex, OpenCode and Antigravity.",
+        "The older loopback HTTP endpoint is documented only as a compatibility path and is not used by this recipe.",
+        "Paper's remote MCP documentation gives `https://mcp.paper.design` and says the agent asks the owner to sign in to finish connecting.",
+        "Only the deferred T3 target is ready for the remote activation; no checkout-client remote snippets are guessed."
+      ],
+      "alternate_activations": {
+        "remote": {
+          "connection": {
+            "type": "remote",
+            "url": "https://mcp.paper.design",
+            "auth": {
+              "mechanism": "oauth"
+            }
+          },
+          "clients": {
+            "claude": {
+              "status": "pending",
+              "reason": "Paper documents the remote endpoint but no Claude-specific remote MCP snippet; checkout activation is pending vendor verification."
+            },
+            "codex": {
+              "status": "pending",
+              "reason": "Paper documents the remote endpoint but no Codex-specific remote MCP snippet; checkout activation is pending vendor verification."
+            },
+            "opencode": {
+              "status": "pending",
+              "reason": "Paper documents the remote endpoint but no OpenCode-specific remote MCP snippet; checkout activation is pending vendor verification."
+            },
+            "antigravity": {
+              "status": "pending",
+              "reason": "Paper documents the remote endpoint but no Antigravity-specific remote MCP snippet; checkout activation is pending vendor verification."
+            },
+            "t3": {
+              "status": "ready",
+              "args": [],
+              "evidence": "Paper documents the hosted endpoint `https://mcp.paper.design` and browser sign-in; T3 project application remains the deferred machine-local target owned by issue #23."
+            }
+          },
+          "detection": {
+            "required": false,
+            "executables": [],
+            "install_paths": {
+              "linux": [],
+              "macos": [],
+              "windows": []
+            },
+            "notes": [
+              "Paper Remote is hosted and does not require Paper Desktop to be running; sign-in is interactive OAuth in the owning client."
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

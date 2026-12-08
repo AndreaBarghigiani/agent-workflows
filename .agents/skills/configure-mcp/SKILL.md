@@ -1,6 +1,6 @@
 ---
 name: configure-mcp
-description: Check this project's MCP requirements and align selected services with Claude, Codex, OpenCode, Antigravity and T3 Code on this machine; check-only by default, edits only after explicit owner confirmation of a redacted plan, with T3 writes agent-led through T3 tools.
+description: Check this project's MCP requirements, offer known services only through explicit no-preselection owner choice, and align selected services with Claude, Codex, OpenCode, Antigravity and T3 Code on this machine; check-only by default, edits only after explicit owner confirmation of a redacted plan, with T3 writes agent-led through T3 tools.
 ---
 
 # Configure MCP
@@ -148,6 +148,92 @@ the toolkit: `.agent-workflows/docs/<client>.md` when present in a consumer,
 otherwise `docs/<client>.md` in the library checkout. If neither exists, leave
 that adoption pending and direct the owner to the agent-workflows issues;
 do not relax the manifest schema or invent documentation.
+
+## Known service catalog offers
+
+The library catalog in [docs/mcp-catalog.md](../../../docs/mcp-catalog.md)
+lists known services that may be offered explicitly. It is independent of the
+missing-manifest adoption flow: adoption adopts registrations already present
+in checkout configuration, while the catalog offers vendor-evidence-backed
+service recipes. Install and update never use the catalog.
+
+Read the offer report first; it writes nothing:
+
+```bash
+node bin/agent-workflows.ts mcp_configure catalog --root . \
+  [--machine-selections FILE]
+```
+
+Offer only recipes with `offerable: true`. Suppression reasons are authoritative:
+a recipe represented in the project manifest or machine-local personal
+selections, conflicting with the same id in the other layer, or declined in the
+machine-local catalog selections is not offered again. Report missing host
+applications with the recipe's vendor `install_url`; never install or launch the
+application yourself.
+
+Ask the owner through the harness question UI with a multi-select question for
+the recipes to activate; nothing is preselected. Do not infer selection from
+session tools, installed applications or detection state. For each explicitly
+selected recipe, the target clients must also be explicit; when the report has
+`alternate_activations`, the activation variant must also be explicit rather
+than inferred. Ready client entries may be selected; pending client entries stay pending unless the owner supplies
+the vendor-verified value allowed by the documented argument template. Recipes
+not chosen may be recorded as declined only when the owner explicitly chooses
+that machine-wide suppression.
+
+Record the answer as decision input:
+
+```json
+{
+  "version": 1,
+  "accept": [
+    {
+      "id": "polypane",
+      "clients": ["claude", "codex"],
+      "executable": "/machine/path/to/polypane",
+      "client_args": { "codex": ["--client=<vendor-verified-id>"] }
+    },
+    {
+      "id": "paper",
+      "variant": "remote",
+      "clients": ["t3"]
+    }
+  ],
+  "decline": [{ "id": "basic-memory" }]
+}
+```
+
+`variant` is omitted for the default activation or set explicitly to a key
+from `alternate_activations` — for Paper, `remote` is the hosted OAuth choice
+rather than the default local Desktop stdio bridge. `executable` is only for a
+selected stdio activation whose CLI was not detected; `client_args` is
+personal-layer only. Angle-bracket values in examples are metasyntax and
+must be replaced; unresolved placeholders refuse. Never guess a pending
+Polypane client id, a Paper generated client entry, or the machine-specific
+Paper CLI path. Unknown or suppressed recipes or variants, unsupported clients
+and malformed overrides refuse.
+
+Preview the exact activation diff before any write:
+
+```bash
+node bin/agent-workflows.ts mcp_configure activate-catalog --root . \
+  --decisions DECISIONS_JSON [--selections-file FILE]
+```
+
+Show the owner the exact `manifest.json_diff` and `selections.json_diff`. That
+command writes nothing. Only after explicit owner confirmation of those exact
+diffs rerun it with `--confirm --preview-digest DIGEST` from the reviewed
+output; a changed preview requires review again.
+
+Catalog activation only records the reviewed service choice: a project recipe
+creates or amends `.agents/mcp-requirements.json`, a personal recipe updates the
+machine-local selections file, and a decline updates only that file's schema-v3
+`catalog` section. If any explicitly selected client is pending, no partial
+personal selection is written and the recipe remains offerable. Native client
+configuration is not written by activation. Continue through the normal
+selection/mapping, redacted `plan`, owner review and confirmed `apply` sequence
+below. The deferred T3 target is persisted and reported but no T3 project
+settings are written.
 
 ## Authorized setup
 
