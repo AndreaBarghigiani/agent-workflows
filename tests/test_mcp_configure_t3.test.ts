@@ -899,6 +899,50 @@ test('test_recovery_stdio_actions_never_carry_command_argv', () => {
   );
 });
 
+test('T3 recovery accepts an empty env default only on a confirmed stdio write', () => {
+  const baseline = t3State(PROJECT);
+  const selections = ['personal-lint'];
+  const plan = pyJsonLoads(jsonDumps(buildPersonalT3(selections))) as Record<string, unknown>;
+  setConfirmed(plan);
+  const inputs = {
+    mapping: MAPPING,
+    selections,
+    machine: personalT3Machine() as never,
+    inventory: inventory(),
+    machineSelections: personalT3Selections() as never,
+  };
+  const entry = {
+    enabled: true,
+    command: '/opt/private/bin/private-lint-bin',
+    args: ['--personal-mode'],
+  };
+  const observed = (registration: object, environment = {}) => t3State(PROJECT, {
+    project: { 'personal-lint': registration },
+    environment,
+  });
+  const result = t3.verifyT3Recovery(plan, baseline, observed({ ...entry, env: {} }), inputs);
+  assert.equal(get(result, 'status'), 'complete');
+  assert.equal(get(result, 'confirmed_prefix'), 1);
+
+  for (const drift of [
+    observed({ ...entry, env: { UNEXPECTED: 'value' } }),
+    observed({ ...entry, args: ['--changed'], env: {} }),
+  ]) {
+    const verdict = t3.verifyT3Recovery(plan, baseline, drift, inputs);
+    assert.equal(get(verdict, 'status'), 'stop-ambiguous-in-flight');
+  }
+
+  const other = { enabled: true, command: 'other', args: [] };
+  const withOther = t3State(PROJECT, { environment: { other } });
+  const planWithOther = pyJsonLoads(
+    jsonDumps(buildPersonalT3(selections, personalT3Selections(), personalT3Machine(), withOther)),
+  ) as Record<string, unknown>;
+  setConfirmed(planWithOther);
+  const unrelatedDrift = observed({ ...entry, env: {} }, { other: { ...other, env: {} } });
+  const stopped = t3.verifyT3Recovery(planWithOther, withOther, unrelatedDrift, inputs);
+  assert.equal(get(stopped, 'status'), 'stop-fresh-plan');
+});
+
 test('test_recovery_ambiguous_action_is_redacted', () => {
   const baseline = t3State(PROJECT);
   const partial = { ...MEMORY_ENTRY, url: `https://${HOST_SENTINEL}/wrong` };

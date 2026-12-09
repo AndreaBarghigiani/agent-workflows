@@ -1632,16 +1632,25 @@ function scopesAfterWrites(
   writes: Dict[],
   count: number,
   scope: ScopeName,
+  observed: Dict,
 ): Dict {
   const project = deepCopy(t3ScopeServers(baseline, 'project')) as Dict;
   const environment = deepCopy(t3ScopeServers(baseline, 'environment')) as Dict;
   const target = scope === 'project' ? project : environment;
+  const observedTarget = dictGet(observed, scope) as Dict;
   for (const action of writes.slice(0, count)) {
-    dictSet(
-      target,
-      dictGet(action, 'registration') as string,
-      deepCopy(dictGet(action, 'resolved_entry')),
-    );
+    const name = dictGet(action, 'registration') as string;
+    const entry = deepCopy(dictGet(action, 'resolved_entry')) as Dict;
+    const readback = dictGet(observedTarget, name);
+    if (nonEmptyString(dictGet(entry, 'command')) && isDict(readback)) {
+      // T3 v0.1.15 adds an empty env map when saving a stdio entry.
+      // Allow that default only on writes already included in this prefix.
+      const env = dictGet(readback, 'env');
+      if (!dictHas(entry, 'env') && isDict(env) && dictKeys(env).length === 0) {
+        dictSet(entry, 'env', env);
+      }
+    }
+    dictSet(target, name, entry);
   }
   return new Map<string, unknown>([
     ['project', project],
@@ -1972,7 +1981,7 @@ export function verifyT3Recovery(
   let exactPrefix = -1;
   if (!diagnostics.length) {
     for (let count = 0; count <= writes.length; count += 1) {
-      const expected = scopesAfterWrites(baseline, writes, count, scope);
+      const expected = scopesAfterWrites(baseline, writes, count, scope, observedNow);
       if (sameCanonical(expected, observedNow)) {
         exactPrefix = count;
         break;
@@ -1982,7 +1991,7 @@ export function verifyT3Recovery(
   let ambiguous: Dict | null = null;
   if (!diagnostics.length && exactPrefix < 0 && writes.length) {
     for (let count = 0; count < writes.length; count += 1) {
-      const expected = scopesAfterWrites(baseline, writes, count, scope);
+      const expected = scopesAfterWrites(baseline, writes, count, scope, observedNow);
       const changed = changedServerNames(expected, observedNow);
       const target = `${scope}:${dictGet(writes[count], 'registration')}`;
       if (changed.length === 1 && changed[0] === target) {
