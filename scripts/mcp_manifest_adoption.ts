@@ -1,17 +1,7 @@
-/**
- * Compare the redacted MCP inventory with project requirements and build the
- * explicitly confirmed missing-manifest adoption proposal (issue #10).
- *
- * The module consumes only the redacted discovery facts: client, registration
- * name, scope, transport, inspection state, endpoint classification, command
- * metadata and credential/env reference names. It never treats those facts as
- * proof that a registration matches a declaration, never emits connection
- * values or arguments, and writes nothing itself. `applyManifestAdoption` is
- * the single bounded writer and is called only after the CLI receives the
- * recorded owner confirmation flag.
- */
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+/** Build and apply owner-reviewed, additive manifest changes from discovery. */
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import * as mcpRequirements from './mcp_requirements.ts';
 import {
   assertOutsideCheckout,
@@ -73,6 +63,9 @@ export interface DiscoveryInventory {
 
 export interface AdoptionOverride {
   key: string;
+  url?: string;
+  machine_local?: boolean;
+  auth?: JsonObject;
   purpose?: string;
   required?: boolean;
   workflows?: string[];
@@ -288,12 +281,24 @@ export function parseAdoptionDecisions(value: unknown): AdoptionDecisions {
     const decision = objectValue(entry, where);
     exactFields(
       decision,
-      ['key', 'purpose', 'required', 'workflows', 'verification'],
+      ['key', 'purpose', 'required', 'workflows', 'verification', 'url', 'machine_local', 'auth'],
       where,
     );
     const out: AdoptionOverride = {
       key: stringValue(decision.key, `${where}.key`),
     };
+    if (decision.url !== undefined) {
+      out.url = nonEmptyText(decision.url, `${where}.url`);
+    }
+    if (decision.machine_local !== undefined) {
+      if (decision.machine_local !== true || out.url !== undefined) {
+        throw new ValueError(`${where}: select either a shared URL or machine_local: true`);
+      }
+      out.machine_local = true;
+    }
+    if (decision.auth !== undefined) {
+      out.auth = objectValue(decision.auth, `${where}.auth`);
+    }
     if (decision.purpose !== undefined) {
       out.purpose = nonEmptyText(decision.purpose, `${where}.purpose`);
     }
@@ -457,7 +462,10 @@ function candidateService(
     registration.transport === 'remote'
       ? {
           type: 'remote',
-          local_config_ref: remoteReference(inventory, registration, serviceId),
+          ...(override?.url === undefined
+            ? { local_config_ref: remoteReference(inventory, registration, serviceId) }
+            : { url: override.url }),
+          ...(override?.auth === undefined ? {} : { auth: override.auth }),
         }
       : {
           type: 'stdio',
@@ -606,6 +614,19 @@ function sortSelections(selections: McpSelections): McpSelections {
   return sorted;
 }
 
+function manifestSnapshot(root: string) {
+  const path = join(root, mcpRequirements.MANIFEST);
+  for (const [target, isDirectory] of [[dirname(path), true], [path, false]] as const) {
+    const stat = lstatSync(target, { throwIfNoEntry: false });
+    if (stat && (isDirectory ? !stat.isDirectory() : !stat.isFile())) {
+      throw new ValueError('manifest adoption requires a regular checkout manifest and directory');
+    }
+  }
+  const bytes = lstatSync(path, { throwIfNoEntry: false }) ? readFileSync(path) : null;
+  const document = bytes === null ? null : toPlain(mcpRequirements.loadManifest(root)) as JsonObject;
+  return { path, document, digest: bytes === null ? null : createHash('sha256').update(bytes).digest('hex') };
+}
+
 /** Build the redacted adoption preview. This function writes nothing. */
 export function buildManifestAdoption(options: {
   root: string;
@@ -617,8 +638,9 @@ export function buildManifestAdoption(options: {
   const inventory = parseInventory(options.inventory);
   const decisions = parseAdoptionDecisions(options.decisions);
   const selections = validateSelections(toPlain(options.selections));
-  const manifestPath = join(root, ...mcpRequirements.MANIFEST.split('/'));
-  const manifestExists = existsSync(manifestPath);
+  const current = manifestSnapshot(root);
+  const existingServices = (current.document?.services ?? []) as JsonObject[];
+  const manifestExists = current.document !== null;
   const { proposed, suppressed } = candidateBases(inventory, selections, root);
   const byKey = new Map(proposed.map((candidate) => [candidate.key, candidate]));
   const knownKeys = new Set(byKey.keys());
@@ -629,16 +651,31 @@ export function buildManifestAdoption(options: {
       );
     }
   }
-  if (manifestExists && decisions.adopt.length) {
-    throw new ValueError(
-      `${mcpRequirements.MANIFEST} already exists; this slice only creates a missing manifest and does not amend an existing one`,
-    );
-  }
-
   const adoptByKey = new Map(decisions.adopt.map((decision) => [decision.key, decision]));
   const candidates = proposed.map((candidate) => {
     const override = adoptByKey.get(candidate.key);
-    const adoptable = candidate.pendingReasons.length === 0;
+    const existing = existingServices.find(({ id }) =>
+      id === candidate.serviceId || id === candidate.registration.name ||
+      id === candidate.serviceId.slice(candidate.registration.client.length + 1));
+    const pendingReasons = [...candidate.pendingReasons];
+    const remote = candidate.registration.transport === 'remote';
+    if (override && remote && override.url === undefined && override.machine_local !== true) {
+      pendingReasons.push('provide an approved shared HTTPS URL or explicitly select machine_local');
+    }
+    if (override && !remote && (override.url !== undefined || override.machine_local || override.auth)) {
+      pendingReasons.push('remote endpoint choices require a remote registration');
+    }
+    const existingUrl = objectOrNull(existing?.connection)?.url;
+    const sameEndpoint = override?.url !== undefined &&
+      existingServices.some(({ connection }) => objectOrNull(connection)?.url === override.url);
+    const conflict = existing !== undefined && override?.url !== undefined &&
+      override.url !== existingUrl;
+    if (existing || sameEndpoint) {
+      pendingReasons.push(conflict
+        ? 'the selected URL conflicts with the approved manifest connection; existing entry preserved'
+        : 'a manifest service already has this identity or shared endpoint; existing entry preserved');
+    }
+    const adoptable = pendingReasons.length === 0;
     const service =
       override !== undefined && adoptable && candidate.guidance !== null
         ? candidateService(
@@ -651,7 +688,7 @@ export function buildManifestAdoption(options: {
         : null;
     return {
       key: candidate.key,
-      state: 'undeclared',
+      state: conflict ? 'conflict' : 'undeclared',
       adoption:
         override !== undefined
           ? adoptable
@@ -662,7 +699,7 @@ export function buildManifestAdoption(options: {
             : 'pending',
       evidence: evidenceOf(candidate.registration),
       guidance: candidate.guidance,
-      pending_reasons: candidate.pendingReasons,
+      pending_reasons: pendingReasons,
       service,
     };
   });
@@ -671,14 +708,14 @@ export function buildManifestAdoption(options: {
     .filter((candidate) => candidate.adoption === 'confirmed' && candidate.service !== null)
     .map((candidate) => candidate.service as JsonObject);
   const manifestDocument = adoptedServices.length
-    ? { version: mcpRequirements.SUPPORTED_VERSION, services: adoptedServices }
+    ? { version: mcpRequirements.SUPPORTED_VERSION, services: [...existingServices, ...adoptedServices] }
     : null;
   const manifestDiagnostics = manifestDocument === null
     ? []
     : mcpRequirements.diagnostics(manifestDocument, root);
   if (manifestDiagnostics.length) {
     throw new ValueError(
-      `confirmed manifest entries do not satisfy the schema: ${manifestDiagnostics.join('; ')}`,
+      `confirmed manifest entries do not satisfy the schema: ${manifestDiagnostics.length} validation error(s); check entry fields and use a bare HTTPS URL with no credentials, query, or fragment`,
     );
   }
 
@@ -714,11 +751,12 @@ export function buildManifestAdoption(options: {
     manifest: {
       path: mcpRequirements.MANIFEST,
       present: manifestExists,
-      create: manifestDocument !== null,
+      create: !manifestExists && manifestDocument !== null,
+      before_digest: current.digest,
       document: manifestDocument,
-      json_diff: manifestExists || manifestDocument === null
+      json_diff: manifestDocument === null
         ? []
-        : jsonDiff(null, manifestDocument),
+        : jsonDiff(current.document, manifestDocument),
     },
     selections: {
       document: nextSelections,
@@ -729,7 +767,7 @@ export function buildManifestAdoption(options: {
     declined: declinedRecords,
     notes: [
       'preview only: neither the manifest nor the machine-local selections file is written without the recorded confirmation flag',
-      'connection values are not present in the redacted inventory; generated manifest entries use references and preserve unknowns rather than inferring endpoint or command matches',
+      'discovery remains redacted; shared URLs enter the manifest only from explicit adoption decisions',
     ],
   };
 }
@@ -754,14 +792,19 @@ export function applyManifestAdoption(previewInput: unknown, options: {
     ? (preview.selections as JsonObject).document
     : undefined);
   const written: string[] = [];
-  if (manifest.create === true) {
-    const manifestPath = join(root, ...mcpRequirements.MANIFEST.split('/'));
-    if (existsSync(manifestPath)) {
-      throw new ValueError(
-        `${mcpRequirements.MANIFEST} appeared after the preview; refusing the whole adoption rather than overwriting it`,
-      );
+  const current = manifestSnapshot(root);
+  if (current.digest !== manifest.before_digest) {
+    throw new ValueError('manifest changed since preview; review a fresh diff before applying');
+  }
+  if (Array.isArray(manifest.json_diff) && manifest.json_diff.length) {
+    const document = objectValue(manifest.document, 'adoption preview manifest document');
+    const before = (current.document?.services ?? []) as JsonObject[];
+    const after = arrayValue(document.services, 'adoption preview services');
+    if (pyJson(after.slice(0, before.length)) !== pyJson(before) ||
+        mcpRequirements.diagnostics(document, root).length) {
+      throw new ValueError('adoption may only append valid services to the manifest');
     }
-    atomicWrite(manifestPath, `${pyJson(manifest.document, 2)}\n`, { createOnly: true });
+    atomicWrite(current.path, `${pyJson(document, 2)}\n`, { createOnly: current.document === null });
     written.push(mcpRequirements.MANIFEST);
   }
   const selectionDiff = isObject(preview.selections) && Array.isArray(preview.selections.json_diff)

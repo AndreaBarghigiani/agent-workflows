@@ -7091,7 +7091,7 @@ const TOP_HELP =
   '    apply             execute a confirmed checkout plan file; refuses otherwise\n' +
   '    harnesses         detect installed MCP client harnesses; writes nothing\n' +
   '    discover          inventory MCP registrations read-only\n' +
-  '    adopt-manifest    create a missing manifest from explicitly confirmed entries\n' +
+  '    adopt-manifest    add explicitly confirmed entries to the project manifest\n' +
   '    catalog           report known service catalog offers; writes nothing\n' +
   '    activate-catalog  preview or write confirmed catalog activations\n' +
   '    t3-verify         verify an interrupted agent-led T3 apply offline\n\n' +
@@ -7186,7 +7186,7 @@ const APPLY_HELP =
 
 const ADOPT_MANIFEST_HELP =
   `${ADOPT_MANIFEST_USAGE}\n\n` +
-  'Preview or create a missing .agents/mcp-requirements.json from confirmed\n' +
+  'Preview or append to .agents/mcp-requirements.json using confirmed\n' +
   'undeclared checkout registrations. Without --confirm the command prints the\n' +
   'exact JSON diffs and writes nothing. --confirm is the recorded explicit\n' +
   'go-ahead after the owner reviewed those diffs. Declined entries update only\n' +

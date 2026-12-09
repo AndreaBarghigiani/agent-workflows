@@ -83,17 +83,24 @@ Report each declared service per client with its state:
   service. Broad user-scope registrations are personal machine state and are
   never reported as `undeclared`.
 
-## Missing manifest adoption
+## Manifest adoption
 
 An absent manifest still means the project declares no MCP requirements; never
 invent intent from tools exposed by the current session. Separately, the owner
-may choose to adopt existing checkout-affecting registrations into a new
-manifest. This is the only flow in which the helper may create
-`.agents/mcp-requirements.json`; install and update never create or populate it.
+may choose to adopt existing checkout-affecting registrations into the project
+manifest. This flow creates a missing manifest or appends services to an
+existing one. Install and update preserve the manifest.
 
 Use the inventory-backed `check` candidates, not session tool visibility. Ask
 the owner through the harness question UI with a multi-select question for the
-entries to adopt; nothing is preselected. For every entry not adopted, ask
+entries to adopt; nothing is preselected. For a remote entry, inspect only the
+identified checkout-affecting registration's connection URL. Offer a bare HTTPS
+URL for the manifest only after the owner confirms it is shareable across
+machines. If it cannot be recovered, ask for a shareable URL. Leave the entry
+pending if the owner skips it. Use `machine_local: true` only when explicitly
+selected for an endpoint that varies by machine or should stay out of Git.
+Record known authentication mechanisms as `auth` with credential references by
+name. Keep discovered private values and credentials out of the preview. For every entry not adopted, ask
 whether it should be `ignore` or `personal` — or left undecided. `ignore`
 suppresses future proposals. `personal` records the disposition in the
 machine-local selections file. Use the personal registration workflow below
@@ -107,6 +114,8 @@ the result as versioned decision input:
     {
       "key": "claude/example",
       "purpose": "Why this project uses the service.",
+      "url": "https://service.example.test/mcp",
+      "auth": { "mechanism": "oauth" },
       "required": false,
       "workflows": ["*"],
       "verification": "One bounded read-only check; no mutation."
@@ -118,8 +127,9 @@ the result as versioned decision input:
 }
 ```
 
-Only `key` is required for an adopted entry; the conservative defaults are
-shown in the diff. Never mark an entry adopted merely because its name or
+A remote entry requires `url` or explicit `machine_local: true`. The diff
+shows the selected connection and conservative defaults. Report conflicting URLs
+for existing services and preserve their approved entries. Never mark an entry adopted merely because its name or
 redacted endpoint seems similar to a declaration. Unknown or unsupported
 inventory shapes stay pending.
 
@@ -135,8 +145,8 @@ node bin/agent-workflows.ts mcp_configure adopt-manifest --root . \
 That command writes nothing. Only after explicit owner confirmation of those
 exact diffs rerun it with `--confirm --preview-digest DIGEST`, using the
 `preview_digest` from the reviewed output. If the preview changed, show the
-new diff and obtain confirmation again. Confirmed entries alone are written to
-the missing manifest; declined entries update the machine-local selections file
+new diff and obtain confirmation again. Confirmed entries alone are added to
+the manifest; declined entries update the machine-local selections file
 at `$XDG_CONFIG_HOME/agent-workflows/mcp-selections.json` (`~/.config/...` by
 default), never a file inside the checkout. The schema and ownership contract
 are in [docs/mcp-selections.md](../../../docs/mcp-selections.md). If a
@@ -153,7 +163,7 @@ do not relax the manifest schema or invent documentation.
 
 The library catalog in [docs/mcp-catalog.md](../../../docs/mcp-catalog.md)
 lists known services that may be offered explicitly. It is independent of the
-missing-manifest adoption flow: adoption adopts registrations already present
+manifest adoption flow: adoption adopts registrations already present
 in checkout configuration, while the catalog offers vendor-evidence-backed
 service recipes. Install and update never use the catalog.
 
@@ -336,8 +346,8 @@ recorded sequence:
 - An optional service's failure leaves unrelated work usable; report it
   without blocking.
 - An absent manifest means the project declares no MCP requirements:
-  report exactly that and never invent requirements. Any creation is limited
-  to the separately confirmed missing-manifest adoption flow above.
+  report exactly that and never invent requirements. Manifest changes require
+  the explicit adoption or catalog confirmation described above.
 - Fields a translation cannot carry are reported by name, not dropped or
   guessed; unsupported syntax refuses rather than rewriting.
 

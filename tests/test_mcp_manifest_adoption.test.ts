@@ -18,6 +18,7 @@ import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import * as mc from '../scripts/mcp_configure.ts';
+import { jsonDumps } from '../scripts/memory_connections.ts';
 import {
   applyManifestAdoption,
   buildManifestAdoption,
@@ -226,7 +227,7 @@ test('preview writes nothing and contains exact JSON diffs for confirmed outcome
     root,
     inventory: inv,
     decisions: decisions(
-      [{ key: remoteKey, purpose: 'Synthetic private service used by project tests.' }],
+      [{ key: remoteKey, machine_local: true, purpose: 'Synthetic private service used by project tests.' }],
       [{ key: stdioKey, disposition: 'ignore' }],
     ),
     selections: emptySelections(),
@@ -270,7 +271,7 @@ test('confirmed apply writes only confirmed manifest entries and validated machi
     root,
     inventory: inv,
     decisions: decisions(
-      [{ key: remoteKey }],
+      [{ key: remoteKey, url: 'https://shared.example.test/mcp', auth: { mechanism: 'oauth' } }],
       [{ key: stdioKey, disposition: 'personal' }],
     ),
     selections: emptySelections(),
@@ -284,13 +285,62 @@ test('confirmed apply writes only confirmed manifest entries and validated machi
   assert.deepEqual(requirements.diagnostics(manifest, root), []);
   assert.equal(manifest.services.length, 1);
   assert.equal(manifest.services[0].id, 'claude-private-service');
+  assert.deepEqual(manifest.services[0].connection, {
+    type: 'remote',
+    url: 'https://shared.example.test/mcp',
+    auth: { mechanism: 'oauth' },
+  });
   assert.ok(!manifest.services.some((service) => (service.id as string).includes('local-tool')));
   assert.ok(!manifestText.includes(SECRET));
+
+  const fresh = tempRoot();
+  mkdirSync(join(fresh, '.agents'), { recursive: true });
+  writeFileSync(join(fresh, requirements.MANIFEST), manifestText);
+  const plan = mc.buildPlan(fresh, {}, ['claude-private-service'], { clients: ['codex'] });
+  const actions = (plan as Map<string, unknown>).get('actions');
+  assert.match(jsonDumps(actions), /https:\/\/shared\.example\.test\/mcp/);
+
 
   const selections = readSelections(selectionsPath);
   assert.equal(selections.declined[stdioKey].disposition, 'personal');
   assert.deepEqual(selections.personal, {});
   assert.ok(!readFileSync(selectionsPath, 'utf8').includes(SECRET));
+});
+
+test('adoption adds missing services and reports URL conflicts without replacing entries', () => {
+  const root = tempRoot();
+  const selectionsPath = join(dirname(root), 'machine-selections.json');
+  const { inv } = adoptionFixture();
+  const remoteKey = selectionKey('claude', 'private_service');
+  const stdioKey = selectionKey('codex', 'local-tool');
+  const options = { root, inventory: inv, selections: emptySelections() };
+  const shared = { key: remoteKey, url: 'https://shared.example.test/mcp' };
+  const pending = buildManifestAdoption({ ...options, decisions: decisions([{ key: remoteKey }]) });
+  assert.equal(pending.candidates.find(({ key }) => key === remoteKey)?.adoption, 'pending');
+  assert.deepEqual(pending.manifest.json_diff, []);
+  const first = buildManifestAdoption({ ...options, decisions: decisions([shared]) });
+  applyManifestAdoption(first, { root, selectionsPath });
+  const path = join(root, requirements.MANIFEST);
+  const original = JSON.parse(readFileSync(path, 'utf8'));
+
+  const preview = buildManifestAdoption({
+    ...options,
+    decisions: decisions([{ ...shared, url: 'https://different.example.test/mcp' }, { key: stdioKey }]),
+  });
+  assert.equal(preview.candidates.find(({ key }) => key === remoteKey)?.state, 'conflict');
+  assert.equal(preview.manifest.create, false);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), original);
+  writeFileSync(path, JSON.stringify(original));
+  assert.throws(() => applyManifestAdoption(preview, { root, selectionsPath }), /changed since preview/);
+
+  const refreshed = buildManifestAdoption({
+    ...options,
+    decisions: decisions([{ ...shared, url: 'https://different.example.test/mcp' }, { key: stdioKey }]),
+  });
+  applyManifestAdoption(refreshed, { root, selectionsPath });
+  const appended = JSON.parse(readFileSync(path, 'utf8'));
+  assert.deepEqual(appended.services[0], original.services[0]);
+  assert.equal(appended.services.length, 2);
 });
 
 test('declined or personal entries are suppressed rather than proposed on the next run', () => {
@@ -358,7 +408,7 @@ test('CLI without --confirm writes neither manifest nor machine selections', () 
   const selectionsPath = join(base, 'fake-home', '.config', 'agent-workflows', 'mcp-selections.json');
   const key = selectionKey('claude', 'private_service');
   writeFileSync(inventoryPath, JSON.stringify(inv));
-  writeFileSync(decisionsPath, JSON.stringify(decisions([{ key }], [])));
+  writeFileSync(decisionsPath, JSON.stringify(decisions([{ key, machine_local: true }], [])));
   const before = tree(root);
   const result = spawnSync(process.execPath, [
     SCRIPT,
@@ -389,7 +439,7 @@ test('CLI --confirm writes the reviewed preview and a selections path inside che
   const selectionsPath = join(base, 'fake-home', '.config', 'agent-workflows', 'mcp-selections.json');
   const key = selectionKey('claude', 'private_service');
   writeFileSync(inventoryPath, JSON.stringify(inv));
-  writeFileSync(decisionsPath, JSON.stringify(decisions([{ key }], [])));
+  writeFileSync(decisionsPath, JSON.stringify(decisions([{ key, machine_local: true }], [])));
   const args = [
     SCRIPT,
     'adopt-manifest',
@@ -411,7 +461,7 @@ test('CLI --confirm writes the reviewed preview and a selections path inside che
   assert.equal(run('--confirm', '--preview-digest', digest).status, 1);
   assert.equal(existsSync(join(root, requirements.MANIFEST)), false);
   assert.equal(existsSync(selectionsPath), false);
-  writeFileSync(decisionsPath, JSON.stringify(decisions([{ key }], [])));
+  writeFileSync(decisionsPath, JSON.stringify(decisions([{ key, machine_local: true }], [])));
   const confirmed = run('--confirm', '--preview-digest', digest);
   assert.equal(confirmed.status, 0, confirmed.stderr);
   assert.equal(existsSync(join(root, requirements.MANIFEST)), true);
