@@ -41,8 +41,8 @@ These are distinct states; the manifest covers only the first.
 
 The file is consumer-authored and consumer-owned. Install and update runs
 preserve it byte-for-byte — valid, customized or invalid; they never create,
-populate, repair or delete it. `configure-mcp` may create a missing manifest as
-its explicit missing-manifest adoption flow: inventory evidence comes from
+populate, repair or delete it. `configure-mcp` may create or append to a manifest through
+its explicit adoption flow: inventory evidence comes from
 checkout-affecting registrations, never from the tools a session happens to
 expose; the owner confirms each entry, reviews the exact JSON diff, and only
 then does the helper write the confirmed entries. Separately, the known-service
@@ -128,7 +128,7 @@ unavailable optional service is reported as degraded and blocks nothing.
 One unchanged manifest therefore works on machines whose local paths,
 credential names and endpoints differ.
 
-## Inventory comparison and missing-manifest adoption
+## Inventory comparison and manifest adoption
 
 `configure-mcp check` compares the declaration with the redacted
 [`mcp-discover`](mcp-discovery.md) inventory in both directions. Declared
@@ -144,11 +144,14 @@ environment or header values, an unconfirmed similarity is never treated as a
 declaration-to-registration match. Unknown or unsupported registration shapes
 remain unknown and cannot be adopted silently.
 
-When the manifest is absent, `configure-mcp` can propose one service entry per
-confirmed checkout registration identity. Generated entries are reference-only:
-remote registrations use the inventory's report-local `local_config_ref` when
-one exists, stdio registrations use a machine-local `command_ref` name, and
-credential environment-variable names are copied as names only. Requiredness,
+For a missing or existing manifest, `configure-mcp` can propose new services
+from confirmed checkout registration identities. An owner-approved shareable
+HTTPS endpoint goes into `connection.url` so the next checkout can use it
+directly. A remote entry with no approved URL stays pending unless the owner
+explicitly selects a machine-local reference. Stdio registrations use a
+machine-local `command_ref` name. Authentication methods and credential
+environment-variable names can be recorded separately from credential values.
+Requiredness,
 purpose, workflow applicability and verification text are owner-reviewed
 manifest declarations; conservative defaults are shown in the diff and may be
 overridden in the per-entry decision input.
@@ -171,11 +174,11 @@ Adoption is bounded:
    harness rerun the same command with `--confirm --preview-digest DIGEST`,
    using the digest printed by the reviewed preview. Changed previews require
    a new review. Confirmed entries are
-   written to a missing `.agents/mcp-requirements.json`; declined entries update
+   added to `.agents/mcp-requirements.json`; declined entries update
    only `mcp-selections.json` outside the checkout.
 
-An existing manifest is never amended by this flow. Owner review and consumer
-editing remain the path for adding services to one.
+Adoption only appends services. A differing URL for an existing service is
+reported as a conflict and the approved entry is preserved.
 
 ## Precedence and conflicts
 

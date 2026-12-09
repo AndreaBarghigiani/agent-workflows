@@ -143,8 +143,8 @@ not infer that a registration matches a declaration. Confirmed mappings remain
 owner-supplied `--mapping` data.
 
 The same full inventory is the evidence input to the confirmed
-missing-manifest adoption flow documented in
-[`mcp-requirements.md`](mcp-requirements.md#inventory-comparison-and-missing-manifest-adoption).
+manifest adoption flow documented in
+[`mcp-requirements.md`](mcp-requirements.md#inventory-comparison-and-manifest-adoption).
 
 ## Non-goals
 
