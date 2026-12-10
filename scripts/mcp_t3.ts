@@ -1635,12 +1635,13 @@ function scopesAfterWrites(
     const name = dictGet(action, 'registration') as string;
     const entry = deepCopy(dictGet(action, 'resolved_entry')) as Dict;
     const readback = dictGet(observedTarget, name);
-    if (nonEmptyString(dictGet(entry, 'command')) && isDict(readback)) {
-      // T3 v0.1.15 adds an empty env map when saving a stdio entry.
+    if (isDict(readback)) {
+      // T3 materializes empty env (stdio) or headers (remote) on save.
       // Allow that default only on writes already included in this prefix.
-      const env = dictGet(readback, 'env');
-      if (!dictHas(entry, 'env') && isDict(env) && dictKeys(env).length === 0) {
-        dictSet(entry, 'env', env);
+      const field = nonEmptyString(dictGet(entry, 'command')) ? 'env' : 'headers';
+      const value = dictGet(readback, field);
+      if (!dictHas(entry, field) && isDict(value) && dictKeys(value).length === 0) {
+        dictSet(entry, field, value);
       }
     }
     dictSet(target, name, entry);

@@ -623,12 +623,21 @@ test('test_tokenless_memory_plan_verifies_project_registration', () => {
   assert.equal(get(before, 'status'), 'resume');
   assert.equal(get(before, 'confirmed_prefix'), 0);
 
-  const observed = t3State(PROJECT, {
-    project: { memory: { enabled: true, url: endpoint } },
+  for (const entry of [
+    { enabled: true, url: endpoint },
+    { enabled: true, url: endpoint, headers: {} },
+  ]) {
+    const observed = t3State(PROJECT, { project: { memory: entry } });
+    const after = verify(plan, baseline, observed, { selections, machine });
+    assert.equal(get(after, 'status'), 'complete');
+    assert.equal(get(after, 'confirmed_prefix'), 1);
+  }
+
+  const unexpectedHeaders = t3State(PROJECT, {
+    project: { memory: { enabled: true, url: endpoint, headers: { 'X-Test': 'unexpected' } } },
   });
-  const after = verify(plan, baseline, observed, { selections, machine });
-  assert.equal(get(after, 'status'), 'complete');
-  assert.equal(get(after, 'confirmed_prefix'), 1);
+  const drift = verify(plan, baseline, unexpectedHeaders, { selections, machine });
+  assert.equal(get(drift, 'status'), 'stop-ambiguous-in-flight');
 });
 
 test('test_recovery_resume_exact_confirmed_prefix', () => {
