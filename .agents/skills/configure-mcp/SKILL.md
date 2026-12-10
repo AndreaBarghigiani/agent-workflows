@@ -453,7 +453,9 @@ sessions, so exact-name and Codex hyphen/underscore-alias checkout evidence is
 reported as conflict; project-scope enabled overrides and inherited
 environment registrations make exact effective equality unprovable and are
 never guessed. Opaque stored credentials are never equated — exact equality
-must be proven field by field. Tokenless machine profiles, unresolved
+must be proven field by field. For a service with no declared credential,
+a machine profile that omits `bearer_token_env` produces a remote entry
+without an Authorization header. An invalid bearer reference, unresolved
 credential effects and unparseable captures stay `unknown-inspection`, never
 `missing`.
 

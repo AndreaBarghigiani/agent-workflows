@@ -169,13 +169,19 @@ test('test_basic_memory_bearer_token_env_translates_from_machine_profile', () =>
   assert.ok(!strings(redacted).some((text) => text.includes(HOST_SENTINEL)));
 });
 
-test('test_tokenless_memory_profile_stays_unresolved', () => {
+test('test_tokenless_memory_profile_translates_without_headers', () => {
   const machine = structuredClone(MACHINE) as Record<string, unknown>;
   (machine.local_config_refs as Record<string, unknown>)['machine-local memory profile'] =
     { endpoint: `https://${HOST_SENTINEL}/mcp` };
   const translation = t3.translateT3(serviceOf('basic-memory') as never, machine as never);
-  assert.equal(translation.entry, null);
-  assert.ok(translation.unresolvedCredentials.length > 0);
+  assert.equal(get(translation.entry, 'url'), `https://${HOST_SENTINEL}/mcp`);
+  assert.equal(get(translation.entry, 'headers'), undefined);
+  assert.deepEqual(translation.unresolvedCredentials, []);
+
+  set(get(get(machine, 'local_config_refs'), 'machine-local memory profile'), 'bearer_token_env', '');
+  const malformed = t3.translateT3(serviceOf('basic-memory') as never, machine as never);
+  assert.equal(malformed.entry, null);
+  assert.ok(malformed.unresolvedCredentials.length > 0);
 });
 
 test('test_stdio_command_ref_resolves_command_argv_and_env_refs', () => {
@@ -441,10 +447,10 @@ test('test_baseline_digest_binds_identity_scope_and_server_maps', () => {
 function buildT3(
   selections: unknown = ['basic-memory', 'issue-tracker'],
   stateOverrides: Parameters<typeof t3State>[1] = {},
-  options: { machine?: unknown; inventory?: unknown; scope?: 'project' | 'environment' } = {},
+  options: { machine?: typeof MACHINE; inventory?: unknown; scope?: 'project' | 'environment' } = {},
 ): unknown {
   return mc.buildPlan(PROJECT, MAPPING, selections, {
-    machine: structuredClone(MACHINE),
+    machine: options.machine ?? structuredClone(MACHINE),
     clients: ['t3'],
     t3State: t3State(PROJECT, stateOverrides),
     t3Inventory: options.inventory ?? inventory(),
@@ -599,6 +605,31 @@ const MEMORY_ENTRY = {
   url: `https://${HOST_SENTINEL}/mcp`,
   headers: { Authorization: 'Bearer ${BASIC_MEMORY_TOKEN}' },
 };
+
+test('test_tokenless_memory_plan_verifies_project_registration', () => {
+  const machine = structuredClone(MACHINE);
+  const endpoint = `https://${HOST_SENTINEL}/mcp`;
+  set(get(machine, 'local_config_refs'), 'machine-local memory profile', { endpoint });
+  const selections = ['basic-memory'];
+  const plan = buildT3(selections, {}, { machine });
+  const action = actionFor(plan, 'basic-memory');
+  assert.equal(get(action, 'action'), 'add');
+  assert.equal(get(get(action, 'entry'), 'url'), '<local_config_ref:machine-local memory profile>');
+  assert.equal(get(get(action, 'entry'), 'headers'), undefined);
+  setConfirmed(plan);
+
+  const baseline = t3State(PROJECT);
+  const before = verify(plan, baseline, baseline, { selections, machine });
+  assert.equal(get(before, 'status'), 'resume');
+  assert.equal(get(before, 'confirmed_prefix'), 0);
+
+  const observed = t3State(PROJECT, {
+    project: { memory: { enabled: true, url: endpoint } },
+  });
+  const after = verify(plan, baseline, observed, { selections, machine });
+  assert.equal(get(after, 'status'), 'complete');
+  assert.equal(get(after, 'confirmed_prefix'), 1);
+});
 
 test('test_recovery_resume_exact_confirmed_prefix', () => {
   const baseline = t3State(PROJECT);
