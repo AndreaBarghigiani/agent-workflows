@@ -634,21 +634,14 @@ export function translateT3(service: Dict, machine: Dict): T3Translation {
       machine,
       dictGet(connection, 'local_config_ref'),
     );
-    if (credential === null && details !== null) {
-      if (!dictHas(details, 'bearer_token_env')) {
-        unresolvedCredentials.push(
-          'the machine connection profile is tokenless; without an exact ' +
-            'bearer_token_env environment-variable name the credential effect is unresolved',
-        );
+    if (credential === null && details !== null && dictHas(details, 'bearer_token_env')) {
+      const bearer = dictGet(details, 'bearer_token_env');
+      if (typeof bearer === 'string' && ENV_VAR.test(bearer)) {
+        credential = bearer;
       } else {
-        const bearer = dictGet(details, 'bearer_token_env');
-        if (typeof bearer === 'string' && ENV_VAR.test(bearer)) {
-          credential = bearer;
-        } else {
-          unresolvedCredentials.push(
-            'the machine connection profile has no exact bearer_token_env environment-variable name',
-          );
-        }
+        unresolvedCredentials.push(
+          'the machine connection profile has no exact bearer_token_env environment-variable name',
+        );
       }
     }
     if (credential !== null && !ENV_VAR.test(credential)) {
