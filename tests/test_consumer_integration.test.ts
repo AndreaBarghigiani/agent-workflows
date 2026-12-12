@@ -1,0 +1,533 @@
+/**
+ * End-to-end consumer integration regressions for issue #4.
+ *
+ * These tests use a real disposable Git consumer with the toolkit pinned as a
+ * submodule, then drive the pinned dispatcher exactly as a consumer would.
+ * They complement the module-level suites by proving that an ordinary refresh
+ * preserves the consumer-owned state the Antigravity verification depends on.
+ */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const ADOPTED_FIXTURE = join(ROOT, 'tests/fixtures/adopted-consumer');
+const MCP_FIXTURES = join(ROOT, 'tests/fixtures/mcp-requirements');
+const LIBRARY = '.agent-workflows';
+const DISPATCHER = join(LIBRARY, 'bin/agent-workflows.ts');
+const CONFIG_T3 = '.agent-workflows-t3.json';
+const BOOTSTRAP_T3 = '.agent-workflows-t3.mjs';
+const DELIVERY_PROFILES = '.agents/delivery-profiles.json';
+const ADOPTED_MANIFEST = '.agents/adopted-skills.json';
+const MCP_CONFIG = '.agents/mcp_config.json';
+const CAPABILITIES = '.agent-workflows-capabilities.json';
+
+interface RunResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+function run(
+  command: string,
+  args: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): RunResult {
+  // Keep Git and nested dispatcher calls inside the disposable repositories.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
+  );
+  const result = spawnSync(command, args, {
+    cwd: options.cwd,
+    encoding: 'utf8',
+    env: { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1', ...options.env },
+  });
+  return {
+    status: result.status ?? -1,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+  };
+}
+
+function assertRun(result: RunResult, label: string): RunResult {
+  assert.equal(
+    result.status,
+    0,
+    `${label}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  return result;
+}
+
+function git(
+  root: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = {},
+): RunResult {
+  return run('git', ['-C', root, ...args], { env });
+}
+
+function gitOk(
+  root: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = {},
+): string {
+  return assertRun(git(root, args, env), `git ${args.join(' ')}`).stdout.trim();
+}
+
+function commit(root: string, message: string): void {
+  gitOk(root, [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '-qm', message,
+  ]);
+}
+
+function writeText(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content, 'utf8');
+}
+
+function readText(path: string): string {
+  return readFileSync(path, 'utf8');
+}
+
+function copyLibrary(destination: string): void {
+  for (const relativePath of [
+    'bin',
+    'scripts',
+    'docs',
+    '.agents/skills',
+    '.codex/agents',
+  ]) {
+    const target = join(destination, relativePath);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(ROOT, relativePath), target, { recursive: true });
+  }
+  writeText(join(destination, 'README.md'), '# Disposable pinned library\n');
+}
+
+interface ConsumerFixture {
+  tmp: string;
+  root: string;
+  source: string;
+  library: string;
+  initialHead: string;
+}
+
+function consumerFixture(t: { after: (fn: () => void) => void }): ConsumerFixture {
+  const tmp = mkdtempSync(join(tmpdir(), 'consumer-integration-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const source = join(tmp, 'library-source');
+  const root = join(tmp, 'consumer');
+  mkdirSync(source, { recursive: true });
+  mkdirSync(root, { recursive: true });
+  copyLibrary(source);
+  assertRun(run('git', ['init', '-q', source]), 'git init library');
+  gitOk(source, ['add', '.']);
+  commit(source, 'library pin v1');
+  assertRun(run('git', ['init', '-q', root]), 'git init consumer');
+  writeText(join(root, 'AGENTS.md'), '# Consumer\n\nProject instructions.\n');
+  writeText(join(root, 'CLAUDE.md'), '# Consumer Claude notes\n');
+  writeText(join(root, '.gitignore'), 'owner-ignore\n');
+  gitOk(root, [
+    '-c', 'protocol.file.allow=always',
+    'submodule', 'add', '-q', source, LIBRARY,
+  ]);
+  gitOk(root, [
+    'add', '.gitmodules', LIBRARY, 'AGENTS.md', 'CLAUDE.md', '.gitignore',
+  ]);
+  commit(root, 'consumer pin');
+  return {
+    tmp,
+    root,
+    source,
+    library: join(root, LIBRARY),
+    initialHead: gitOk(root, ['rev-parse', 'HEAD']),
+  };
+}
+
+function toolkit(
+  fixture: ConsumerFixture,
+  args: string[],
+  env: NodeJS.ProcessEnv = {},
+): RunResult {
+  return run(
+    process.execPath,
+    [join(fixture.root, DISPATCHER), ...args],
+    {
+      cwd: fixture.root,
+      env: { GIT_ALLOW_PROTOCOL: 'file', ...env },
+    },
+  );
+}
+
+function toolkitOk(
+  fixture: ConsumerFixture,
+  args: string[],
+  env: NodeJS.ProcessEnv = {},
+): RunResult {
+  return assertRun(toolkit(fixture, args, env), `agent-workflows ${args.join(' ')}`);
+}
+
+function installArgs(memory?: 'enabled' | 'declined', check = false): string[] {
+  const args = [
+    'install', '--project', '.',
+    '--codex-agents', '--claude-skills', '--delivery-profiles',
+  ];
+  if (memory !== undefined) args.push('--memory', memory);
+  if (check) args.push('--check');
+  return args;
+}
+
+function advancePin(fixture: ConsumerFixture): string {
+  writeText(
+    join(fixture.source, 'docs/refresh-marker.md'),
+    '# Reviewed pin refresh fixture\n',
+  );
+  writeText(
+    join(fixture.source, '.agents/skills/refresh-probe/SKILL.md'),
+    '---\nname: refresh-probe\ndescription: Disposable refresh probe.\n---\n' +
+      '# Refresh probe\n',
+  );
+  writeText(
+    join(fixture.source, '.codex/agents/refresh-probe.toml'),
+    "name = 'refresh-probe'\n",
+  );
+  gitOk(fixture.source, [
+    'add', 'docs/refresh-marker.md', '.agents/skills/refresh-probe',
+    '.codex/agents/refresh-probe.toml',
+  ]);
+  commit(fixture.source, 'library pin v2');
+  const pin = gitOk(fixture.source, ['rev-parse', 'HEAD']);
+  gitOk(fixture.library, ['fetch', '--quiet', 'origin'], {
+    GIT_ALLOW_PROTOCOL: 'file',
+  });
+  gitOk(fixture.library, ['checkout', '-q', pin]);
+  gitOk(fixture.root, ['add', LIBRARY]);
+  commit(fixture.root, 'adopt reviewed library refresh');
+  return pin;
+}
+
+function snapshotPaths(root: string, paths: string[]): Map<string, Buffer> {
+  return new Map(paths.map((path) => [path, readFileSync(join(root, path))]));
+}
+
+function assertSnapshot(
+  root: string,
+  before: Map<string, Buffer>,
+): void {
+  for (const [path, bytes] of before) {
+    assert.ok(
+      readFileSync(join(root, path)).equals(bytes),
+      `${path} changed across refresh`,
+    );
+  }
+}
+
+function assertManagedLink(link: string, target: string): void {
+  assert.ok(lstatSync(link).isSymbolicLink(), `${link} is not a link`);
+  assert.equal(realpathSync(link), realpathSync(target));
+  assert.ok(!readlinkSync(link).startsWith('/'), `${link} is absolute`);
+}
+
+function assertRefreshProbe(fixture: ConsumerFixture): void {
+  for (const link of [
+    join(fixture.root, '.agents/skills/refresh-probe'),
+    join(fixture.root, '.claude/skills/refresh-probe'),
+  ]) {
+    assertManagedLink(
+      link,
+      join(fixture.library, '.agents/skills/refresh-probe'),
+    );
+  }
+  assertManagedLink(
+    join(fixture.root, '.codex/agents/refresh-probe.toml'),
+    join(fixture.library, '.codex/agents/refresh-probe.toml'),
+  );
+}
+
+test('declined consumer install, T3 readiness, adoption and refresh preserve owner state', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('declined'));
+  toolkitOk(fixture, installArgs(undefined, true));
+  assertManagedLink(
+    join(fixture.root, '.claude/skills/shape-issue'),
+    join(fixture.library, '.agents/skills/shape-issue'),
+  );
+  assertManagedLink(
+    join(fixture.root, '.codex/agents/issue-reviewer.toml'),
+    join(fixture.library, '.codex/agents/issue-reviewer.toml'),
+  );
+
+  const profilesContent = JSON.stringify({
+    default: {
+      implement: {
+        provider: 'antigravity',
+        model: 'gemini-4-neon',
+        reasoning: 'high',
+      },
+      review: {
+        provider: 'codex',
+        model: 'gpt-6.1-sol',
+        reasoning: 'high',
+      },
+    },
+  }, null, 2) + '\n';
+  writeText(join(fixture.root, DELIVERY_PROFILES), profilesContent);
+
+  const localProfile = join(fixture.root, '.codex/agents/issue-implementer.toml');
+  unlinkSync(localProfile);
+  writeText(localProfile, '# owner-reviewed local implementation profile\n');
+
+  for (const folder of ['.claude/skills', '.codex/skills']) {
+    cpSync(
+      join(ADOPTED_FIXTURE, '.agents/skills/palette'),
+      join(fixture.root, folder, 'palette'),
+      { recursive: true },
+    );
+  }
+  toolkitOk(fixture, ['adopt_skills', '--project', '.', '--apply']);
+  const canonical = join(fixture.root, '.agents/skills/palette');
+  assert.ok(lstatSync(canonical).isDirectory());
+  const claudePalette = join(fixture.root, '.claude/skills/palette');
+  assert.ok(lstatSync(claudePalette).isSymbolicLink());
+  assert.equal(realpathSync(claudePalette), realpathSync(canonical));
+  assert.ok(!readlinkSync(claudePalette).startsWith('/'));
+  // Codex reads .agents/skills natively, so adoption removes that duplicate
+  // copy without replacing it with a harness link.
+  assert.ok(!existsSync(join(fixture.root, '.codex/skills/palette')));
+
+  const publicRemote = JSON.parse(
+    readText(join(MCP_FIXTURES, 'public-remote.json')),
+  ) as { services: { guidance: string[] }[] };
+  publicRemote.services[0].guidance = ['AGENTS.md'];
+  writeText(
+    join(fixture.root, '.agents/mcp-requirements.json'),
+    JSON.stringify(publicRemote, null, 2) + '\n',
+  );
+  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
+    version: 1,
+    services: {
+      'shared-docs': { registration: 'shared_docs' },
+    },
+  }, null, 2) + '\n');
+  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
+  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
+    mcpServers: {
+      shared_docs: { serverUrl: 'https://docs.example.test/mcp' },
+    },
+  });
+
+  writeText(join(fixture.root, 't3.json'), JSON.stringify({
+    unrelated: { keep: true },
+    scripts: [{ id: 'manual', name: 'Manual', command: 'true' }],
+  }, null, 2) + '\n');
+  const reviewedInputs = join(fixture.tmp, 'reviewed-t3-inputs.json');
+  writeText(reviewedInputs, JSON.stringify({
+    choice: 'enabled',
+    library: LIBRARY,
+    base: fixture.initialHead,
+    profiles: ['issue-implementer.toml', 'issue-reviewer.toml'],
+    memory: { routing_source: null },
+  }, null, 2) + '\n');
+  toolkitOk(fixture, [
+    't3_readiness', '--project', '.',
+    '--record-choice', 'enabled', '--config-file', reviewedInputs,
+  ]);
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--configure-action']);
+  const t3Document = JSON.parse(readText(join(fixture.root, 't3.json'))) as {
+    unrelated: { keep: boolean };
+    scripts: Record<string, unknown>[];
+  };
+  assert.equal(t3Document.unrelated.keep, true);
+  assert.equal(t3Document.scripts.length, 2);
+  assert.equal(t3Document.scripts[1].id, 'agent-workflows-ready');
+  const readinessFiles = snapshotPaths(fixture.root, [
+    't3.json', CONFIG_T3, BOOTSTRAP_T3,
+  ]);
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--configure-action']);
+  assertSnapshot(fixture.root, readinessFiles);
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--check']);
+
+  const ownerState = snapshotPaths(fixture.root, [
+    DELIVERY_PROFILES,
+    ADOPTED_MANIFEST,
+    MCP_CONFIG,
+    CAPABILITIES,
+    'CLAUDE.md',
+    '.agents/mcp-requirements.json',
+    '.agents/antigravity-mcp.json',
+    '.agents/skills/palette/SKILL.md',
+    '.codex/agents/issue-implementer.toml',
+  ]);
+  gitOk(fixture.root, ['add', '-A']);
+  commit(fixture.root, 'install workflow toolkit');
+
+  const worktree = join(fixture.tmp, 'fresh-worktree');
+  gitOk(fixture.root, ['worktree', 'add', '--detach', worktree, 'HEAD'], {
+    GIT_ALLOW_PROTOCOL: 'file',
+  });
+  const bootstrap = run(
+    process.execPath,
+    [join(worktree, BOOTSTRAP_T3)],
+    {
+      cwd: worktree,
+      env: { GIT_ALLOW_PROTOCOL: 'file' },
+    },
+  );
+  assertRun(bootstrap, 'fresh worktree bootstrap');
+  assert.ok(existsSync(join(worktree, '.agents/skills/shape-issue')));
+  assert.ok(existsSync(join(worktree, '.codex/agents/issue-reviewer.toml')));
+  assert.ok(existsSync(join(worktree, MCP_CONFIG)));
+
+  advancePin(fixture);
+  const refresh = toolkitOk(fixture, installArgs());
+  assert.match(refresh.stdout, /existing delivery profiles preserved/);
+  toolkitOk(fixture, installArgs(undefined, true));
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--check']);
+  assertRefreshProbe(fixture);
+
+  assertSnapshot(fixture.root, ownerState);
+  assertSnapshot(fixture.root, readinessFiles);
+  assert.ok(lstatSync(localProfile).isFile());
+  assert.ok(!lstatSync(localProfile).isSymbolicLink());
+  assert.ok(lstatSync(canonical).isDirectory());
+  assert.equal(realpathSync(claudePalette), realpathSync(canonical));
+  assert.ok(!existsSync(join(fixture.root, '.codex/skills/palette')));
+  assertManagedLink(
+    join(fixture.root, '.claude/skills/shape-issue'),
+    join(fixture.library, '.agents/skills/shape-issue'),
+  );
+  assertManagedLink(
+    join(fixture.root, '.codex/agents/issue-reviewer.toml'),
+    join(fixture.library, '.codex/agents/issue-reviewer.toml'),
+  );
+  assert.deepEqual(JSON.parse(readText(join(fixture.root, CAPABILITIES))), {
+    schema_version: 1,
+    memory: 'declined',
+  });
+  for (const path of ['.agents/memory', '.agents/skills/setup-basic-memory', '.claude/skills/setup-basic-memory']) {
+    assert.equal(lstatSync(join(fixture.root, path), { throwIfNoEntry: false }), undefined, path);
+  }
+});
+
+test('enabled consumer refresh preserves memory routing, connections and Antigravity MCP registration', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('enabled'));
+
+  const home = join(fixture.tmp, 'home');
+  const xdg = join(home, '.config');
+  const profile = join(xdg, 'agent-workflows/memory-connection.toml');
+  writeText(profile, [
+    'schema_version = 1',
+    'endpoint = "https://memory.example.test/mcp"',
+    '',
+  ].join('\n'));
+  const routingInput = join(fixture.tmp, 'reviewed-memory.toml');
+  writeText(routingInput, `schema_version = 2
+[project]
+id = "pilot"
+[memory]
+write_project = "pilot"
+search_projects = ["pilot"]
+related_projects = []
+mcp_server = "basic_memory"
+[connection]
+clients = ["claude"]
+`);
+  const memoryEnv = {
+    HOME: home,
+    XDG_CONFIG_HOME: xdg,
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+  };
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.',
+    '--portable', routingInput,
+    '--claude-skills',
+    '--profile', profile,
+  ], memoryEnv);
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--check',
+    '--claude-skills', '--profile', profile,
+  ], memoryEnv);
+
+  const basicMemory = JSON.parse(
+    readText(join(MCP_FIXTURES, 'basic-memory.json')),
+  ) as { services: { guidance: string[] }[] };
+  basicMemory.services[0].guidance = ['AGENTS.md'];
+  writeText(
+    join(fixture.root, '.agents/mcp-requirements.json'),
+    JSON.stringify(basicMemory, null, 2) + '\n',
+  );
+  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
+    version: 1,
+    services: {
+      'basic-memory': {
+        registration: 'basic_memory',
+        source: { client: 'claude', registration: 'basic_memory' },
+      },
+    },
+  }, null, 2) + '\n');
+  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
+  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
+    mcpServers: {
+      basic_memory: { serverUrl: 'https://memory.example.test/mcp' },
+    },
+  });
+
+  const ownerState = snapshotPaths(fixture.root, [
+    CAPABILITIES,
+    '.agents/memory/config.toml',
+    '.agents/memory/config.md',
+    '.mcp.json',
+    MCP_CONFIG,
+    '.agents/mcp-requirements.json',
+    '.agents/antigravity-mcp.json',
+    'AGENTS.md',
+    'CLAUDE.md',
+  ]);
+  assert.deepEqual(JSON.parse(readText(join(fixture.root, CAPABILITIES))), {
+    schema_version: 1,
+    memory: 'enabled',
+  });
+  const memorySkill = join(fixture.root, '.agents/skills/setup-basic-memory');
+  assert.ok(lstatSync(memorySkill).isSymbolicLink());
+  gitOk(fixture.root, ['add', '-A']);
+  commit(fixture.root, 'configure memory and MCP');
+
+  advancePin(fixture);
+  toolkitOk(fixture, installArgs());
+  toolkitOk(fixture, installArgs(undefined, true));
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--check',
+    '--claude-skills', '--profile', profile,
+  ], memoryEnv);
+  assertRefreshProbe(fixture);
+
+  assertSnapshot(fixture.root, ownerState);
+  assert.deepEqual(JSON.parse(readText(join(fixture.root, CAPABILITIES))), {
+    schema_version: 1,
+    memory: 'enabled',
+  });
+  assert.ok(lstatSync(memorySkill).isSymbolicLink());
+  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
+    mcpServers: {
+      basic_memory: { serverUrl: 'https://memory.example.test/mcp' },
+    },
+  });
+});
