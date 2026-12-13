@@ -21,7 +21,13 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import * as mcpRequirements from './mcp_requirements.ts';
-import { endpointReport, redactedEndpointUrl, redactCommandToken } from './mcp_discover.ts';
+import {
+  endpointReport,
+  redactedEndpointScheme,
+  redactedEndpointUrl,
+  redactCommandToken,
+  SIMPLE_CLI_FLAG,
+} from './mcp_discover.ts';
 import { jsonDumpsSorted } from './memory_connections.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { pyRepr, pyStrRepr } from './lib/pyrepr.ts';
@@ -549,8 +555,11 @@ function credentialLikeArgs(command: readonly string[]): string[] {
       flag.startsWith('-') &&
       /token|key|secret|password|passwd|credential|auth|api/i.test(flag.replace(/^-+/, ''))
     ) {
+      const label = SIMPLE_CLI_FLAG.test(flag)
+        ? `command argument ${flag}`
+        : `command argument at position ${index}`;
       problems.push(
-        `command argument ${flag} looks credential-bearing; use environment-variable ` +
+        `${label} looks credential-bearing; use environment-variable ` +
           'references instead of literal credential arguments',
       );
     }
@@ -662,7 +671,7 @@ export function translateT3(service: Dict, machine: Dict): T3Translation {
         const scheme = pyUrlsplit(endpoint).scheme;
         if (scheme !== 'http' && scheme !== 'https') {
           diagnostics.push(
-            `endpoint scheme ${pyStrRepr(scheme)} is not a transport T3 can express`,
+            `endpoint scheme ${redactedEndpointScheme(endpoint, scheme)} is not a transport T3 can express`,
           );
         }
       } catch {

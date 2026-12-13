@@ -611,6 +611,81 @@ test('test_stdio_argv_is_redacted_in_plan_even_when_executable_is_bare', () => {
   assert.ok(!serialized.includes('lint-mcp'));
 });
 
+
+test('test_schemeless_local_config_ref_scheme_is_redacted_in_t3_check_and_plan', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  set(
+    get(get(machine, 'local_config_refs'), 'machine-local memory profile'),
+    'endpoint',
+    'ref-host.example.test:8443/mcp',
+  );
+  const state = t3State(PROJECT);
+  const report = mc.assess(PROJECT, {
+    machine,
+    mapping: { 'basic-memory': { t3: 'memory' } },
+    clients: ['t3'],
+    t3State: state,
+    t3Inventory: inventory(),
+  });
+  const checkResult = resultFor(report, 'basic-memory');
+  assert.ok(
+    (get(checkResult, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('endpoint scheme <redacted>'),
+    ),
+  );
+  assert.ok(!jsonDumps(report).includes('ref-host.example.test'));
+
+  const plan = buildT3(['basic-memory'], {}, { machine: machine as typeof MACHINE });
+  const act = actionFor(plan, 'basic-memory');
+  assert.equal(get(act, 'action'), 'unsupported');
+  assert.ok(
+    (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('endpoint scheme <redacted>'),
+    ),
+  );
+  assert.ok(!jsonDumps(plan).includes('ref-host.example.test'));
+});
+
+test('test_credential_like_nonflag_uses_position_in_t3_check_and_plan', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  set(get(machine, 'local_config_refs'), 'LINT_MCP_COMMAND', {
+    command: [
+      'lint-mcp',
+      '--auth-server:https://ref-host.example.test/x',
+      '--stdio',
+    ],
+  });
+  const state = t3State(PROJECT);
+  const report = mc.assess(PROJECT, {
+    machine,
+    mapping: { 'local-lint': { t3: 'lint' } },
+    clients: ['t3'],
+    t3State: state,
+    t3Inventory: inventory(),
+  });
+  const checkResult = resultFor(report, 'local-lint');
+  assert.ok(
+    (get(checkResult, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('command argument at position 1 looks credential-bearing'),
+    ),
+  );
+  const checkSerialized = jsonDumps(report);
+  assert.ok(!checkSerialized.includes('ref-host.example.test'));
+  assert.ok(!checkSerialized.includes('--auth-server:https://'));
+
+  const plan = buildT3(['local-lint'], {}, { machine: machine as typeof MACHINE });
+  const act = actionFor(plan, 'local-lint');
+  assert.equal(get(act, 'action'), 'unsupported');
+  assert.ok(
+    (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('command argument at position 1 looks credential-bearing'),
+    ),
+  );
+  const planSerialized = jsonDumps(plan);
+  assert.ok(!planSerialized.includes('ref-host.example.test'));
+  assert.ok(!planSerialized.includes('--auth-server:https://'));
+});
+
 // --- Recovery verification ----------------------------------------------------
 
 function setConfirmed(plan: unknown): void {

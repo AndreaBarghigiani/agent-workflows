@@ -28,6 +28,7 @@ import {
   discoverMcpRegistrations,
   endpointReport,
   formatDiscoverySummary,
+  redactedEndpointScheme,
   redactedEndpointUrl,
   redactCommandToken,
   type McpDiscoveryReport,
@@ -402,6 +403,20 @@ test('endpointReport and redactedEndpointUrl expose the shared rendering contrac
     redactedEndpointUrl({ ...named, host: 'docs.example.test', host_redacted: false }),
     'https://docs.example.test',
   );
+});
+
+test('redactedEndpointScheme names only real allowlisted URL schemes', () => {
+  for (const [endpoint, scheme] of [
+    ['ref-host.example.test:8443/mcp', 'ref-host.example.test'],
+    ['ftp:8443/mcp', 'ftp'],
+    ['custom://host/mcp', 'custom'],
+    ['custom-private://host/mcp', 'custom-private'],
+    ['//host/mcp', ''],
+  ] as const) {
+    assert.equal(redactedEndpointScheme(endpoint, scheme), '<redacted>');
+  }
+  assert.equal(redactedEndpointScheme('ws://host.example.test/mcp', 'ws'), "'ws'");
+  assert.equal(redactedEndpointScheme('ftp://host.example.test/mcp', 'ftp'), "'ftp'");
 });
 
 test('redactCommandToken allows simple executable names and redacts host-like or compound tokens', () => {

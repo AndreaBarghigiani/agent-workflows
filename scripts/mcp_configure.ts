@@ -119,8 +119,10 @@ import {
   discoverMcpRegistrations,
   endpointReport,
   formatDiscoverySummary,
+  redactedEndpointScheme,
   redactedEndpointUrl,
   redactCommandToken,
+  SIMPLE_CLI_FLAG,
   type EndpointReport,
 } from './mcp_discover.ts';
 import {
@@ -2711,7 +2713,7 @@ function unregistered(
           scheme === null
             ? 'the resolved endpoint cannot be parsed; not a' +
                 ' transport this client can express'
-            : `resolved endpoint scheme ${pyStrRepr(scheme)} is not a` +
+            : `resolved endpoint scheme ${redactedEndpointScheme(endpoint as string, scheme)} is not a` +
                 ' transport this client can express',
         );
         return;
@@ -3266,8 +3268,11 @@ function credentialArgs(command: string[], machine: Dict): string[] {
       credentialFlagSearch(flag.replace(/^-+/, '')) &&
       (separator !== '' || index < command.length - 1)
     ) {
+      const label = SIMPLE_CLI_FLAG.test(flag)
+        ? `argument ${flag}`
+        : `argument at position ${index}`;
       diagnostics.push(
-        `argument ${flag} looks credential-bearing; reference a` +
+        `${label} looks credential-bearing; reference a` +
           ' credential env-var name instead of a literal value',
       );
     }
@@ -3641,8 +3646,8 @@ function antigravitySafetyGate(input: AntigravityGateInput): string[] {
         !parsed.hostname
       ) {
         diagnostics.push(
-          'remote URL must be an http or https origin with a hostname for' +
-            ' Antigravity',
+          `remote URL scheme ${redactedEndpointScheme(url, parsed.scheme)} must be an http or` +
+            ' https origin with a hostname for Antigravity',
         );
       }
     }
@@ -3956,7 +3961,7 @@ function translate(
     }
     if (scheme !== 'http' && scheme !== 'https') {
       diagnostics.push(
-        `endpoint scheme ${pyStrRepr(scheme)} is not a transport` +
+        `endpoint scheme ${redactedEndpointScheme(endpoint, scheme)} is not a transport` +
           ` ${client} can express`,
       );
       return [null, diagnostics, untranslated, prerequisites];
@@ -4109,8 +4114,6 @@ function serviceCommandRef(service: Dict): string | null {
     : null;
 }
 
-const SIMPLE_CLI_FLAG = /^--?[A-Za-z][A-Za-z0-9-]*$/;
-
 /** Whether a command argv is anything other than a safe executable plus simple flags. */
 function commandNeedsRedaction(command: unknown): boolean {
   if (!Array.isArray(command) || command.length === 0) return false;
@@ -4214,6 +4217,20 @@ function fillTranslation(
           ['client', srcClient],
           ['registration', srcRegistration],
         ]);
+        machineLocal = true;
+        const ep = endpointReport(endpoint as string);
+        if (
+          ep !== null &&
+          (ep.userinfo_redacted || ep.query_redacted || ep.fragment_redacted)
+        ) {
+          const parts: string[] = [];
+          if (ep.userinfo_redacted) parts.push('userinfo');
+          if (ep.query_redacted) parts.push('query string');
+          if (ep.fragment_redacted) parts.push('fragment');
+          diagnostics.push(
+            `selected source registration ${pyStrRepr(`${srcClient}/${srcRegistration}`)} carries URL ${parts.join('/')} material that may include credentials (hidden in plan output); review the source entry before applying`,
+          );
+        }
       }
     } else if (
       commandRef === null &&
@@ -5227,6 +5244,20 @@ export function buildPlan(
             `destination ${dictGet(action, 'file')} is ignored by untracked ` +
               `${ignoreSource}; commit ${ignoreSource} so fresh checkouts ` +
               'inherit the ignore rule',
+          );
+        }
+      } else if (
+        !machineLocal &&
+        inGitRepo &&
+        isDict(dictGet(action, 'source_ref'))
+      ) {
+        const gitStatus = dictGet(destination, 'git_status');
+        if (gitStatus === 'tracked' || gitStatus === 'untracked') {
+          appendDiagnostic(
+            action,
+            `destination ${dictGet(action, 'file')} is ${
+              gitStatus === 'tracked' ? 'tracked by Git' : 'not git-ignored'
+            }; review the hidden source registration before applying so private arguments are not committed`,
           );
         }
       }
@@ -7062,10 +7093,18 @@ export function apply(
     const ref = dictGet(action, 'local_config_ref');
     const cmdRef = dictGet(action, 'command_ref');
     const sourceRef = dictGet(action, 'source_ref');
+    const sourceRefIsRemote =
+      isDict(sourceRef) &&
+      isDict(dictGet(action, 'entry')) &&
+      typeof dictGet(
+        dictGet(action, 'entry') as Dict,
+        endpointField(dictGet(action, 'client') as string),
+      ) === 'string';
     const machineLocal =
       dictGet(action, 'machine_local') === true ||
       typeof ref === 'string' ||
-      typeof cmdRef === 'string';
+      typeof cmdRef === 'string' ||
+      sourceRefIsRemote;
     if (machineLocal) {
       const destination = requireCheckout(
         dictGet(action, 'file') as string,

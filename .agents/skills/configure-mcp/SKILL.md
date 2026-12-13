@@ -269,7 +269,10 @@ recorded sequence:
    registration whose endpoint is not exactly declared in the manifest, or
    whose stdio argv is not a safe executable plus simple flags, stays as a
    `<source_ref:client/registration>` placeholder with the source client
-   file's digest recorded in the plan. A stdio `command_ref` remains visible
+   file's digest recorded in the plan. Hidden remote `source_ref` endpoints
+   are machine-local; when the hidden URL carries userinfo, a query string
+   or a fragment, the plan emits a redacted diagnostic naming only those URL
+   component kinds. A stdio `command_ref` remains visible
    only for a safe bare executable plus simple flags; paths, URLs,
    whitespace-bearing tokens, bare hostnames or IP addresses, host arguments
    and other non-simple arguments stay as `<command_ref:...>` placeholders.
@@ -335,13 +338,18 @@ recorded sequence:
   stdio `command_ref` commands/paths, host-like or whitespace-bearing command
   tokens and credential values out of tracked files and plan output. Inside a
   Git repository, generated files carrying machine-local `local_config_ref`
-  endpoints or resolved `command_ref` commands must be ignored by a
-  repository `.gitignore` (commit it so fresh checkouts inherit the rule);
-  tracked, unignored, `.git/info/exclude`-only and global-only-excluded
-  destinations are refused. Outside a Git repository (`git_status: not-git`),
-  Git tracking and ignore checks are unavailable and reported as `not-git`.
-  Preserve unrelated registrations and settings byte-for-byte unless the
-  reviewed plan explicitly changes them.
+  endpoints, hidden remote `source_ref` endpoints or resolved `command_ref`
+  commands must be ignored by a repository `.gitignore` (commit it so fresh
+  checkouts inherit the rule); tracked, unignored,
+  `.git/info/exclude`-only and global-only-excluded destinations are
+  refused. Hidden stdio `source_ref` commands remain redacted in plan
+  output. They warn when their destination is tracked or unignored so the
+  owner reviews the hidden source before applying, and they enforce the
+  same repository `.gitignore` boundary when the service is backed by
+  `local_config_ref` or `command_ref`. Outside a Git repository
+  (`git_status: not-git`), Git tracking and ignore checks are unavailable
+  and reported as `not-git`. Preserve unrelated registrations and settings
+  byte-for-byte unless the reviewed plan explicitly changes them.
 
 ## Reporting
 

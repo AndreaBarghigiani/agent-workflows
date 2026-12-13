@@ -47,6 +47,9 @@ import { pyUrlsplit } from './lib/pyurl.ts';
 export const DISCOVERY_REPORT_KIND = 'mcp-discovery';
 export const DISCOVERY_REPORT_VERSION = 1;
 
+/** Simple CLI flags safe to name in redacted diagnostics. */
+export const SIMPLE_CLI_FLAG = /^--?[A-Za-z][A-Za-z0-9-]*$/;
+
 const CLIENT_ORDER = ['claude', 'codex', 'opencode', 'antigravity'] as const;
 const OPENCODE_PROJECT_PATHS = [
   'opencode.json',
@@ -587,6 +590,34 @@ function hostClass(hostname: string): EndpointReport['host_class'] {
     return 'private';
   }
   return 'public';
+}
+
+const DIAGNOSTIC_SCHEMES = new Set([
+  'http',
+  'https',
+  'ws',
+  'wss',
+  'ftp',
+  'ftps',
+  'sse',
+  'grpc',
+  'grpcs',
+]);
+
+/** Safe scheme token for diagnostics; schemeless host:port and unknown schemes redact. */
+export function redactedEndpointScheme(
+  endpoint: string,
+  scheme: string,
+): string {
+  const normalized = scheme.toLowerCase();
+  if (
+    normalized !== '' &&
+    DIAGNOSTIC_SCHEMES.has(normalized) &&
+    endpoint.toLowerCase().startsWith(`${normalized}://`)
+  ) {
+    return `'${normalized}'`;
+  }
+  return '<redacted>';
 }
 
 export function endpointReport(url: string | null): EndpointReport | null {

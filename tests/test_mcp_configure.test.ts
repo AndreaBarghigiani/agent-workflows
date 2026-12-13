@@ -2162,6 +2162,37 @@ function writeJsonFile(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+function gitFixture(root: string, args: string[]): void {
+  const result = spawnSync('git', args, {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+}
+
+function initGitFixture(root: string, gitignore = ''): void {
+  gitFixture(root, ['init', '-q']);
+  if (gitignore !== '') writeFileSync(join(root, '.gitignore'), gitignore);
+}
+
+function commitGitFixture(root: string): void {
+  gitFixture(root, ['add', '-A']);
+  gitFixture(root, [
+    '-c',
+    'user.email=test@example.test',
+    '-c',
+    'user.name=test',
+    'commit',
+    '-qm',
+    'fixture',
+  ]);
+}
+
 function createEndpointRedactionFixture(): EndpointFixture {
   const temp = realpathSync(
     mkdtempSync(join(tmpdir(), 'aw-mcp-endpoint-redaction-')),
@@ -2698,6 +2729,7 @@ function createSourceRefFixture(): SourceRefFixture {
         type: 'remote',
         local_config_ref: 'bridge profile',
       }),
+      sourceFixtureService('harmless-stdio'),
     ],
   });
   writeJsonFile(join(root, '.mcp.json'), {
@@ -2717,6 +2749,10 @@ function createSourceRefFixture(): SourceRefFixture {
       'apply-src': {
         type: 'http',
         url: 'https://apply-private.example.test/mcp',
+      },
+      'harmless-src': {
+        command: 'npx',
+        args: ['-y', '@scope/pkg'],
       },
     },
   });
@@ -2748,6 +2784,12 @@ function createSourceRefFixture(): SourceRefFixture {
       codex: 'bridge-target',
       opencode: 'bridge-target',
       antigravity: 'bridge-target',
+    },
+    'harmless-stdio': {
+      claude: 'harmless-target',
+      codex: 'harmless-target',
+      opencode: 'harmless-target',
+      antigravity: 'harmless-target',
     },
   };
   return { temp, root, machine, mapping };
@@ -2782,6 +2824,7 @@ function assertNoSourceFixtureLeaks(serialized: string): void {
     'source-private.example.test',
     'bridge-private.example.test',
     'apply-private.example.test',
+    '@scope/pkg',
   ]) {
     assert.ok(!serialized.includes(leak), `plan leaked ${leak}`);
   }
@@ -3084,6 +3127,326 @@ test('test_stdio_source_ref_apply_restores_argv_without_unredacting_plan', () =>
   } finally {
     rmSync(fixture.temp, { recursive: true, force: true });
   }
+});
+
+test('test_schemeless_local_config_ref_and_source_schemes_are_redacted', () => {
+  const createFixture = (includeSource: boolean): {
+    temp: string;
+    root: string;
+    machine: Record<string, unknown>;
+    mapping: Record<string, Record<string, string>>;
+  } => {
+    const temp = realpathSync(mkdtempSync(join(tmpdir(), 'aw-mcp-schemeless-')));
+    const root = join(temp, 'project');
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    mkdirSync(join(root, '.codex'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+    writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+      version: 1,
+      services: [
+        sourceFixtureService('schemeless-local', {
+          type: 'remote',
+          local_config_ref: 'schemeless profile',
+        }),
+        sourceFixtureService('schemeless-source'),
+      ],
+    });
+    writeJsonFile(join(root, '.mcp.json'), {
+      mcpServers: includeSource
+        ? {
+            'schemeless-src': {
+              type: 'http',
+              url: 'ref-host.example.test:8443/mcp',
+            },
+          }
+        : {},
+    });
+    writeFileSync(join(root, '.codex', 'config.toml'), '');
+    writeJsonFile(join(root, 'opencode.json'), { mcp: { servers: {} } });
+    writeJsonFile(join(root, '.agents', 'mcp_config.json'), { mcpServers: {} });
+    const machine = {
+      env: [],
+      executables: [],
+      local_config_refs: {
+        'schemeless profile': { endpoint: 'ref-host.example.test:8443/mcp' },
+      },
+    };
+    const mapping = Object.fromEntries(
+      ['schemeless-local', 'schemeless-source'].map((id) => [
+        id,
+        Object.fromEntries(
+          CHECKOUT_CLIENTS.map((client) => [client, `${id}-target`]),
+        ),
+      ]),
+    ) as Record<string, Record<string, string>>;
+    return { temp, root, machine, mapping };
+  };
+
+  const checkFixture = createFixture(false);
+  try {
+    const report = mc.assess(checkFixture.root, {
+      machine: checkFixture.machine as unknown as Dict,
+      mapping: {},
+      clients: CHECKOUT_CLIENTS,
+    });
+    const serialized = jsonDumps(report);
+    assert.ok(!serialized.includes('ref-host.example.test'));
+    for (const client of CHECKOUT_CLIENTS) {
+      const res = result(report, 'schemeless-local', client);
+      assert.equal(get(res, 'state'), 'unsupported');
+      assert.ok(
+        (get(res, 'diagnostics') as string[]).some((diagnostic) =>
+          diagnostic.includes('scheme <redacted>'),
+        ),
+        `expected redacted scheme diagnostic for ${client}`,
+      );
+    }
+  } finally {
+    rmSync(checkFixture.temp, { recursive: true, force: true });
+  }
+
+  const planFixture = createFixture(true);
+  try {
+    const plan = mc.buildPlan(
+      planFixture.root,
+      planFixture.mapping,
+      {
+        'schemeless-local': { clients: CHECKOUT_CLIENTS },
+        'schemeless-source': {
+          clients: CHECKOUT_CLIENTS,
+          source: { client: 'claude', registration: 'schemeless-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: planFixture.machine as unknown as Dict,
+      },
+    );
+    const serialized = jsonDumps(plan);
+    assert.ok(!serialized.includes('ref-host.example.test'));
+    for (const client of CHECKOUT_CLIENTS) {
+      for (const service of ['schemeless-local', 'schemeless-source']) {
+        const act = action(plan, service, client);
+        if (service === 'schemeless-local' && client !== 'claude') {
+          assert.equal(get(act, 'action'), 'unsupported');
+        }
+        assert.ok(
+          (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+            diagnostic.includes('scheme <redacted>'),
+          ),
+          `expected redacted scheme diagnostic for ${service}/${client}`,
+        );
+      }
+    }
+  } finally {
+    rmSync(planFixture.temp, { recursive: true, force: true });
+  }
+});
+
+function buildRemoteSourcePlan(
+  fixture: SourceRefFixture,
+  registration = 'apply-src',
+): Dict {
+  return mc.buildPlan(
+    fixture.root,
+    { sourceless: { codex: 'apply-target' } },
+    {
+      sourceless: {
+        clients: ['codex'],
+        source: { client: 'claude', registration },
+      },
+    },
+    {
+      clients: CHECKOUT_CLIENTS,
+      machine: fixture.machine as unknown as Dict,
+    },
+  );
+}
+
+test('test_remote_source_ref_gitignore_boundary_and_tamperproof_apply', () => {
+  const trackedFixture = createSourceRefFixture();
+  try {
+    initGitFixture(trackedFixture.root);
+    commitGitFixture(trackedFixture.root);
+    const before = readFileSync(
+      join(trackedFixture.root, '.codex', 'config.toml'),
+      'utf8',
+    );
+    const plan = buildRemoteSourcePlan(trackedFixture);
+    const act = action(plan, 'sourceless', 'codex');
+    assert.equal(get(act, 'machine_local'), true);
+    assert.equal(get(get(act, 'destination'), 'git_status'), 'tracked');
+    assert.equal(get(get(act, 'destination'), 'allowed'), false);
+    assert.ok(
+      (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes('tracked by Git'),
+      ),
+    );
+
+    const persisted = pyJsonLoads(jsonDumps(plan)) as Dict;
+    confirm(persisted);
+    set(action(persisted, 'sourceless', 'codex'), 'machine_local', false);
+    throwsRegex(
+      () => mc.apply(persisted, undefined, {
+        machine: trackedFixture.machine as unknown as Dict,
+      }),
+      /tracked by Git/,
+    );
+    assert.equal(
+      readFileSync(join(trackedFixture.root, '.codex', 'config.toml'), 'utf8'),
+      before,
+    );
+  } finally {
+    rmSync(trackedFixture.temp, { recursive: true, force: true });
+  }
+
+  const ignoredFixture = createSourceRefFixture();
+  try {
+    initGitFixture(ignoredFixture.root, '.codex/config.toml\n');
+    commitGitFixture(ignoredFixture.root);
+    const plan = pyJsonLoads(jsonDumps(buildRemoteSourcePlan(ignoredFixture))) as Dict;
+    const act = action(plan, 'sourceless', 'codex');
+    assert.equal(get(act, 'machine_local'), true);
+    assert.equal(get(get(act, 'destination'), 'git_status'), 'ignored');
+    assert.equal(get(get(act, 'destination'), 'allowed'), true);
+    confirm(plan);
+    const outcome = mc.apply(plan, undefined, {
+      machine: ignoredFixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(get(outcome, 'files_written'), ['.codex/config.toml']);
+    assert.ok(
+      readFileSync(join(ignoredFixture.root, '.codex', 'config.toml'), 'utf8').includes(
+        'https://apply-private.example.test/mcp',
+      ),
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+  } finally {
+    rmSync(ignoredFixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_remote_source_ref_credential_url_components_emit_redacted_review_diagnostic', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const plan = buildRemoteSourcePlan(fixture, 'userinfo-src');
+    const act = action(plan, 'sourceless', 'codex');
+    assert.equal(get(act, 'machine_local'), true);
+    assert.ok(
+      (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes(
+          "selected source registration 'claude/userinfo-src' carries URL userinfo/query string material",
+        ),
+      ),
+    );
+    const serialized = jsonDumps(plan);
+    assertNoSourceFixtureLeaks(serialized);
+    assert.ok(!serialized.includes('priv-host.example.test'));
+    assert.ok(!serialized.includes('user:pw'));
+    assert.ok(!serialized.includes('x=1'));
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_stdio_source_ref_warns_on_tracked_destination_without_blanket_refusal', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    initGitFixture(fixture.root);
+    commitGitFixture(fixture.root);
+    const harmlessPlan = mc.buildPlan(
+      fixture.root,
+      { 'harmless-stdio': { codex: 'harmless-target' } },
+      {
+        'harmless-stdio': {
+          clients: ['codex'],
+          source: { client: 'claude', registration: 'harmless-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const harmless = action(harmlessPlan, 'harmless-stdio', 'codex');
+    assert.equal(get(harmless, 'action'), 'add');
+    assert.equal(get(harmless, 'machine_local'), false);
+    assert.equal(get(get(harmless, 'destination'), 'git_status'), 'tracked');
+    assert.equal(get(get(harmless, 'destination'), 'allowed'), true);
+    assert.ok(
+      (get(harmless, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes(
+          'review the hidden source registration before applying so private arguments are not committed',
+        ),
+      ),
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(harmlessPlan));
+
+    const bridgedPlan = mc.buildPlan(
+      fixture.root,
+      { 'bridged-memory': { codex: 'bridge-target' } },
+      {
+        'bridged-memory': {
+          clients: ['codex'],
+          source: { client: 'claude', registration: 'bridge-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const bridged = action(bridgedPlan, 'bridged-memory', 'codex');
+    assert.equal(get(bridged, 'machine_local'), true);
+    assert.equal(get(get(bridged, 'destination'), 'allowed'), false);
+    assert.ok(
+      (get(bridged, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes('tracked by Git'),
+      ),
+    );
+    const persisted = pyJsonLoads(jsonDumps(bridgedPlan)) as Dict;
+    confirm(persisted);
+    throwsRegex(
+      () => mc.apply(persisted, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /tracked by Git/,
+    );
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_credential_like_nonflag_uses_position_without_echoing_endpoint', () => {
+  const root = ensureApplyRoot();
+  const machine = {
+    ...APPLY_MACHINE,
+    local_config_refs: {
+      ...APPLY_MACHINE.local_config_refs,
+      LINT_MCP_COMMAND: {
+        command: [
+          'lint-mcp',
+          '--auth-server:https://ref-host.example.test/x',
+          '--stdio',
+        ],
+      },
+    },
+  } as unknown as Dict;
+  const plan = mc.buildPlan(
+    root,
+    { lint: { claude: 'lint' } },
+    ['lint'],
+    { clients: ['claude'], machine },
+  );
+  const act = action(plan, 'lint', 'claude');
+  assert.equal(get(act, 'action'), 'unsupported');
+  assert.ok(
+    (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('argument at position 1 looks credential-bearing'),
+    ),
+  );
+  const serialized = jsonDumps(plan);
+  assert.ok(!serialized.includes('ref-host.example.test'));
+  assert.ok(!serialized.includes('--auth-server:https://'));
 });
 
 test('test_url_valued_unsupported_type_is_redacted_in_check_and_plan', () => {

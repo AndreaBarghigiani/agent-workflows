@@ -120,24 +120,36 @@ stay redacted as `<local_config_ref:...>`. Owner-selected source registrations
 are references too: a remote endpoint not exactly declared in the manifest, or
 a stdio argv beyond a safe executable plus simple flags, appears as
 `<source_ref:client/registration>`, and the plan records the source client
-file's digest. `apply` re-reads that source registration from the checkout,
-resolves the placeholder only in memory for the write payload, and refreshes a
-still-redacted plan; a changed source file makes the plan stale before any
-write. A `command_ref` command may remain visible only when it is a safe bare
-executable followed by simple flags. Paths, URLs, whitespace-bearing tokens,
-bare hostnames or IP addresses, host arguments, `=`-valued flags and other
-non-simple arguments redact it as `<command_ref:...>`; resolved `command_ref`
-commands are always marked machine-local. `apply --machine FILE` resolves them
-only in memory for the write payload; refreshed plans remain redacted.
+file's digest. Hidden remote `source_ref` endpoints are machine-local. When
+such a hidden URL carries userinfo, a query string or a fragment, the plan
+emits a redacted diagnostic naming only those component kinds so the owner
+reviews the source entry before applying. `apply` re-reads that source
+registration from the checkout, resolves the placeholder only in memory for
+the write payload, and refreshes a still-redacted plan; a changed source file
+makes the plan stale before any write. A `command_ref` command may remain
+visible only when it is a safe bare executable followed by simple flags.
+Paths, URLs, whitespace-bearing tokens, bare hostnames or IP addresses, host
+arguments, `=`-valued flags and other non-simple arguments redact it as
+`<command_ref:...>`; resolved `command_ref` commands are always marked
+machine-local. `apply --machine FILE` resolves them only in memory for the
+write payload; refreshed plans remain redacted.
 Inside a Git repository, files receiving machine-local values must be
 ignored by a repository `.gitignore` (commit it so fresh checkouts inherit
 the rule) — the portable inputs are the tracked
 `.agents/mcp-requirements.json` and a tracked `.gitignore` rule, not
-committed machine-local values. Tracked destinations, unignored
+committed machine-local values. This boundary covers hidden remote
+`source_ref` endpoints as well as `local_config_ref` endpoints and resolved
+`command_ref` commands. Tracked destinations, unignored
 destinations, `.git/info/exclude`, and destinations ignored only by a global
-Git excludes file are refused before writing. Outside a Git repository
-(`git_status: not-git`), Git tracking and ignore checks are unavailable and
-reported as `not-git`. Unrelated registrations and settings are preserved.
+Git excludes file are refused before writing. Hidden stdio `source_ref`
+commands stay redacted in plan output; when they target a tracked or
+unignored destination the plan warns that the hidden source needs review so
+private arguments are not committed, while harmless stdio commands are not
+blanket-refused. The same repository `.gitignore` boundary is enforced when
+that stdio source-backed service declares `local_config_ref` or
+`command_ref`. Outside a Git repository (`git_status: not-git`), Git
+tracking and ignore checks are unavailable and reported as `not-git`.
+Unrelated registrations and settings are preserved.
 
 Reports keep three states distinct: registration, trust or approval, and
 live project access. Registration or approval evidence never proves a live
