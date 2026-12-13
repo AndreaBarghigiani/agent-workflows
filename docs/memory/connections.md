@@ -106,9 +106,10 @@ authorized procedure in the
    ```
 
    `mcp_server` stays the connection name every rendered file uses. Devin and
-   Grok take no generated file (Devin inherits the T3 servers; Grok follows
-   the generic client steps until integrated), so they are not valid
-   `clients` values.
+   Grok take no generated file: this toolkit does not write Devin
+   configuration (a missing T3 registration leaves Devin's effective
+   connection unknown, not missing), and Grok follows the generic client
+   steps until integrated. They are not valid `clients` values.
 4. **Setup** from the consumer root:
 
    ```bash
@@ -233,7 +234,7 @@ configuration.
 | Claude Code | `.mcp.json` | project | approval (settings or one-time prompt) | local > project > user (whole entry) |
 | Codex | `.codex/config.toml` `[mcp_servers.<name>]` | trusted project | path trust (main checkout covers worktrees; an explicit worktree trust level overrides) | field-level merge; project fields win |
 | OpenCode | `opencode.json` `mcp.servers.<name>` | project | — | `.opencode` directory configs override every direct file; then `opencode.jsonc`, `OPENCODE_CONFIG_CONTENT`, `/etc/opencode` and managed settings |
-| Devin | — | inherits the T3-configured servers | — | — |
+| Devin | — | no generated file; T3 ACP exposure is only one possible source, so a missing T3 registration means unknown | — | — |
 | Grok / others | — | generic client steps until integrated | — | — |
 
 Shadowing detection inspects `~/.claude.json` (this path's local scope and

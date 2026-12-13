@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Devin guidance and harness detection now distinguish T3 ACP exposure from Devin-owned and imported MCP configuration. The probe reports the confirmed project locations and documented user locations without treating shared files such as `.mcp.json` or `~/.claude.json` as Devin installation evidence, and agents report a missing T3 registration as unknown rather than absent. See [issue #55](https://github.com/AndreaBarghigiani/agent-workflows/issues/55).
+
 ## [0.4.0] - 2026-12-13
 
 MCP discovery, portable configuration and supervised Gemini delivery.

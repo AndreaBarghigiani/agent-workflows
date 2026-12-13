@@ -58,8 +58,12 @@ Each harness entry carries its stable `id`, display `name`, `support`,
 `presence`, `mcp_translator`, `checkout_config_verified`, executable probe,
 project/user configuration probes and redacted notes. `presence` is
 `detected` when either an executable candidate or at least one configuration
-location exists; otherwise a probed supported harness is `absent`. Undetected
-unsupported harnesses are omitted from `harnesses` but remain listed in
+location counts as installation evidence; otherwise a probed supported harness
+is `absent`. Most configuration locations count as evidence for their own
+harness. Devin is the exception: shared files owned by another harness (for
+example `.mcp.json` or `~/.claude.json`) are probed as sources Devin may read,
+but do not by themselves count as a Devin installation. Undetected unsupported
+harnesses are omitted from `harnesses` but remain listed in
 `probed_unsupported`.
 
 The schema uses `additionalProperties: false` throughout. Consumers such as
@@ -125,10 +129,40 @@ included only when detected, with `support: "unsupported"`,
 | Harness | Executable candidates | Project configuration | User configuration on Linux | User configuration on macOS |
 | --- | --- | --- | --- | --- |
 | Cursor (`cursor`) | `cursor` | `.cursor/mcp.json` file | `~/.cursor/mcp.json` file; `<xdg>/Cursor/User/settings.json` file | `~/.cursor/mcp.json` file; `~/Library/Application Support/Cursor/User/settings.json` file |
-| Devin (`devin`) | `devin` | none | `~/.devin` directory; `<xdg>/devin` directory; `~/.windsurf/acp/registry.json` file; `~/.windsurf-next/acp/registry.json` file; `~/.t3/userdata/providers/acpRegistry_devin` directory | Linux locations plus `~/Library/Application Support/Devin` directory |
+| Devin (`devin`) | `devin` | Devin-owned and shared project MCP source files listed below | Devin-owned locations and documented shared user MCP source files listed below | Linux locations plus `~/Library/Application Support/Devin` directory |
 | Grok (`grok`) | `grok` | none | `~/.grok` directory; `<xdg>/grok` directory; `~/.t3/userdata/providers/grok` directory | Linux locations plus `~/Library/Application Support/Grok` directory |
 | JetBrains (`jetbrains`) | `idea`, `webstorm`, `pycharm`, `goland`, `rustrover`, `phpstorm`, `rubymine`, `clion`, `rider`, `datagrip`, `fleet` | none; `.idea/` is project metadata and is not machine-installation evidence | `<xdg>/JetBrains` directory | `~/Library/Application Support/JetBrains` directory |
 | Zed (`zed`) | `zed`, `zeditor` | `.zed/settings.json` file | `<xdg>/zed/settings.json` file | `<xdg>/zed/settings.json` file |
+
+For Devin, the project probes are `.devin/mcp_config.json`,
+`.devin/mcp_config.local.json`, the legacy migration inputs
+`.devin/config.json` and `.devin/config.local.json`, `.mcp.json`,
+`.cursor/mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`,
+`opencode.json` and `.zed/settings.json`. All were confirmed with Devin CLI
+3000.17.16 in throwaway projects. For `opencode.json`, only the legacy
+`mcp.<name>` shape was confirmed; the current v2 `mcp.servers.<name>` shape
+was not imported correctly in two probe attempts. The user probes are
+`~/.devin` and `<xdg>/devin` directories, `<xdg>/devin/config.json`,
+`<xdg>/devin/mcp_config.json`, `~/.claude.json`,
+`~/.claude/settings.json`, `~/.claude/settings.local.json`,
+`~/.claude/mcp_servers.json`, the three channel-specific
+`~/.codeium/<channel>/mcp_config.json` files,
+`~/.config/opencode/opencode.json`, `~/.config/zed/settings.json`,
+`~/.windsurf/acp/registry.json`, `~/.windsurf-next/acp/registry.json` and
+`~/.t3/userdata/providers/acpRegistry_devin`; macOS additionally probes
+`~/Library/Application Support/Devin`. User MCP files are documented locations
+and were not tested by the throwaway-project probe.
+
+Only Devin-specific evidence counts as a Devin installation: the executable,
+`.devin/mcp_config.json`, `.devin/mcp_config.local.json`, `.devin/config.json`,
+`.devin/config.local.json`, `~/.devin`, `<xdg>/devin`,
+`<xdg>/devin/config.json`, `<xdg>/devin/mcp_config.json`, the Windsurf ACP
+registry paths, the T3 `acpRegistry_devin` provider directory, or the macOS
+Devin application directory. Shared configuration files owned by other
+harnesses — `.mcp.json`, `.cursor/mcp.json`, Claude settings or
+`~/.claude.json`, OpenCode and Zed configuration, and Windsurf MCP
+configuration — are reported with accurate `exists` booleans when Devin is
+detected, but never make Devin count as installed on their own.
 
 Here `<xdg>` is `$XDG_CONFIG_HOME` when non-empty and `~/.config` otherwise.
 Detection is intentionally independent of translator support: an installed

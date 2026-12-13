@@ -583,6 +583,194 @@ for (const id of ['grok', 'devin'] as const) {
   });
 }
 
+for (const relativePath of [
+  '.mcp.json',
+  join('.cursor', 'mcp.json'),
+  join('.claude', 'settings.json'),
+  join('.claude', 'settings.local.json'),
+  'opencode.json',
+  join('.zed', 'settings.json'),
+]) {
+  test(`devin shared project source ${relativePath} alone is not installation evidence`, () => {
+    const fixture = makeFixture();
+    writeText(join(fixture.root, relativePath));
+    const report = probe(fixture);
+    assert.equal(maybeHarness(report, 'devin'), undefined);
+    assert.ok(report.probed_unsupported.includes('devin'));
+  });
+}
+
+for (const sharedUserSource of [
+  {
+    label: '.claude.json',
+    path: (fixture: Fixture) => join(fixture.home, '.claude.json'),
+  },
+  {
+    label: '.claude/settings.json',
+    path: (fixture: Fixture) => join(fixture.home, '.claude', 'settings.json'),
+  },
+  {
+    label: '.claude/settings.local.json',
+    path: (fixture: Fixture) => join(fixture.home, '.claude', 'settings.local.json'),
+  },
+  {
+    label: '.claude/mcp_servers.json',
+    path: (fixture: Fixture) => join(fixture.home, '.claude', 'mcp_servers.json'),
+  },
+  {
+    label: '.codeium/windsurf/mcp_config.json',
+    path: (fixture: Fixture) => join(fixture.home, '.codeium', 'windsurf', 'mcp_config.json'),
+  },
+  {
+    label: '.codeium/windsurf-next/mcp_config.json',
+    path: (fixture: Fixture) => join(fixture.home, '.codeium', 'windsurf-next', 'mcp_config.json'),
+  },
+  {
+    label: '.codeium/windsurf-insiders/mcp_config.json',
+    path: (fixture: Fixture) => join(fixture.home, '.codeium', 'windsurf-insiders', 'mcp_config.json'),
+  },
+  {
+    label: '.config/opencode/opencode.json',
+    path: (fixture: Fixture) => join(fixture.home, '.config', 'opencode', 'opencode.json'),
+  },
+  {
+    label: '.config/zed/settings.json',
+    path: (fixture: Fixture) => join(fixture.home, '.config', 'zed', 'settings.json'),
+  },
+]) {
+  test(`devin shared user source ${sharedUserSource.label} alone is not installation evidence`, () => {
+    const fixture = makeFixture();
+    writeText(sharedUserSource.path(fixture));
+    const report = probe(fixture);
+    assert.equal(maybeHarness(report, 'devin'), undefined);
+    assert.ok(report.probed_unsupported.includes('devin'));
+  });
+}
+
+for (const [relativePath, displayPath] of [
+  [join('.devin', 'mcp_config.json'), '.devin/mcp_config.json'],
+  [join('.devin', 'mcp_config.local.json'), '.devin/mcp_config.local.json'],
+  [join('.devin', 'config.json'), '.devin/config.json'],
+  [join('.devin', 'config.local.json'), '.devin/config.local.json'],
+] as const) {
+  test(`devin-owned project source ${displayPath} alone is detected as unsupported`, () => {
+    const fixture = makeFixture();
+    writeText(join(fixture.root, relativePath));
+    const report = probe(fixture);
+    const entry = harness(report, 'devin');
+    validateReport(report);
+    assert.equal(entry.presence, 'detected');
+    assert.equal(entry.support, 'unsupported');
+    assert.equal(entry.mcp_translator, 'unsupported');
+    assert.equal(entry.checkout_config_verified, false);
+    const project = new Map(entry.config_locations.project.map((location) => [
+      location.path,
+      location.exists,
+    ]));
+    assert.equal(project.get(displayPath), true);
+  });
+}
+
+for (const evidence of [
+  {
+    label: '$XDG_CONFIG_HOME/devin directory',
+    create: (fixture: Fixture) => mkdirSync(
+      join(fixture.xdg, 'devin'),
+      { recursive: true },
+    ),
+  },
+  {
+    label: '$XDG_CONFIG_HOME/devin/config.json file',
+    create: (fixture: Fixture) => writeText(
+      join(fixture.xdg, 'devin', 'config.json'),
+    ),
+  },
+  {
+    label: '$XDG_CONFIG_HOME/devin/mcp_config.json file',
+    create: (fixture: Fixture) => writeText(
+      join(fixture.xdg, 'devin', 'mcp_config.json'),
+    ),
+  },
+]) {
+  test(`devin-owned user source ${evidence.label} alone is detected as unsupported`, () => {
+    const fixture = makeFixture();
+    evidence.create(fixture);
+    const report = probe(fixture);
+    const entry = harness(report, 'devin');
+    validateReport(report);
+    assert.equal(entry.presence, 'detected');
+    assert.equal(entry.support, 'unsupported');
+    assert.equal(entry.mcp_translator, 'unsupported');
+    assert.equal(entry.checkout_config_verified, false);
+  });
+}
+
+test('devin ~/.config fallback directory alone is detected when XDG is empty', () => {
+  const fixture = makeFixture();
+  mkdirSync(join(fixture.home, '.config', 'devin'), { recursive: true });
+  const env = { ...fixture.env, XDG_CONFIG_HOME: '' };
+  const report = probe(fixture, 'linux', env);
+  const entry = harness(report, 'devin');
+  validateReport(report);
+  assert.equal(entry.presence, 'detected');
+  assert.equal(entry.support, 'unsupported');
+});
+
+test('detected devin reports project and user MCP sources with accurate exists flags', () => {
+  const fixture = makeFixture();
+  createExecutable(fixture, 'devin');
+  writeText(join(fixture.root, '.devin', 'mcp_config.json'));
+  writeText(join(fixture.root, '.mcp.json'));
+  writeText(join(fixture.root, '.zed', 'settings.json'));
+  writeText(join(fixture.home, '.claude.json'));
+  writeText(join(fixture.xdg, 'devin', 'mcp_config.json'));
+  writeText(join(fixture.home, '.config', 'zed', 'settings.json'));
+
+  const report = probe(fixture);
+  validateReport(report);
+  const entry = harness(report, 'devin');
+  assert.equal(entry.presence, 'detected');
+  assert.equal(entry.support, 'unsupported');
+  assert.equal(entry.mcp_translator, 'unsupported');
+  assert.equal(entry.checkout_config_verified, false);
+
+  const project = new Map(entry.config_locations.project.map((location) => [
+    location.path,
+    location.exists,
+  ]));
+  assert.deepEqual([...project.keys()], [
+    '.devin/mcp_config.json',
+    '.devin/mcp_config.local.json',
+    '.devin/config.json',
+    '.devin/config.local.json',
+    '.mcp.json',
+    '.cursor/mcp.json',
+    '.claude/settings.json',
+    '.claude/settings.local.json',
+    'opencode.json',
+    '.zed/settings.json',
+  ]);
+  assert.equal(project.get('.devin/mcp_config.json'), true);
+  assert.equal(project.get('.devin/mcp_config.local.json'), false);
+  assert.equal(project.get('.devin/config.json'), false);
+  assert.equal(project.get('.devin/config.local.json'), false);
+  assert.equal(project.get('.mcp.json'), true);
+  assert.equal(project.get('.cursor/mcp.json'), false);
+  assert.equal(project.get('.zed/settings.json'), true);
+
+  const user = new Map(entry.config_locations.user.map((location) => [
+    location.path,
+    location.exists,
+  ]));
+  assert.equal(user.get('~/.claude.json'), true);
+  assert.equal(user.get('~/.claude/settings.json'), false);
+  assert.equal(user.get('$XDG_CONFIG_HOME/devin/config.json'), false);
+  assert.equal(user.get('$XDG_CONFIG_HOME/devin/mcp_config.json'), true);
+  assert.equal(user.get('~/.config/opencode/opencode.json'), false);
+  assert.equal(user.get('~/.config/zed/settings.json'), true);
+  assert.ok(entry.notes.some((note) => note.includes('documented, not tested')));
+});
+
 test('cursor project config is detected as unsupported', () => {
   const fixture = makeFixture();
   writeText(join(fixture.root, '.cursor', 'mcp.json'));
