@@ -1,5 +1,10 @@
 # Antigravity through T3 ACP
 
+**Supported for supervised single-issue implementation and independent
+review through T3 Code.** Use a signed-in official ACP runtime and verify
+the selected model in the target environment. Basic Memory is optional
+and needs a working registration in the session.
+
 This document is setup guidance for agents running Antigravity/Gemini
 through T3 Code's Agent Client Protocol (ACP) integration. It is not a
 consumer instruction file. Follow the shared
@@ -108,8 +113,7 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
   (`distribution: reference-only`), plus `gh auth status` and
   `gh issue view 4`, succeeded. No discovery adapter was needed. Because
   this repo is the library itself, `.agents/skills` holds real directories;
-  symlinked consumer layouts and adopted/vendor-installed third-party
-  skills are unverified.
+  the separate consumer exercise below covers links and adopted skills.
 - **Worktree (`isolation: "worktree"`, `thought_level: medium`):** T3
   created `~/.t3/worktrees/agent-workflows/t3-<id>` on a new branch at the
   parent commit with a clean tree and kept lifecycle ownership. Root
@@ -217,26 +221,25 @@ Client MCP configuration and project routing stay separate:
 | --- | --- | --- |
 | T3 `delegate_task` (`gemini-4-neon`) | Runtime-verified | Launch accepted `low`, `medium` and `high`. Internal effort remains unverified. |
 | Delivery profiles (`reasoning` map) | Example verified | Manually mapped the example to a live task. Consumer profile selection remains unverified. |
-| Root `AGENTS.md` & project skills | Runtime-verified | Auto-discovered 17 library skills in December; consumer symlinks & adopted skills unverified. |
+| Root `AGENTS.md` & project skills | Runtime-verified | Discovered 17 library skills and, separately, linked and adopted skills in a consumer. |
 | Reference-only skill pointers | Runtime-verified | Explicit read of `tailscale-web-dev` frontmatter succeeded. |
 | Harness worktree (`isolation: "worktree"`) | Runtime-verified | T3 owns lifecycle; discovery & validation suite ran. |
-| T3 checkout-readiness consumer action | Fixture verified | Generated twice with identical output, checked, then invoked directly in a fresh Git worktree. T3 action import and execution remain unverified. |
+| T3 checkout-readiness consumer action | Partial | Readiness passed in a consumer and a fresh T3 worktree had the expected pin and routing. Direct bootstrap tested in fixtures. Automatic action execution was not traced. |
 | GitHub CLI (`gh`) reads | Runtime-verified | `gh auth status` and `gh issue view 4` succeeded. |
 | Local stdio `.agents/mcp_config.json` | Runtime-verified | Inherited env verified; lazy via `call_mcp_tool`; reached in 5 of 7 sessions, one only after ~40 s (ACP `1.5.18` timing limit). |
-| Remote/auth MCP & `configure-mcp` | Runtime-verified / partial | Streamable HTTP `serverUrl` verified on `127.0.0.1` (no env expansion, literal headers); `configure-mcp --clients antigravity` aligns stdio, no-auth remote, and OAuth remote, and reports API-key/bearer remote `unsupported`; same-name conflicts & isolation untested. |
-| Basic Memory | Fixture verified, live blocked | Local routing and connection files checked. Gemini had no enabled memory tools for live reads or writes. |
-| Consumer refresh | Fixture verified | Advancing the submodule pin added a skill and profile while preserving owner profiles, adapters, adopted skills, memory choices and MCP configuration. |
+| Remote/auth MCP & `configure-mcp` | Runtime-verified / partial | Streamable HTTP `serverUrl` verified on `127.0.0.1` (no env expansion, literal headers); `configure-mcp --clients antigravity` aligns stdio, no-auth remote, and OAuth remote, and reports API-key/bearer remote `unsupported`; conflict and isolation checks passed in fixtures only. |
+| Basic Memory | Runtime-verified read | An approved temporary registration enabled a bounded search. Persistence and writes remain unverified. |
+| Consumer refresh | Runtime and fixture verified | Advancing the submodule pin added a skill and profile while preserving owner profiles, adapters, adopted skills, memory choices and MCP configuration. |
 | Supervised implement & review delivery | Runtime-verified | Issue #4: Gemini implemented this guide (Codex-reviewed) and reviewed a separate README change. |
 
 ## Untested
 
-- Gemini discovery of consumer symlinked `.agents/skills`, adopted/vendor-installed third-party
-  skills, and same-name skill shadowing precedence.
+- Same-name skill shadowing precedence and launch from a consumer profile.
 - Generated T3 checkout-readiness action on a real consumer worktree.
 - Project-file remote MCP with credential references (blocked by no env
   expansion), live OAuth login, same-name registration conflicts, and
   instance isolation.
-- Live Basic Memory routing, schemas, reads, capture and resume in Gemini.
+- Persistent Basic Memory registration across worktrees, capture and resume.
 - `gemini-pro-orchestrator-neon`, `gpt-oss-120b-medium`, and internal
   effect of `thought_level` values.
 - `oauth-business`, `gemini-api-key`, `agent-platform`, and standalone
@@ -244,9 +247,35 @@ Client MCP configuration and project routing stay separate:
 - `auto-accept-edits`, `auto`, plan interaction mode,
   and Antigravity as parent thread.
 - Windows/macOS, T3 builds other than the T3 build used for issue #4
-  validation, and a real consumer refresh followed by a live Gemini session.
+  validation.
 
 ## Evidence
+
+### Consumer validation at toolkit revision `719e34f`
+
+A real consumer refreshed the pin and installed managed skills. Hashes of
+delivery profiles, adoption lock, MCP registrations, capability choices and
+T3 settings stayed unchanged. A second refresh produced no tracked changes.
+Review the actual diff even if the update plan predicts no installation
+edits ([#42](https://github.com/AndreaBarghigiani/agent-workflows/issues/42)).
+
+In a fresh T3 worktree, Gemini loaded the root rules before the Gemini
+pointer and discovered the linked triage skill and adopted memory skill.
+Resolve the skill directory to its physical target before following parent
+references such as the review skill’s consumer checks link
+([#41](https://github.com/AndreaBarghigiani/agent-workflows/issues/41)).
+Gemini implemented a temporary checkout check and Claude independently
+verified it. This confirms the resulting state, not which action produced it.
+
+The four memory skills matched the owner-confirmed Basic Memory package
+release `v1.0.0`. After an approved temporary checkout registration, the
+startup list still omitted Basic Memory. Gemini inspected the cached
+`bm_search` schema and successfully requested one result in the intended
+project. Verify access with an authorized bounded read before diagnosing
+a missing server ([#43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43)).
+The registration and temporary ignore rule were removed after the test.
+
+### Library probes
 
 - 2026-12-12, Linux, T3-created library worktree at `e98be3d`. The
   coordinator parsed the example above and passed `thought_level: high`
@@ -302,8 +331,7 @@ Client MCP configuration and project routing stay separate:
   server is missing.
 - ACP startup logs a plugin-MCP "not logged into Antigravity" warning
   despite working T3 OAuth calls; plugin MCP impact is unknown.
-- Basic Memory is unverified in Gemini and `antigravity` is not a
+- For Basic Memory, `antigravity` is not a
   valid `clients` selection for connection generation.
-- Gemini discovery of consumer symlinked skills, adopted third-party skills, same-name
-  precedence, and real consumer worktree readiness remain unverified.
+- Same-name precedence and automatic readiness action execution remain unverified.
 - T3's OAuth sign-in does not carry over to standalone `agy`.
