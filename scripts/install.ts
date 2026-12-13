@@ -664,10 +664,17 @@ export function third_party_skills_text(
   return isDict(skills) ? new Set(skills.keys()) : new Set();
 }
 
+export interface RetiredLinkOptions {
+  /** Whether the retired skill path exists in the revision install will
+   * run; the default is the current filesystem target, exactly as before. */
+  targetExists?: (name: string) => boolean;
+}
+
 function _retired_links(
   source: string,
   directories: string[],
   names: Iterable<string>,
+  options: RetiredLinkOptions = {},
 ): string[] {
   /** Broken consumer links whose target is a retired library skill path.
    *
@@ -682,10 +689,13 @@ function _retired_links(
       const entry = join(directory, name);
       // Two directory paths can be one folder (a linked .claude/skills).
       const identity = join(pyResolve(directory), name);
+      const targetExists = options.targetExists === undefined
+        ? existsSync(entry)
+        : options.targetExists(name);
       if (
         !seen.has(identity) &&
         isSymlink(entry) &&
-        !existsSync(entry) &&
+        !targetExists &&
         pyResolve(entry) === join(skill_root, name)
       ) {
         seen.add(identity);
@@ -700,6 +710,7 @@ export function retired_memory_links(
   source: string,
   project: string,
   directories: string[],
+  options: RetiredLinkOptions = {},
 ): string[] {
   /** Find broken links to the upstream skills this library used to vendor.
    *
@@ -714,7 +725,12 @@ export function retired_memory_links(
     // belong to whichever tool created them.
     return [];
   }
-  return _retired_links(resolvedSource, directories, RETIRED_MEMORY_SKILLS);
+  return _retired_links(
+    resolvedSource,
+    directories,
+    RETIRED_MEMORY_SKILLS,
+    options,
+  );
 }
 
 function _retired_copy(entry: string, name: string): boolean {
@@ -861,6 +877,7 @@ export function retired_skill_entries(
   source: string,
   project: string,
   directories: string[],
+  options: RetiredLinkOptions = {},
 ): [removable: string[], preserved: [entry: string, reason: string][]] {
   /** Classify entries under retired toolkit skill names for a refresh.
    *
@@ -892,6 +909,7 @@ export function retired_skill_entries(
     resolvedSource,
     safeDirectories,
     Object.keys(RETIRED_TOOLKIT_SKILLS),
+    options,
   );
   const seen = new Set(
     removable.map((entry) => join(pyResolve(dirname(entry)), basename(entry))),
