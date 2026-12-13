@@ -140,14 +140,18 @@ Follow-up results that still need the owner:
   approval and a reviewed diff.
 - For every T3-enabled consumer the plan lists a registration follow-up after
   the pin commit. Capture the project's effective T3 action list with T3 tools
-  as `captured-t3-actions.json` in the documented top-level JSON array shape
-  (each object needs nonempty string `name` and `command` fields), then run the
-  planned `t3_readiness --check --registration-evidence
-  captured-t3-actions.json`.
-  A missing or stale action fails and names the GUI import step; import it in
-  T3 project settings (**Actions → Import scripts → Import from t3.json**) and
-  capture the effective list again. IDs are irrelevant because T3 can derive
-  its own. Without evidence `--check` only reports registration as
+  as `"${TMPDIR:-/tmp}/captured-t3-actions.json"` outside the checkout in the
+  documented top-level JSON array shape (each object needs nonempty string
+  `name` and `command` fields), then run the planned
+  `t3_readiness --check --registration-evidence
+  "${TMPDIR:-/tmp}/captured-t3-actions.json"` and delete the evidence file
+  afterwards.
+  A missing action fails and names the GUI import step; import it in T3 project
+  settings (**Actions → Import scripts → Import from t3.json**) and capture the
+  effective list again. For a stale same-name action, edit the existing
+  action's command instead, or remove it before importing, because T3 hides an
+  import candidate whose name already exists. IDs are irrelevant because T3 can
+  derive its own. Without evidence `--check` only reports registration as
   `unverified`; never report registration as confirmed from that warning.
   Registration evidence still does not prove that setup executed in a fresh
   worktree.

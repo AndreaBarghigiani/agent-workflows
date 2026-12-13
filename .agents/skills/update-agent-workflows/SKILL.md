@@ -66,7 +66,8 @@ changes its recorded choice. For a separately requested enablement, use the
 [T3 Code worktree setup guide](../../../docs/t3-checkout-readiness.md); it
 does not require changing the pin. For a T3-enabled consumer, the plan's
 registration follow-up is part of verification: capture the effective action
-list as documented and check it with `--registration-evidence`. A bare
+list as documented outside the checkout, check it with
+`--registration-evidence`, and delete the evidence file afterwards. A bare
 `--check` warning means registration is unverified, never confirmed.
 
 Approval of the exact target and planned changes carries the routine update

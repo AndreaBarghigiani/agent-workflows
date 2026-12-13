@@ -318,17 +318,21 @@ prints `Local readiness: ready`, then a prominent
 `WARNING: T3 action registration: unverified` with the next step. That warning
 is not a registration pass. Registration verification is offline: the helper
 never calls T3 and never reads T3's private storage. Capture the project's
-effective action list with T3 tools, save it as a JSON file, and pass that file:
+effective action list with T3 tools, save it as a JSON file outside the
+checkout, pass that file, and delete it afterwards because captured commands
+can be private:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . \
-  --check --registration-evidence captured-t3-actions.json
+  --check --registration-evidence "${TMPDIR:-/tmp}/captured-t3-actions.json"
 ```
 
 The evidence shape is exactly a top-level JSON array of action objects. Every
-object must carry nonempty string `name` and `command` fields; other captured
-fields are allowed and ignored. The file can contain unrelated project actions.
-For example:
+object must carry nonempty string `name` and `command` fields. Other captured
+fields are allowed; `runOnWorktreeCreate` is used for the creation-order
+warning described below, while unrelated fields are ignored. The evidence must
+be a regular file of at most 1 MiB (a symlink to a regular file is accepted).
+The file can contain unrelated project actions. For example:
 
 ```json
 [
@@ -343,21 +347,35 @@ For example:
 ```
 
 Matching never uses `id`, because GUI import derives its own ID. Leading and
-trailing whitespace is ignored; otherwise commands must match exactly,
-including a reviewed composed command. A current command match proves the
-effective registration even when the captured name differs. When the name also
-matches case-insensitively, the report says it matched by name and command. A
-case-insensitive name match with a different command is stale evidence, not a
-working registration; a captured action on the retired Python launcher command
-with no current match is stale too. Both are reported as
-`T3 action registration: missing`, fail the check, and name the import step
-(**Actions → Import scripts → Import from t3.json**). The helper does not print
-captured commands or other captured values back.
+trailing whitespace is ignored. A command match means the captured command is
+the expected effective command, or it runs the current launcher either directly
+(`node .agent-workflows-t3.mjs` or `node ./.agent-workflows-t3.mjs`) or as the
+first step of a `&&` composition. A current command match proves the effective
+registration even when the captured name differs. When the name also matches
+case-insensitively, the report says it matched by name and command.
 
-Malformed JSON, an unreadable file, a non-array document or an entry missing a
-nonempty string `name`/`command` is an input error beginning
-`Invalid registration evidence:`. It is never evidence of either registration
-or absence. `--registration-evidence` is valid only with `--check`.
+A case-insensitive name match with a non-retired command that is not recognized
+as running the readiness launcher is still reported as registered by name and
+exits 0, but with a warning that the captured command needs review; the helper
+never prints that command. The managed name on the retired Python launcher is
+stale. Because T3 hides an import candidate whose name already exists, the
+remedy is to edit the existing action's command in T3 project settings, or to
+remove that action and then import. A retired launcher command with no matching
+name is stale too, while evidence with neither a matching name nor a matching
+command is missing; those cases fail as `T3 action registration: missing` and
+name the import step (**Actions → Import scripts → Import from t3.json**).
+
+When the captured entries include `runOnWorktreeCreate`, T3 runs only the first
+action with that field set to true. If the matched readiness action is not that
+first action, registration stays `registered` but the report warns that new
+worktrees will not run it. When no captured entry carries the field, the report
+says nothing about creation order.
+
+Malformed or excessively deep JSON, an unreadable or non-regular file, a file
+over the size limit, a non-array document or an entry missing a nonempty string
+`name`/`command` is an input error beginning `Invalid registration evidence:`.
+It is never evidence of either registration or absence.
+`--registration-evidence` is valid only with `--check`.
 
 Before claiming delivery, verify these separate milestones on an authorized
 disposable/pilot project:

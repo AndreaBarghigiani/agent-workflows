@@ -34,6 +34,7 @@ import { ValueError } from '../scripts/lib/pyerrors.ts';
 import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
 import { readText } from '../scripts/lib/pyio.ts';
 import * as connections from '../scripts/memory_connections.ts';
+import * as setupMemory from '../scripts/setup_memory.ts';
 
 const CONFIG = `schema_version = 2
 [project]
@@ -1428,7 +1429,7 @@ test('test_null_routing_source_stale_connection_copy_names_generated_file_repair
   enable(c, ['claude']);
   writeFile(
     join(c.root, '.agent-workflows-t3.json'),
-    JSON.stringify({ memory: { routing_source: null } }),
+    JSON.stringify({ choice: 'enabled', memory: { routing_source: null } }),
   );
   const instructions = join(c.root, '.agents/memory/config.md');
   writeFile(
@@ -1440,7 +1441,11 @@ test('test_null_routing_source_stale_connection_copy_names_generated_file_repair
   unlinkSync(join(c.root, '.agents/memory/config.toml'));
   unlinkSync(join(c.root, '.agents/memory/connections.json'));
   assertError(
-    () => runConnections(c),
+    () =>
+      setupMemory.run_connections(c.root, {
+        profile: c.profile,
+        home: c.home,
+      }),
     /refresh and commit the tracked generated routing \.agents\/memory\/config\.md/,
     'reconcile-routing-source',
   );
@@ -1495,7 +1500,7 @@ test('test_null_routing_source_drift_tracks_generated_file_state', withConsumer(
   writeFile(routing, 'routing');
   writeFile(
     join(c.root, '.agent-workflows-t3.json'),
-    JSON.stringify({ memory: { routing_source: null } }),
+    JSON.stringify({ choice: 'enabled', memory: { routing_source: null } }),
   );
   assert.ok(
     connections.routingSourceDrift(c.root)?.includes('not committed in HEAD'),
@@ -1518,6 +1523,22 @@ test('test_null_routing_source_drift_tracks_generated_file_state', withConsumer(
   );
   writeFile(routing, 'routing');
   assert.equal(connections.routingSourceDrift(c.root), null);
+
+  for (const flag of ['skip-worktree', 'assume-unchanged']) {
+    git(c.root, ['update-index', `--${flag}`, '.agents/memory/config.md']);
+    const flagged = connections.routingSourceDrift(c.root);
+    assert.ok(flagged?.includes(flag), flagged ?? undefined);
+    assert.ok(
+      flagged?.includes('hide working-tree drift'),
+      flagged ?? undefined,
+    );
+    git(c.root, [
+      'update-index',
+      `--no-${flag}`,
+      '.agents/memory/config.md',
+    ]);
+    assert.equal(connections.routingSourceDrift(c.root), null);
+  }
 
   writeFile(join(c.root, '.gitignore'), 'existing-ignore\n/.agents/memory/\n');
   const drift = connections.routingSourceDrift(c.root);

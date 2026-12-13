@@ -69,9 +69,12 @@ case-insensitive matching name are filtered from the import candidates. This
 is a user-mediated import, not a write API for project settings. Those two
 properties are also the offline registration-evidence match keys used by
 `t3_readiness`; an effective action's T3-derived ID is not evidence of
-identity. A same-named action whose command differs is stale for readiness
-purposes, while a current command match is the effective behavior even if the
-captured name or ID differs. See
+identity. A same-named action on the retired launcher is stale for readiness
+purposes. Because the same name filters the `t3.json` import candidate, repair
+it by editing the existing action's command or removing that action before
+importing. A same-named action with another command is reported registered
+with a command-review warning, while a current launcher command match is the
+effective behavior even if the captured name or ID differs. See
 [t3-checkout-readiness.md](t3-checkout-readiness.md#offline-registration-evidence).
 
 The setup selector returns only the first action with

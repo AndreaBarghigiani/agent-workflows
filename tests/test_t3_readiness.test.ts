@@ -1206,6 +1206,14 @@ test('test_null_routing_source_fails_when_untracked_or_only_staged', async (t) =
     result.stderr,
     /untracked while memory\.routing_source is null/,
   );
+  for (const mode of ['--check', '--prepare']) {
+    result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 1, mode);
+    assert.match(
+      result.stderr,
+      /untracked while memory\.routing_source is null/,
+    );
+  }
   runGit(f.root, ['add', '.agents/memory/config.md']);
   result = runCli(['--project', f.root, '--check-routing-source']);
   assert.equal(result.status, 1);
@@ -1254,6 +1262,48 @@ test('test_null_routing_source_requires_a_clean_tracked_copy', async (t) => {
   result = runCli(['--project', f.root, '--check-routing-source']);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /differs from HEAD in the index or working tree/);
+});
+
+test('test_null_routing_source_refuses_hidden_drift_index_flags', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'share current generated routing');
+
+  for (const [flag, label] of [
+    ['skip-worktree', 'skip-worktree'],
+    ['assume-unchanged', 'assume-unchanged'],
+  ] as [string, string][]) {
+    runGit(f.root, ['update-index', `--${flag}`, '.agents/memory/config.md']);
+    const result = runCli(['--project', f.root, '--check-routing-source']);
+    assert.equal(result.status, 1, flag);
+    assert.match(result.stderr, new RegExp(label));
+    assert.match(result.stderr, /hide working-tree drift from git diff/);
+    runGit(f.root, ['update-index', `--no-${flag}`, '.agents/memory/config.md']);
+  }
+});
+
+test('test_null_routing_source_setup_commands_allow_uncommitted_generated_file', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+
+  const configured = runCli(['--project', f.root, '--configure-action']);
+  assert.equal(configured.status, 0, configured.stderr);
+
+  const reviewed = join(f.tmp, 'reviewed-t3.json');
+  writeText(reviewed, readFileSync(join(f.root, CONFIG_NAME), 'utf8'));
+  unlinkSync(join(f.root, CONFIG_NAME));
+  const recorded = runCli([
+    '--project',
+    f.root,
+    '--record-choice',
+    'enabled',
+    '--config-file',
+    reviewed,
+  ]);
+  assert.equal(recorded.status, 0, recorded.stderr);
 });
 
 test('test_null_routing_source_requires_current_generated_routing', async (t) => {
@@ -1568,6 +1618,27 @@ function writeEvidence(f: Fixture, content: unknown): string {
   return path;
 }
 
+test('test_declined_check_prints_only_declined_even_with_evidence', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  dictSet(f.config, 'choice', 'declined');
+  save(f);
+  const evidence = writeEvidence(f, 'not json');
+  const result = runCli([
+    '--project',
+    f.root,
+    '--check',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    'T3 readiness declined; no T3 configuration or connectivity required\n',
+  );
+  assert.equal(result.stderr, '');
+});
+
 test('test_check_without_registration_evidence_warns_unverified_and_passes', async (t) => {
   const f = await makeFixture();
   t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
@@ -1647,6 +1718,27 @@ test('test_registration_evidence_matches_current_or_composed_command', async (t)
     /registered \(matched by name and command/,
   );
 
+  writeEvidence(f, [
+    {
+      name: 'Renamed effective action',
+      command: 'node ./.agent-workflows-t3.mjs',
+    },
+  ]);
+  assert.match(
+    readiness.registration_report(f.root, evidence),
+    /registered \(matched by command/,
+  );
+  writeEvidence(f, [
+    {
+      name: 'Renamed effective action',
+      command: 'node ./.agent-workflows-t3.mjs && node ./extra-setup.mjs',
+    },
+  ]);
+  assert.match(
+    readiness.registration_report(f.root, evidence),
+    /registered \(matched by command/,
+  );
+
   // A reviewed composed command is the current local command; evidence must
   // match that composition rather than only the generated launcher prefix.
   const path = join(f.root, 't3.json');
@@ -1704,15 +1796,6 @@ test('test_registration_evidence_missing_or_stale_names_import_step', async (t) 
       [
         {
           name: dictGet(expected, 'name'),
-          command: secretCommand,
-        },
-      ],
-      /different command, so that registration is stale/,
-    ],
-    [
-      [
-        {
-          name: dictGet(expected, 'name'),
           command: `python3 ${BOOTSTRAP_PY}`,
         },
       ],
@@ -1731,12 +1814,124 @@ test('test_registration_evidence_missing_or_stale_names_import_step', async (t) 
     assert.equal(result.status, 1);
     assert.match(result.stderr, /T3 action registration: missing/);
     assert.match(result.stderr, detail);
-    assert.match(result.stderr, /Import step:/);
-    assert.match(result.stderr, /Actions -> Import scripts -> Import from t3\.json/);
+    if (actions[0]?.name === dictGet(expected, 'name')) {
+      assert.match(result.stderr, /Remedy: edit the existing action's command/);
+      assert.doesNotMatch(result.stderr, /Import step:/);
+    } else {
+      assert.match(result.stderr, /Import step:/);
+      assert.match(
+        result.stderr,
+        /Actions -> Import scripts -> Import from t3\.json/,
+      );
+    }
     assert.match(result.stdout, /Local readiness: ready/);
     assert.doesNotMatch(result.stderr, /captured-command-must-not-be-printed/);
     assert.doesNotMatch(result.stderr, /\.agent-workflows-t3\.py/);
   }
+});
+
+test('test_registration_evidence_name_match_unknown_command_warns_and_passes', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const secretCommand = 'captured-unrecognized-command-must-not-be-printed';
+  const evidence = writeEvidence(f, [
+    {
+      name: dictGet(expected, 'name'),
+      command: secretCommand,
+    },
+  ]);
+  const result = runCli([
+    '--project',
+    f.root,
+    '--check',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /T3 action registration: registered \(matched by name; IDs are not compared\)/,
+  );
+  assert.match(
+    result.stdout,
+    /WARNING: the captured command is not recognized as running the readiness launcher/,
+  );
+  assert.match(result.stdout, /review the effective action command/);
+  assert.doesNotMatch(
+    result.stdout + result.stderr,
+    /captured-unrecognized-command-must-not-be-printed/,
+  );
+});
+
+test('test_registration_evidence_stale_same_name_remedy_is_edit_or_remove', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const evidence = writeEvidence(f, [
+    {
+      name: dictGet(expected, 'name'),
+      command: `python3 ${BOOTSTRAP_PY}`,
+    },
+  ]);
+  const result = runCli([
+    '--project',
+    f.root,
+    '--check',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /T3 action registration: missing/);
+  assert.match(result.stderr, /retired launcher command/);
+  assert.match(result.stderr, /edit the existing action's command/);
+  assert.match(result.stderr, /remove that action and then import/);
+  assert.match(result.stderr, /hides an import candidate whose name already exists/);
+  assert.doesNotMatch(result.stderr, /Import step:/);
+  assert.doesNotMatch(result.stderr, /\.agent-workflows-t3\.py/);
+});
+
+test('test_registration_evidence_creation_order_warns_only_when_captured', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const managed = {
+    name: dictGet(expected, 'name'),
+    command: dictGet(expected, 'command'),
+    runOnWorktreeCreate: true,
+  };
+  const earlier = {
+    name: 'Earlier creation action',
+    command: 'captured-earlier-command-must-not-be-printed',
+    runOnWorktreeCreate: true,
+  };
+  let evidence = writeEvidence(f, [earlier, managed]);
+  let report = readiness.registration_report(f.root, evidence);
+  assert.match(report, /registered \(matched by name and command/);
+  assert.match(
+    report,
+    /WARNING: the matched action is not the first captured action with runOnWorktreeCreate set to true/,
+  );
+  assert.doesNotMatch(report, /captured-earlier-command-must-not-be-printed/);
+
+  evidence = writeEvidence(f, [managed, earlier]);
+  report = readiness.registration_report(f.root, evidence);
+  assert.doesNotMatch(report, /new worktrees will not run it/);
+
+  evidence = writeEvidence(f, [
+    {
+      name: dictGet(expected, 'name'),
+      command: dictGet(expected, 'command'),
+    },
+  ]);
+  report = readiness.registration_report(f.root, evidence);
+  assert.doesNotMatch(report, /new worktrees will not run it/);
+
+  evidence = writeEvidence(f, [
+    { ...managed, runOnWorktreeCreate: false },
+  ]);
+  report = readiness.registration_report(f.root, evidence);
+  assert.match(report, /new worktrees will not run it/);
 });
 
 test('test_registration_evidence_shape_errors_are_input_errors', async (t) => {
@@ -1778,6 +1973,39 @@ test('test_registration_evidence_shape_errors_are_input_errors', async (t) => {
     );
     assert.doesNotMatch(result.stderr, /captured-shape-value-must-not-be-printed/);
   }
+});
+
+test('test_registration_evidence_rejects_nonregular_oversize_and_deep_files', (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 't3-evidence-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const fifo = join(tmp, 'evidence-fifo');
+  const fifoResult = spawnSync('mkfifo', [fifo], { encoding: 'utf8' });
+  assert.equal(statusOf(fifoResult), 0, fifoResult.stderr);
+  throwsRegex(
+    () => readiness.read_registration_evidence(fifo),
+    /Invalid registration evidence: expected a regular file/,
+  );
+
+  const oversize = join(tmp, 'oversize.json');
+  writeFileSync(oversize, Buffer.alloc(readiness.REGISTRATION_EVIDENCE_MAX_BYTES + 1, 32));
+  throwsRegex(
+    () => readiness.read_registration_evidence(oversize),
+    /Invalid registration evidence: file exceeds the 1 MiB size limit/,
+  );
+
+  const deep = join(tmp, 'deep.json');
+  writeText(deep, '['.repeat(10000) + '0' + ']'.repeat(10000));
+  throwsRegex(
+    () => readiness.read_registration_evidence(deep),
+    /Invalid registration evidence: malformed JSON: too deeply nested/,
+  );
+
+  const target = join(tmp, 'target.json');
+  const link = join(tmp, 'evidence-link.json');
+  writeText(target, '[]\n');
+  symlinkSync(target, link);
+  assert.deepEqual(readiness.read_registration_evidence(link), []);
 });
 
 test('test_registration_evidence_requires_check_mode', async (t) => {

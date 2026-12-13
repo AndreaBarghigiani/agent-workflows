@@ -916,6 +916,7 @@ async function prerequisites(
   root: string,
   data: Dict,
   allowMissing = false,
+  checkNullRouting = true,
 ): Promise<[string, WriteEntry[]]> {
   check_base(root, data);
   const library = pinned_library(root, data);
@@ -1026,7 +1027,7 @@ async function prerequisites(
       dictGet(data, 'memory') as Dict,
       'routing_source',
     ) as string | null;
-    if (sourceName === null) {
+    if (sourceName === null && checkNullRouting) {
       const problem = nullGeneratedRoutingProblem(root);
       if (problem !== null) throw new ValueError(problem);
     }
@@ -1159,24 +1160,37 @@ function with_managed_id(item: Dict): Dict {
 }
 
 /**
+ * Shell tokens when `command` starts with the current generated launcher.
+ * Both `node .agent-workflows-t3.mjs` and the equivalent `./` path spelling
+ * are the same launcher invocation.
+ */
+function launcher_tokens(command: unknown): string[] | null {
+  let tokens: string[];
+  try {
+    tokens = shlexSplit(String(command ?? ''));
+  } catch (error) {
+    if (error instanceof ValueError) return null;
+    throw error;
+  }
+  return tokens[0] === 'node' &&
+    (tokens[1] === BOOTSTRAP_MJS || tokens[1] === `./${BOOTSTRAP_MJS}`)
+    ? tokens
+    : null;
+}
+
+/** Whether `command` is exactly the current generated launcher invocation. */
+function exact_launcher_command(command: unknown): boolean {
+  return launcher_tokens(command)?.length === 2;
+}
+
+/**
  * Whether `command` keeps the generated launcher invocation and
  * composes additional work after it — the consumer-owned composition
  * ``action_plan`` preserves byte-for-byte.
  */
 function composed_command(command: unknown): boolean {
-  let tokens: string[];
-  try {
-    tokens = shlexSplit(String(command ?? ''));
-  } catch (error) {
-    if (error instanceof ValueError) return false;
-    throw error;
-  }
-  const prefix = shlexSplit(`node ${BOOTSTRAP_MJS}`);
-  return (
-    prefix.every((token, index) => tokens[index] === token) &&
-    tokens.length > prefix.length + 1 &&
-    tokens[prefix.length] === '&&'
-  );
+  const tokens = launcher_tokens(command);
+  return tokens !== null && tokens.length > 3 && tokens[2] === '&&';
 }
 
 /**
@@ -1513,11 +1527,36 @@ export async function check_action(
 /**
  * Read the captured effective T3 action list. The evidence contract is a
  * JSON array of action objects; each object must carry nonempty string
- * `name` and `command` fields. Other captured fields, notably `id`, are
- * ignored. Shape and parse failures are input errors: they never count as
+ * `name` and `command` fields. A captured `runOnWorktreeCreate` field is
+ * used only for the creation-order warning; other captured fields, notably
+ * `id`, are ignored. Shape and parse failures are input errors: they never count as
  * evidence that the action is present or absent.
  */
+export const REGISTRATION_EVIDENCE_MAX_BYTES = 1024 * 1024;
+
 export function read_registration_evidence(path: string): Dict[] {
+  let info;
+  try {
+    info = tryFs(() => statSync(path));
+  } catch (error) {
+    if (isValueOrOSError(error)) {
+      throw new ValueError(
+        `Invalid registration evidence: cannot read the file: ` +
+          errorText(error),
+      );
+    }
+    throw error;
+  }
+  if (!info.isFile()) {
+    throw new ValueError(
+      'Invalid registration evidence: expected a regular file',
+    );
+  }
+  if (info.size > REGISTRATION_EVIDENCE_MAX_BYTES) {
+    throw new ValueError(
+      'Invalid registration evidence: file exceeds the 1 MiB size limit',
+    );
+  }
   let text: string;
   try {
     text = readTextErrno(path);
@@ -1530,7 +1569,17 @@ export function read_registration_evidence(path: string): Dict[] {
     }
     throw error;
   }
-  const decode = jsonLoadsError(text);
+  let decode: ReturnType<typeof jsonLoadsError>;
+  try {
+    decode = jsonLoadsError(text);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new ValueError(
+        'Invalid registration evidence: malformed JSON: too deeply nested',
+      );
+    }
+    throw error;
+  }
   if (decode !== null) {
     throw new ValueError(
       `Invalid registration evidence: malformed JSON: ` +
@@ -1595,9 +1644,10 @@ function expectedRegistrationCommand(root: string): string {
 
 /**
  * Offline registration verdict for `--check`. T3 import derives its own
- * ID, so IDs are never compared. A correct command proves the effective
- * behavior even when the captured name differs; a matching name with a
- * different command is stale evidence, not registration.
+ * ID, so IDs are never compared. A command that runs the current launcher
+ * proves the effective behavior even when the captured name differs; a
+ * matching name with any other non-retired command is registered with a
+ * review warning, while a retired launcher is stale evidence.
  */
 export function registration_report(
   root: string,
@@ -1607,10 +1657,11 @@ export function registration_report(
     return (
       'WARNING: T3 action registration: unverified; no registration' +
       ' evidence supplied. Next step: capture the project\'s effective' +
-      ' action list with T3 tools as a JSON array file, then rerun this' +
-      ' check with --registration-evidence <file>; if it reports missing,' +
-      ' import the action in T3 project settings (Actions -> Import' +
-      ' scripts -> Import from t3.json)'
+      ' action list with T3 tools as a JSON array file outside the checkout,' +
+      ' then rerun this check with --registration-evidence <file>; if it' +
+      ' reports missing, import the action in T3 project settings (Actions' +
+      ' -> Import scripts -> Import from t3.json). Delete the evidence file' +
+      ' afterwards'
     );
   }
   const entries = read_registration_evidence(evidencePath);
@@ -1620,28 +1671,66 @@ export function registration_report(
   const sameName = (item: Dict): boolean =>
     pyCasefold(pyStrip(dictGet(item, 'name') as string)) ===
     pyCasefold(pyStrip(expectedName));
-  const sameCommand = (item: Dict): boolean =>
-    pyStrip(dictGet(item, 'command') as string) === pyStrip(expectedCommand);
-  const commandMatches = entries.filter(sameCommand);
-  if (commandMatches.length) {
-    const basis = commandMatches.some(sameName)
-      ? 'name and command'
-      : 'command';
-    return (
-      `T3 action registration: registered (matched by ${basis};` +
-      ' IDs are not compared)'
-    );
-  }
-  const nameMatches = entries.filter(sameName);
   const retiredCommand = (item: Dict): boolean =>
     pyStrip(dictGet(item, 'command') as string) === `python3 ${BOOTSTRAP}`;
+  const runsReadinessLauncher = (item: Dict): boolean => {
+    const command = dictGet(item, 'command') as string;
+    return (
+      pyStrip(command) === pyStrip(expectedCommand) ||
+      exact_launcher_command(command) ||
+      composed_command(command)
+    );
+  };
+  const worktreeWarning = (matched: Dict): string[] => {
+    if (!entries.some((item) => dictHas(item, 'runOnWorktreeCreate'))) {
+      return [];
+    }
+    const firstCreationAction = entries.find(
+      (item) => dictGet(item, 'runOnWorktreeCreate') === true,
+    );
+    if (firstCreationAction === matched) return [];
+    return [
+      'WARNING: the matched action is not the first captured action with' +
+        ' runOnWorktreeCreate set to true; new worktrees will not run it',
+    ];
+  };
+  const commandMatches = entries.filter(runsReadinessLauncher);
+  if (commandMatches.length) {
+    const matched = commandMatches.find(sameName) ?? commandMatches[0];
+    const basis = sameName(matched) ? 'name and command' : 'command';
+    return [
+      `T3 action registration: registered (matched by ${basis};` +
+        ' IDs are not compared)',
+      ...worktreeWarning(matched),
+    ].join('\n');
+  }
+  const nameMatches = entries.filter(sameName);
+  if (nameMatches.length && !nameMatches.some(retiredCommand)) {
+    const matched = nameMatches[0];
+    return [
+      'T3 action registration: registered (matched by name; IDs are not compared)',
+      'WARNING: the captured command is not recognized as running the' +
+        ' readiness launcher; review the effective action command before' +
+        ' relying on it',
+      ...worktreeWarning(matched),
+    ].join('\n');
+  }
+  const importStep =
+    'Import step: open T3 project settings -> Actions -> Import scripts ->' +
+    ' Import from t3.json and select Agent workflows checkout readiness;' +
+    ' then capture the effective action list and rerun --check with' +
+    ' --registration-evidence';
+  const staleSameNameRemedy =
+    'Remedy: edit the existing action\'s command in T3 project settings so' +
+    ' it runs the readiness launcher, or remove that action and then import' +
+    ' Agent workflows checkout readiness from t3.json; T3 hides an import' +
+    ' candidate whose name already exists';
   let detail: string;
+  let remedy = importStep;
   if (nameMatches.length) {
-    detail = nameMatches.some(retiredCommand)
-      ? 'the captured list contains the managed action name on the' +
-        ' retired launcher command, so that registration is stale'
-      : 'the captured list contains the managed action name with a' +
-        ' different command, so that registration is stale';
+    detail = 'the captured list contains the managed action name on the' +
+      ' retired launcher command, so that registration is stale';
+    remedy = staleSameNameRemedy;
   } else if (entries.some(retiredCommand)) {
     detail =
       'the captured list contains a retired launcher command and no' +
@@ -1652,11 +1741,7 @@ export function registration_report(
       ' command';
   }
   throw new ValueError(
-    `T3 action registration: missing — ${detail}. Import step: open` +
-      ' T3 project settings -> Actions -> Import scripts -> Import from' +
-      ' t3.json and select Agent workflows checkout readiness; then' +
-      ' capture the effective action list and rerun --check with' +
-      ' --registration-evidence',
+    `T3 action registration: missing — ${detail}. ${remedy}`,
   );
 }
 
@@ -1732,7 +1817,7 @@ export async function configure(root: string): Promise<void> {
   if (dictGet(data, 'choice') !== 'enabled') {
     throw new ValueError('Action configuration requires enabled T3 readiness');
   }
-  const [library] = await prerequisites(resolved, data, true);
+  const [library] = await prerequisites(resolved, data, true, false);
   const plans = await generated_plan(resolved, library);
   // Capture every baseline and preflight every conflict before writing
   // either asset.
@@ -1793,6 +1878,29 @@ function gitDiffClean(root: string, args: string[]): boolean {
   throw new ValueError(
     pyStrip(result.stderr) || `git ${args.join(' ')} failed`,
   );
+}
+
+/**
+ * Index flags that make `git diff` unable to see working-tree drift.
+ * This duplicates the small predicate in memory_connections because this
+ * module must load that pinned helper lazily and this check is synchronous
+ * prerequisite state. `git ls-files -v` lowercases the marker for
+ * assume-unchanged and uses `S` for skip-worktree (`s` when both are set).
+ */
+function hiddenDriftFlag(root: string, relativeName: string): string | null {
+  const result = runGit(root, ['ls-files', '-v', '-z', '--', relativeName]);
+  if (result.status !== 0) {
+    throw new ValueError(
+      pyStrip(result.stderr) || `git ls-files failed for ${relativeName}`,
+    );
+  }
+  const entry = result.stdout.split('\0')[0];
+  if (!entry) return null;
+  const marker = entry[0];
+  if (marker === 'h') return 'assume-unchanged';
+  if (marker === 'S') return 'skip-worktree';
+  if (marker === 's') return 'assume-unchanged and skip-worktree';
+  return null;
 }
 
 /**
@@ -1858,6 +1966,14 @@ function nullGeneratedRoutingProblem(root: string): string | null {
         ? 'staged but not committed in HEAD'
         : 'untracked') +
       ` while memory.routing_source is null; ${remedy}`
+    );
+  }
+  const hidden = hiddenDriftFlag(root, GENERATED_ROUTING);
+  if (hidden !== null) {
+    return (
+      `Generated routing ${GENERATED_ROUTING} is marked ${hidden}; these ` +
+      'index flags can hide working-tree drift from git diff — clear or ' +
+      'review the flag before relying on a null memory.routing_source'
     );
   }
   const worktreeClean = gitDiffClean(root, [
@@ -2258,7 +2374,7 @@ export async function record_choice(
     }
   }
   if (choice === 'enabled') {
-    const [library] = await prerequisites(resolved, data, true);
+    const [library] = await prerequisites(resolved, data, true, false);
     await generated_plan(resolved, library);
   }
   const content = Buffer.from(`${await jsonDumps(data)}\n`, 'utf8');
@@ -2583,17 +2699,22 @@ async function runMain(argv: string[]): Promise<number> {
       }
     } else {
       const messages = await assess(root);
-      await check_action(root);
+      const declined = messages.some((message) =>
+        message.startsWith('T3 readiness declined'),
+      );
+      if (!declined) await check_action(root);
       for (const message of messages) {
         console.log(message);
       }
-      console.log('Local readiness: ready');
-      console.log(
-        registration_report(
-          root,
-          values.registration_evidence as string | undefined,
-        ),
-      );
+      if (!declined) {
+        console.log('Local readiness: ready');
+        console.log(
+          registration_report(
+            root,
+            values.registration_evidence as string | undefined,
+          ),
+        );
+      }
     }
     return 0;
   } catch (error) {

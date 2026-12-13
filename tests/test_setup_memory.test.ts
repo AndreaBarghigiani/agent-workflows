@@ -390,6 +390,44 @@ function enable(
   apply(consumer, { portable: CONN_CONFIG + selected });
 }
 
+test('test_declined_t3_choice_does_not_trigger_null_source_memory_drift', withConsumer((c) => {
+  enable(c, ['claude']);
+  writeText(
+    join(c.root, '.agent-workflows-t3.json'),
+    JSON.stringify({ choice: 'declined', memory: { routing_source: null } }),
+  );
+  cpSync(join(ROOT, 'scripts'), join(c.source, 'scripts'), {
+    recursive: true,
+  });
+  cpSync(join(ROOT, 'bin'), join(c.source, 'bin'), { recursive: true });
+  const commands = [
+    [join(c.source, 'scripts/setup_memory.ts'), '--project', c.root, '--check'],
+    [
+      join(c.source, 'scripts/setup_memory_connections.ts'),
+      '--project',
+      c.root,
+      '--check',
+      '--profile',
+      c.profile,
+    ],
+  ];
+  for (const command of commands) {
+    const result = spawnSync(process.execPath, command, {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        XDG_CONFIG_HOME: c.xdg,
+        CODEX_HOME: c.codexHome,
+      },
+    });
+    assert.equal(
+      result.status,
+      0,
+      `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+    );
+  }
+}));
+
 // --- SetupTests -------------------------------------------------------------
 
 test('test_claude_memory_setup_upgrade_and_check', withConsumer((c) => {

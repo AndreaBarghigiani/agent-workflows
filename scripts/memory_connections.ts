@@ -3049,18 +3049,31 @@ export function shadowReport(
 
 // --- Routing-source propagation (T3 worktrees) -------------------------------------
 
-/**
- * Describe drift between the tracked routing source and generated routing.
- *
- * In a consumer with an enabled `.agent-workflows-t3.json`, the generated
- * `.agents/memory/config.md` — including its connection marker — reaches a
- * worktree only through the tracked file named by `memory.routing_source`.
- * When that file is missing or stale, fresh worktrees silently lose the
- * opt-in. Returns a short drift description or null.
- */
+/** `git diff --quiet` compatibility wrapper used by the drift checks. */
 function gitDiffClean(root: string, args: string[]): boolean {
   const result = runGit(root, args);
   return result.status === 0;
+}
+
+/**
+ * Index flags that make `git diff` unable to see working-tree drift.
+ * `git ls-files -v` lowercases the marker for assume-unchanged and uses
+ * `S` for skip-worktree (`s` when both are set).
+ */
+function hiddenDriftFlag(root: string, relativeName: string): string | null {
+  const result = runGit(root, ['ls-files', '-v', '-z', '--', relativeName]);
+  if (result.status !== 0) {
+    throw new ValueError(
+      result.stderr.trim() || `git ls-files failed for ${relativeName}`,
+    );
+  }
+  const entry = result.stdout.split('\0')[0];
+  if (!entry) return null;
+  const marker = entry[0];
+  if (marker === 'h') return 'assume-unchanged';
+  if (marker === 'S') return 'skip-worktree';
+  if (marker === 's') return 'assume-unchanged and skip-worktree';
+  return null;
 }
 
 /** Whether the tracked generated routing itself propagates with null source. */
@@ -3078,6 +3091,12 @@ function generatedRoutingDrift(root: string): string | null {
   if (runGit(root, ['cat-file', '-e', `HEAD:${name}`]).status !== 0) {
     return `the generated routing ${name} is not committed in HEAD`;
   }
+  const hidden = hiddenDriftFlag(root, name);
+  if (hidden !== null) {
+    return `the generated routing ${name} is marked ${hidden}; these ` +
+      'index flags can hide working-tree drift from git diff — clear or ' +
+      'review the flag before relying on a null memory.routing_source';
+  }
   if (
     !gitDiffClean(root, ['diff', '--quiet', '--', name]) ||
     !gitDiffClean(root, ['diff', '--cached', '--quiet', 'HEAD', '--', name])
@@ -3091,7 +3110,8 @@ function generatedRoutingDrift(root: string): string | null {
 export function nullRoutingSource(root: string): boolean {
   try {
     const data = jsonLoads(readText(join(root, T3_CONFIG)));
-    const memory = isDict(data) ? dictGet(data, 'memory') : null;
+    if (!isDict(data) || dictGet(data, 'choice') !== 'enabled') return false;
+    const memory = dictGet(data, 'memory');
     return isDict(memory) && dictGet(memory, 'routing_source') === null;
   } catch {
     return false;
@@ -3109,6 +3129,15 @@ function routingSourceRemedy(root: string, reconcile: string): string {
   }
   return `repair from the consumer root: \`${reconcile}\``;
 }
+/**
+ * Describe drift between the tracked routing source and generated routing.
+ *
+ * In a consumer with an enabled `.agent-workflows-t3.json`, the generated
+ * `.agents/memory/config.md` — including its connection marker — reaches a
+ * worktree only through the tracked file named by `memory.routing_source`.
+ * When that file is missing or stale, fresh worktrees silently lose the
+ * opt-in. Returns a short drift description or null.
+ */
 export function routingSourceDrift(root: string): string | null {
   const config = join(root, T3_CONFIG);
   if (!isFile(config)) return null;
@@ -3124,7 +3153,9 @@ export function routingSourceDrift(root: string): string | null {
     if (!isValueOrOSError(error)) throw error;
     return 'the T3 configuration is unreadable or invalid JSON';
   }
-  if (sourceName === null) return generatedRoutingDrift(root);
+  if (sourceName === null) {
+    return nullRoutingSource(root) ? generatedRoutingDrift(root) : null;
+  }
   if (typeof sourceName !== 'string' || !sourceName) return null;
   if (isAbsolute(sourceName) || sourceName.split('/').includes('..')) {
     return `the recorded routing_source ${sourceName} is unsafe`;
@@ -3136,6 +3167,12 @@ export function routingSourceDrift(root: string): string | null {
   }
   if (!isFile(generated)) return null;
   for (const relativeName of [sourceName, '.gitignore', T3_CONFIG]) {
+    const hidden = hiddenDriftFlag(root, relativeName);
+    if (hidden !== null) {
+      return `${relativeName} is marked ${hidden}; these index flags can ` +
+        'hide working-tree drift from git diff — clear or review the flag ' +
+        'before creating worktrees';
+    }
     const tracked = runGit(root, ['cat-file', '-e', `HEAD:${relativeName}`]);
     const changed = runGit(root, [
       'diff',

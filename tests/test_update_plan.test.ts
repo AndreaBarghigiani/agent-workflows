@@ -3124,18 +3124,21 @@ describe('FollowUpTests', () => {
     assert.deepEqual(registration.commands, [
       'node .agent-workflows/bin/agent-workflows.ts t3_readiness' +
         ' --project . --check --registration-evidence' +
-        ' captured-t3-actions.json',
+        ' "${TMPDIR:-/tmp}/captured-t3-actions.json"',
     ]);
     assert.equal(registration.when, 'after the owner commits the pin');
     assert.ok(
       registration.reason.includes('capture the project') &&
         registration.reason.includes('effective action list') &&
+        registration.reason.includes('outside the checkout') &&
+        registration.reason.includes('delete the evidence file afterwards') &&
+        registration.reason.includes('edit the existing action') &&
         registration.reason.includes('Import from t3.json'),
       registration.reason,
     );
     assert.match(
       updatePlan.renderText(document),
-      /--registration-evidence captured-t3-actions\.json/,
+      /--registration-evidence "\$\{TMPDIR:-\/tmp\}\/captured-t3-actions\.json"/,
     );
   });
 
