@@ -12,6 +12,7 @@ numbering restarts here.
 ### Fixed
 
 - `mcp_configure check` now redacts registration endpoint hosts while keeping safe scheme, port and host-class facts; only URLs already declared in the tracked manifest remain nameable. Endpoint mismatch reporting and redacted `plan` placeholders are covered by regression tests for all supported clients.
+- `mcp_configure plan` now represents owner-selected private source registrations as `<source_ref:client/registration>` placeholders, binds them to source-file digests, and resolves them only during `apply` without unredacting refreshed plans. Unsupported transport `type` values, whitespace-bearing or host-like command tokens, and `command_ref` commands with non-simple arguments are redacted across checkout-client and T3 check/plan output.
 
 ## [0.4.0] - 2026-12-13
 

@@ -208,6 +208,17 @@ test('test_machine_path_stdio_command_is_redacted_in_plan_view', () => {
   ]);
 });
 
+test('test_host_like_single_token_stdio_command_ref_is_redacted_in_plan_view', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  machine.executables = ['cmd-host.local'];
+  (machine.local_config_refs as Record<string, unknown>).LINT_MCP_COMMAND =
+    { command: ['cmd-host.local'] };
+  const translation = t3.translateT3(serviceOf('local-lint') as never, machine as never);
+  assert.equal(get(translation.redactedEntry, 'command'), '<command_ref:LINT_MCP_COMMAND>');
+  assert.deepEqual(get(translation.redactedEntry, 'args'), []);
+  assert.ok(!strings(translation.redactedEntry).some((text) => text.includes('cmd-host.local')));
+});
+
 // --- Input validation: no guessing ---------------------------------------
 
 test('test_checkout_mismatch_in_state_is_refused', () => {
@@ -553,6 +564,40 @@ test('test_redacted_capture_enforces_boolean_enabled_http_scheme_and_command_sha
   assert.ok(!serialized.includes('ftp://'));
   assert.ok(!serialized.includes(HOST_SENTINEL));
   assert.ok(!serialized.includes('--unsafe'));
+});
+
+test('test_bare_host_whitespace_and_ip_commands_are_redacted_in_t3_entries', () => {
+  for (const command of [
+    'mcp-proxy --host cmd-leak.local',
+    'cmd-host.local',
+    '127.0.0.1',
+    'priv-host.example.test',
+  ]) {
+    const redacted = t3.redactedT3Entry({ command, args: [] });
+    assert.equal(get(redacted, 'command'), '<redacted-command>');
+    assert.ok(!jsonDumps(redacted).includes(command));
+  }
+  for (const command of ['lint-mcp', 'private-tool', 'python3.12', 'run.sh']) {
+    assert.equal(get(t3.redactedT3Entry({ command, args: [] }), 'command'), command);
+  }
+});
+
+test('test_missing_unsafe_stdio_executable_prerequisite_does_not_echo_host', () => {
+  const service = {
+    layer: 'personal',
+    connection: { type: 'stdio', command: ['cmd-host.local'] },
+    credential_refs: [],
+  };
+  const translation = t3.translateT3(service as never, {
+    env: [],
+    executables: [],
+    local_config_refs: {},
+  } as never);
+  assert.deepEqual(translation.prerequisites, [
+    'personal stdio executable does not resolve on this machine',
+  ]);
+  assert.ok(!strings(translation.redactedEntry).some((text) => text.includes('cmd-host.local')));
+  assert.ok(!translation.prerequisites.some((text) => text.includes('cmd-host.local')));
 });
 
 test('test_stdio_argv_is_redacted_in_plan_even_when_executable_is_bare', () => {

@@ -348,6 +348,11 @@ test('test_unknown_and_unsupported_shapes_are_named', () => {
   assert.equal(get(opencode, 'inspection'), 'unsupported');
   assert.ok(
     (get(opencode, 'notes') as string[]).some((note) =>
+      note.includes('<redacted>') && note.includes('not supported'),
+    ),
+  );
+  assert.ok(
+    !(get(opencode, 'notes') as string[]).some((note) =>
       note.includes('warp-drive'),
     ),
   );
@@ -796,8 +801,12 @@ test('test_untranslatable_source_fields_are_reported_not_copied', () => {
   const entry = action(plan, 'partner-api', 'codex');
   assert.equal(get(entry, 'action'), 'add');
   assert.deepEqual(toPlain(get(entry, 'entry')), {
-    url: 'https://partner.example.test/mcp',
+    url: '<source_ref:opencode/partner>',
     bearer_token_env_var: 'PARTNER_TOKEN',
+  });
+  assert.deepEqual(toPlain(get(entry, 'source_ref')), {
+    client: 'opencode',
+    registration: 'partner',
   });
   const reported = (get(entry, 'untranslated') as string[]).join('\n');
   assert.ok(reported.includes('X-Partner-Key'));
@@ -2645,6 +2654,650 @@ test('test_cli_check_and_plan_stdout_stderr_never_echo_fixture_hosts', () => {
   }
 });
 
+
+// --- Source reference and command-token redaction regression tests ----------
+
+function sourceFixtureService(
+  id: string,
+  connection?: Record<string, unknown>,
+): Record<string, unknown> {
+  const service: Record<string, unknown> = {
+    id,
+    purpose: `Synthetic ${id} fixture.`,
+    required: false,
+    workflows: ['*'],
+    guidance: ['docs/guide.md'],
+    verification: { description: 'Offline fixture.', read_only: true },
+  };
+  if (connection !== undefined) service.connection = connection;
+  return service;
+}
+
+interface SourceRefFixture {
+  temp: string;
+  root: string;
+  machine: Record<string, unknown>;
+  mapping: Record<string, Record<string, string>>;
+}
+
+function createSourceRefFixture(): SourceRefFixture {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'aw-mcp-source-ref-')));
+  const root = join(temp, 'project');
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(root, '.codex'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+  writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+    version: 1,
+    services: [
+      sourceFixtureService('sourceless'),
+      sourceFixtureService('declared-docs', {
+        type: 'remote',
+        url: 'https://docs.example.test/mcp',
+      }),
+      sourceFixtureService('bridged-memory', {
+        type: 'remote',
+        local_config_ref: 'bridge profile',
+      }),
+    ],
+  });
+  writeJsonFile(join(root, '.mcp.json'), {
+    mcpServers: {
+      'userinfo-src': {
+        type: 'http',
+        url: 'https://user:pw@priv-host.example.test/mcp?x=1',
+      },
+      'declared-src': {
+        type: 'http',
+        url: 'https://source-private.example.test/mcp',
+      },
+      'bridge-src': {
+        command: 'npx',
+        args: ['mcp-remote', 'https://bridge-private.example.test/mcp'],
+      },
+      'apply-src': {
+        type: 'http',
+        url: 'https://apply-private.example.test/mcp',
+      },
+    },
+  });
+  writeFileSync(join(root, '.codex', 'config.toml'), '');
+  writeJsonFile(join(root, 'opencode.json'), { mcp: { servers: {} } });
+  writeJsonFile(join(root, '.agents', 'mcp_config.json'), { mcpServers: {} });
+  const machine = {
+    env: [],
+    executables: ['npx'],
+    local_config_refs: {
+      'bridge profile': { endpoint: 'https://memory.example.test/mcp' },
+    },
+  };
+  const mapping = {
+    sourceless: {
+      claude: 'userinfo-target',
+      codex: 'userinfo-target',
+      opencode: 'userinfo-target',
+      antigravity: 'userinfo-target',
+    },
+    'declared-docs': {
+      claude: 'declared-target',
+      codex: 'declared-target',
+      opencode: 'declared-target',
+      antigravity: 'declared-target',
+    },
+    'bridged-memory': {
+      claude: 'bridge-target',
+      codex: 'bridge-target',
+      opencode: 'bridge-target',
+      antigravity: 'bridge-target',
+    },
+  };
+  return { temp, root, machine, mapping };
+}
+
+function sourceRefSelections(): Record<string, unknown> {
+  return {
+    sourceless: {
+      clients: CHECKOUT_CLIENTS,
+      source: { client: 'claude', registration: 'userinfo-src' },
+    },
+    'declared-docs': {
+      clients: CHECKOUT_CLIENTS,
+      source: { client: 'claude', registration: 'declared-src' },
+    },
+    'bridged-memory': {
+      clients: CHECKOUT_CLIENTS,
+      source: { client: 'claude', registration: 'bridge-src' },
+    },
+  };
+}
+
+function endpointFieldFor(client: string): string {
+  return client === 'antigravity' ? 'serverUrl' : 'url';
+}
+
+function assertNoSourceFixtureLeaks(serialized: string): void {
+  for (const leak of [
+    'priv-host.example.test',
+    'user:pw',
+    'x=1',
+    'source-private.example.test',
+    'bridge-private.example.test',
+    'apply-private.example.test',
+  ]) {
+    assert.ok(!serialized.includes(leak), `plan leaked ${leak}`);
+  }
+}
+
+test('test_source_selected_private_connections_are_source_ref_redacted_in_plan', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const plan = mc.buildPlan(
+      fixture.root,
+      fixture.mapping,
+      sourceRefSelections(),
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+    assert.ok(has(get(plan, 'files'), '.mcp.json'));
+
+    for (const client of CHECKOUT_CLIENTS) {
+      const declared = action(plan, 'declared-docs', client);
+      assert.deepEqual(toPlain(get(declared, 'source_ref')), {
+        client: 'claude',
+        registration: 'declared-src',
+      });
+      assert.equal(
+        get(get(declared, 'entry'), endpointFieldFor(client)),
+        '<source_ref:claude/declared-src>',
+      );
+
+      const bridged = action(plan, 'bridged-memory', client);
+      assert.deepEqual(toPlain(get(bridged, 'source_ref')), {
+        client: 'claude',
+        registration: 'bridge-src',
+      });
+      if (client === 'opencode') {
+        assert.deepEqual(toPlain(get(get(bridged, 'entry'), 'command')), [
+          '<source_ref:claude/bridge-src>',
+        ]);
+      } else {
+        assert.equal(
+          get(get(bridged, 'entry'), 'command'),
+          '<source_ref:claude/bridge-src>',
+        );
+        assert.equal(get(get(bridged, 'entry'), 'args'), undefined);
+      }
+      assert.equal(get(bridged, 'machine_local'), true);
+
+      const userinfo = action(plan, 'sourceless', client);
+      if (client === 'antigravity') {
+        assert.equal(get(userinfo, 'entry'), null);
+        assert.equal(get(userinfo, 'source_ref'), null);
+        assert.equal(get(userinfo, 'action'), 'unsupported');
+      } else {
+        assert.deepEqual(toPlain(get(userinfo, 'source_ref')), {
+          client: 'claude',
+          registration: 'userinfo-src',
+        });
+        assert.equal(
+          get(get(userinfo, 'entry'), endpointFieldFor(client)),
+          '<source_ref:claude/userinfo-src>',
+        );
+      }
+    }
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_remote_source_ref_apply_roundtrip_stays_redacted_and_detects_staleness', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const plan = mc.buildPlan(
+      fixture.root,
+      {
+        sourceless: {
+          codex: 'apply-target',
+          opencode: 'apply-target',
+          antigravity: 'apply-target',
+        },
+      },
+      {
+        sourceless: {
+          clients: ['codex', 'opencode', 'antigravity'],
+          source: { client: 'claude', registration: 'apply-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const act = action(plan, 'sourceless', 'codex');
+    assert.equal(get(act, 'action'), 'add');
+    assert.equal(
+      get(get(act, 'entry'), 'url'),
+      '<source_ref:claude/apply-src>',
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+    const persisted = pyJsonLoads(jsonDumps(plan)) as Dict;
+    confirm(persisted);
+    const persistedAct = action(persisted, 'sourceless', 'codex');
+    const outcome = mc.apply(persisted, undefined, {
+      machine: fixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(
+      [...(get(outcome, 'files_written') as string[])].sort(),
+      ['.agents/mcp_config.json', '.codex/config.toml', 'opencode.json'],
+    );
+    assert.ok(
+      readFileSync(join(fixture.root, '.codex', 'config.toml'), 'utf8').includes(
+        'https://apply-private.example.test/mcp',
+      ),
+    );
+    const opencodeRemote = get(
+      get(get(readJson(join(fixture.root, 'opencode.json')), 'mcp'), 'servers'),
+      'apply-target',
+    );
+    assert.equal(
+      get(opencodeRemote, 'url'),
+      'https://apply-private.example.test/mcp',
+    );
+    const antigravityRemote = get(
+      get(readJson(join(fixture.root, '.agents', 'mcp_config.json')), 'mcpServers'),
+      'apply-target',
+    );
+    assert.equal(
+      get(antigravityRemote, 'serverUrl'),
+      'https://apply-private.example.test/mcp',
+    );
+    assert.equal(
+      get(get(persistedAct, 'entry'), 'url'),
+      '<source_ref:claude/apply-src>',
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(persisted));
+
+    const second = mc.apply(persisted, undefined, {
+      machine: fixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(get(second, 'files_written'), []);
+
+    writeFileSync(join(fixture.root, '.mcp.json'), '{not json');
+    throwsRegex(
+      () => mc.apply(persisted, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /stale plan: \.mcp\.json changed/,
+    );
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_source_ref_plan_validation_rejects_tampering', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const built = mc.buildPlan(
+      fixture.root,
+      { sourceless: { codex: 'apply-target' } },
+      {
+        sourceless: {
+          clients: ['codex'],
+          source: { client: 'claude', registration: 'apply-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const roundtrip = (): Dict => pyJsonLoads(jsonDumps(built)) as Dict;
+
+    const missingRef = roundtrip();
+    set(action(missingRef, 'sourceless', 'codex'), 'source_ref', null);
+    throwsRegex(
+      () => mc.apply(missingRef, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /without a matching action source_ref/,
+    );
+
+    const missingDigest = roundtrip();
+    const files = get(missingDigest, 'files');
+    if (files instanceof Map) files.delete('.mcp.json');
+    else delete (files as Record<string, unknown>)['.mcp.json'];
+    throwsRegex(
+      () => mc.apply(missingDigest, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /no source digest recorded/,
+    );
+
+    const mismatch = roundtrip();
+    set(
+      get(action(mismatch, 'sourceless', 'codex'), 'entry'),
+      'url',
+      'https://apply-private.example.test/mcp',
+    );
+    throwsRegex(
+      () => mc.apply(mismatch, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /must carry its redacted placeholder/,
+    );
+
+    const stray = roundtrip();
+    set(
+      get(action(stray, 'sourceless', 'codex'), 'entry'),
+      'note',
+      '<source_ref:claude/apply-src>',
+    );
+    throwsRegex(
+      () => mc.apply(stray, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /stray source_ref placeholder/,
+    );
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_stdio_source_ref_apply_restores_argv_without_unredacting_plan', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const plan = mc.buildPlan(
+      fixture.root,
+      {
+        'bridged-memory': {
+          codex: 'bridge-apply-target',
+          opencode: 'bridge-apply-target',
+          antigravity: 'bridge-apply-target',
+        },
+      },
+      {
+        'bridged-memory': {
+          clients: ['codex', 'opencode', 'antigravity'],
+          source: { client: 'claude', registration: 'bridge-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const act = action(plan, 'bridged-memory', 'codex');
+    assert.equal(get(act, 'action'), 'add');
+    assert.equal(
+      get(get(act, 'entry'), 'command'),
+      '<source_ref:claude/bridge-src>',
+    );
+    confirm(plan);
+    const outcome = mc.apply(plan, undefined, {
+      machine: fixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(
+      [...(get(outcome, 'files_written') as string[])].sort(),
+      ['.agents/mcp_config.json', '.codex/config.toml', 'opencode.json'],
+    );
+    const written = readFileSync(
+      join(fixture.root, '.codex', 'config.toml'),
+      'utf8',
+    );
+    assert.ok(written.includes('command = "npx"'));
+    assert.ok(written.includes('https://bridge-private.example.test/mcp'));
+    const opencodeEntry = get(
+      get(get(readJson(join(fixture.root, 'opencode.json')), 'mcp'), 'servers'),
+      'bridge-apply-target',
+    );
+    assert.deepEqual(toPlain(get(opencodeEntry, 'command')), [
+      'npx',
+      'mcp-remote',
+      'https://bridge-private.example.test/mcp',
+    ]);
+    const antigravityEntry = get(
+      get(readJson(join(fixture.root, '.agents', 'mcp_config.json')), 'mcpServers'),
+      'bridge-apply-target',
+    );
+    assert.equal(get(antigravityEntry, 'command'), 'npx');
+    assert.deepEqual(toPlain(get(antigravityEntry, 'args')), [
+      'mcp-remote',
+      'https://bridge-private.example.test/mcp',
+    ]);
+    for (const client of ['codex', 'antigravity']) {
+      assert.equal(
+        get(get(action(plan, 'bridged-memory', client), 'entry'), 'command'),
+        '<source_ref:claude/bridge-src>',
+      );
+    }
+    assert.deepEqual(
+      toPlain(get(get(action(plan, 'bridged-memory', 'opencode'), 'entry'), 'command')),
+      ['<source_ref:claude/bridge-src>'],
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+    const second = mc.apply(plan, undefined, {
+      machine: fixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(get(second, 'files_written'), []);
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_url_valued_unsupported_type_is_redacted_in_check_and_plan', () => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'aw-mcp-type-redact-')));
+  const root = join(temp, 'project');
+  try {
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+    writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+      version: 1,
+      services: [
+        sourceFixtureService('declared-docs', {
+          type: 'remote',
+          url: 'https://docs.example.test/mcp',
+        }),
+      ],
+    });
+    writeJsonFile(join(root, '.mcp.json'), {
+      mcpServers: {
+        badtype: {
+          type: 'https://type-leak.local/mcp',
+          url: 'https://type-leak.local/mcp',
+        },
+      },
+    });
+    writeJsonFile(join(root, 'opencode.json'), {
+      mcp: {
+        servers: {
+          badtype: {
+            type: 'https://type-leak.local/mcp',
+            url: 'https://type-leak.local/mcp',
+          },
+        },
+      },
+    });
+    const mapping = {
+      'declared-docs': { claude: 'badtype', opencode: 'badtype' },
+    };
+    const machine = { env: [], executables: [], local_config_refs: {} };
+    const report = mc.assess(root, {
+      clients: ['claude', 'opencode'],
+      machine: machine as unknown as Dict,
+      mapping,
+    });
+    assert.ok(!jsonDumps(report).includes('type-leak.local'));
+    for (const client of ['claude', 'opencode']) {
+      const entry = get(get(get(get(report, 'clients'), client), 'entries'), 'badtype');
+      assert.ok(
+        (get(entry, 'notes') as string[]).some(
+          (note) => note.includes('<redacted>') && note.includes('not supported'),
+        ),
+      );
+    }
+
+    const plan = mc.buildPlan(
+      root,
+      mapping,
+      { 'declared-docs': ['claude', 'opencode'] },
+      { clients: ['claude', 'opencode'], machine: machine as unknown as Dict },
+    );
+    assert.ok(!jsonDumps(plan).includes('type-leak.local'));
+    for (const client of ['claude', 'opencode']) {
+      assert.ok(
+        (get(action(plan, 'declared-docs', client), 'diagnostics') as string[])
+          .join('\n')
+          .includes('<redacted>'),
+      );
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_whitespace_and_bare_host_commands_are_redacted_in_check_and_plan', () => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'aw-mcp-command-redact-')));
+  const root = join(temp, 'project');
+  try {
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+    writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+      version: 1,
+      services: [
+        sourceFixtureService('tool', {
+          type: 'stdio',
+          command_ref: 'TOOL_CMD',
+        }),
+      ],
+    });
+    writeJsonFile(join(root, '.mcp.json'), {
+      mcpServers: {
+        whitespace: { command: 'mcp-proxy --host cmd-leak.local' },
+        bare: { command: 'cmd-host.local' },
+        ip: { command: '127.0.0.1' },
+      },
+    });
+    mkdirSync(join(root, '.codex'), { recursive: true });
+    writeFileSync(
+      join(root, '.codex', 'config.toml'),
+      '[mcp_servers.whitespace]\n' +
+        'command = "mcp-proxy --host cmd-leak.local"\n\n' +
+        '[mcp_servers.bare]\n' +
+        'command = "cmd-host.local"\n\n' +
+        '[mcp_servers.ip]\n' +
+        'command = "127.0.0.1"\n',
+    );
+    writeJsonFile(join(root, 'opencode.json'), {
+      mcp: {
+        servers: {
+          whitespace: {
+            type: 'local',
+            command: ['mcp-proxy --host cmd-leak.local'],
+          },
+          bare: { type: 'local', command: ['cmd-host.local'] },
+          ip: { type: 'local', command: ['127.0.0.1'] },
+        },
+      },
+    });
+    writeJsonFile(join(root, '.agents', 'mcp_config.json'), {
+      mcpServers: {
+        whitespace: { command: 'mcp-proxy --host cmd-leak.local' },
+        bare: { command: 'cmd-host.local' },
+        ip: { command: '127.0.0.1' },
+      },
+    });
+    const machine = {
+      env: [],
+      executables: [],
+      local_config_refs: { TOOL_CMD: { command: ['missing-host.local'] } },
+    };
+    const mapping = { tool: { claude: 'newtool' } };
+    const report = mc.assess(root, {
+      clients: CHECKOUT_CLIENTS,
+      machine: machine as unknown as Dict,
+      mapping,
+    });
+    const reportText = jsonDumps(report);
+    for (const leak of ['cmd-leak.local', 'cmd-host.local', '127.0.0.1', 'missing-host.local']) {
+      assert.ok(!reportText.includes(leak), `check leaked ${leak}`);
+    }
+    for (const client of CHECKOUT_CLIENTS) {
+      const entries = get(get(get(report, 'clients'), client), 'entries');
+      for (const name of ['whitespace', 'bare', 'ip']) {
+        assert.equal(
+          get(get(entries, name), 'command'),
+          '<redacted-command>',
+          `${client}/${name} was not redacted`,
+        );
+      }
+    }
+
+    const plan = mc.buildPlan(
+      root,
+      mapping,
+      { tool: ['claude'] },
+      { clients: ['claude'], machine: machine as unknown as Dict },
+    );
+    const planText = jsonDumps(plan);
+    for (const leak of ['cmd-leak.local', 'cmd-host.local', '127.0.0.1', 'missing-host.local']) {
+      assert.ok(!planText.includes(leak), `plan leaked ${leak}`);
+    }
+    const act = action(plan, 'tool', 'claude');
+    assert.equal(get(get(act, 'entry'), 'command'), '<command_ref:TOOL_CMD>');
+    assert.ok(
+      (get(act, 'prerequisites') as string[]).some((note) =>
+        note.includes('the configured executable does not resolve'),
+      ),
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_command_ref_bare_host_arguments_are_redacted_and_apply_resolves', () => {
+  const root = ensureApplyRoot();
+  const cases: Array<[string, string[]]> = [
+    ['arg-host.local', ['mcp-proxy', '--host', 'arg-host.local']],
+    ['arg-flag.local', ['mcp-proxy', '--host=arg-flag.local']],
+  ];
+  cases.forEach(([host, command], index) => {
+    const machine = structuredClone(APPLY_MACHINE) as Record<string, unknown>;
+    machine.executables = new Set([...(machine.executables as Set<string>), 'mcp-proxy']);
+    (machine.local_config_refs as Record<string, unknown>).LINT_MCP_COMMAND = {
+      command,
+    };
+    const mapping = structuredClone(APPLY_MAPPING) as Record<string, Record<string, string>>;
+    mapping.lint.claude = `lint-host-${index}`;
+    const plan = rootPlan({ lint: { clients: ['claude'] } }, {
+      mapping,
+      machine: machine as unknown as Dict,
+    });
+    const act = action(plan, 'lint', 'claude');
+    assert.equal(get(act, 'action'), 'add');
+    assert.equal(get(act, 'command_ref'), 'LINT_MCP_COMMAND');
+    assert.equal(get(get(act, 'entry'), 'command'), '<command_ref:LINT_MCP_COMMAND>');
+    assert.equal(get(get(act, 'entry'), 'args'), undefined);
+    assert.ok(!jsonDumps(plan).includes(host));
+    confirm(plan);
+    mc.apply(plan, undefined, { machine: machine as unknown as Dict });
+    const written = readJson(join(root, '.mcp.json'));
+    const servers = get(written, 'mcpServers');
+    const writtenEntry = get(servers, `lint-host-${index}`);
+    assert.equal(get(writtenEntry, 'command'), 'mcp-proxy');
+    assert.deepEqual(toPlain(get(writtenEntry, 'args')), command.slice(1));
+    assert.equal(get(get(act, 'entry'), 'command'), '<command_ref:LINT_MCP_COMMAND>');
+    assert.ok(!jsonDumps(plan).includes(host));
+  });
+
+  const simple = rootPlan(['lint']);
+  const simpleAct = action(simple, 'lint', 'claude');
+  assert.equal(get(simpleAct, 'command_ref'), null);
+  assert.equal(get(get(simpleAct, 'entry'), 'command'), 'lint-mcp');
+  assert.deepEqual(toPlain(get(get(simpleAct, 'entry'), 'args')), ['--stdio']);
+});
+
 // --- AntigravityTests -------------------------------------------------------
 
 test('test_antigravity_inspection_covers_shapes_redaction_and_notes', () => {
@@ -3067,7 +3720,11 @@ test('test_antigravity_source_literal_header_never_yields_bearer_ref', () => {
   assert.equal(get(claudeAct, 'action'), 'add');
   assert.deepEqual(toPlain(get(claudeAct, 'entry')), {
     type: 'http',
-    url: 'https://ref.example.test/mcp',
+    url: '<source_ref:antigravity/ref_literal>',
+  });
+  assert.deepEqual(toPlain(get(claudeAct, 'source_ref')), {
+    client: 'antigravity',
+    registration: 'ref_literal',
   });
   assert.ok(
     (get(claudeAct, 'untranslated') as string[]).some((item) =>

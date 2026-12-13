@@ -109,13 +109,26 @@ In `check` output, inspected remote registration endpoints keep only safe
 facts — scheme, optional port and host classification — with the host rendered
 as `<redacted-host>`. A host may be named only when the exact URL is declared
 in the tracked `.agents/mcp-requirements.json`; endpoint mismatches are still
-reported without printing the private registered host. Both private
-machine-local endpoints declared through `local_config_ref`
-(redacted as `<local_config_ref:...>`) and path-bearing or URL-bearing
-stdio commands declared through `command_ref` (redacted as
-`<command_ref:...>`) stay out of plan output; resolved `command_ref`
-commands are always marked machine-local. `apply --machine FILE` resolves
-them only in memory for the write payload; refreshed plans remain redacted.
+reported without printing the private registered host. Unsupported transport
+`type` values are reported as `<redacted>` rather than echoed. Stdio executable
+tokens are named only when they are simple bare executable names;
+whitespace-bearing launch strings, paths, URLs, bare hostnames and IP addresses
+render as `<redacted-command>`.
+
+In plan output, machine-local endpoints declared through `local_config_ref`
+stay redacted as `<local_config_ref:...>`. Owner-selected source registrations
+are references too: a remote endpoint not exactly declared in the manifest, or
+a stdio argv beyond a safe executable plus simple flags, appears as
+`<source_ref:client/registration>`, and the plan records the source client
+file's digest. `apply` re-reads that source registration from the checkout,
+resolves the placeholder only in memory for the write payload, and refreshes a
+still-redacted plan; a changed source file makes the plan stale before any
+write. A `command_ref` command may remain visible only when it is a safe bare
+executable followed by simple flags. Paths, URLs, whitespace-bearing tokens,
+bare hostnames or IP addresses, host arguments, `=`-valued flags and other
+non-simple arguments redact it as `<command_ref:...>`; resolved `command_ref`
+commands are always marked machine-local. `apply --machine FILE` resolves them
+only in memory for the write payload; refreshed plans remain redacted.
 Inside a Git repository, files receiving machine-local values must be
 ignored by a repository `.gitignore` (commit it so fresh checkouts inherit
 the rule) — the portable inputs are the tracked

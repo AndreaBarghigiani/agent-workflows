@@ -659,6 +659,15 @@ function executableAt(path: string): boolean {
   }
 }
 
+const SAFE_EXECUTABLE_NAME =
+  /^(?:[A-Za-z_][A-Za-z0-9_+-]*|[0-9]+[A-Za-z_][A-Za-z0-9_+-]*)(?:\.(?:exe|cmd|bat|sh|py|js|mjs|cjs|ts|bin|\d+))?$/i;
+
+/** Redact one command executable token unless it is a simple bare name. */
+export function redactCommandToken(value: unknown): string | null {
+  if (typeof value !== 'string' || !value) return null;
+  return SAFE_EXECUTABLE_NAME.test(value) ? value : '<redacted-command>';
+}
+
 function commandReport(
   command: string[] | null,
   context: Context,

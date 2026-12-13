@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import * as mcpRequirements from './mcp_requirements.ts';
-import { endpointReport, redactedEndpointUrl } from './mcp_discover.ts';
+import { endpointReport, redactedEndpointUrl, redactCommandToken } from './mcp_discover.ts';
 import { jsonDumpsSorted } from './memory_connections.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { pyRepr, pyStrRepr } from './lib/pyrepr.ts';
@@ -582,7 +582,9 @@ function redactPlannedEntry(
   if (
     commandRef !== null &&
     command !== null &&
-    (commandHasMachinePath(command) || command.length > 1)
+    (commandHasMachinePath(command) ||
+      command.length > 1 ||
+      redactCommandToken(command[0]) !== command[0])
   ) {
     dictSet(redacted, 'command', `<command_ref:${commandRef}>`);
     dictSet(redacted, 'args', []);
@@ -754,7 +756,9 @@ export function translateT3(service: Dict, machine: Dict): T3Translation {
         ? 'personal stdio executable does not resolve on this machine'
         : commandRef !== null
           ? 'stdio executable from command_ref does not resolve on this machine'
-          : `executable ${pyStrRepr((command as string[])[0])} does not resolve on this machine (machine descriptor)`,
+          : redactCommandToken((command as string[])[0]) === (command as string[])[0]
+          ? `executable ${pyStrRepr((command as string[])[0])} does not resolve on this machine (machine descriptor)`
+          : 'the configured executable does not resolve on this machine (machine descriptor)',
     );
   }
   if (dictHas(machine, 'env')) {
@@ -915,20 +919,6 @@ function redactUrl(value: unknown): string | null {
   return redactedEndpointUrl(endpoint);
 }
 
-function redactCommand(value: unknown): string | null {
-  if (typeof value !== 'string' || !value) return null;
-  if (!/^[A-Za-z0-9_./+-]+$/.test(value) || value.startsWith('-')) {
-    return '<redacted-command>';
-  }
-  return value === '.' ||
-    value === '..' ||
-    value.includes('/') ||
-    value.includes('\\') ||
-    value.startsWith('~')
-    ? '<redacted-command>'
-    : value;
-}
-
 function valueClasses(values: Dict | null): {
   names: string[];
   references: string[];
@@ -989,7 +979,7 @@ export function redactedT3Entry(raw: unknown): Dict {
           : null,
       ),
     ],
-    ['command', redactCommand(dictGet(entry, 'command'))],
+    ['command', redactCommandToken(dictGet(entry, 'command'))],
     ['args', Array.isArray(dictGet(entry, 'args')) ? (dictGet(entry, 'args') as unknown[]).length : 0],
     ['header_names', headerInfo.names],
     ['header_refs', headerInfo.references],

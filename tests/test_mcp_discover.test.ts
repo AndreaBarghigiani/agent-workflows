@@ -29,6 +29,7 @@ import {
   endpointReport,
   formatDiscoverySummary,
   redactedEndpointUrl,
+  redactCommandToken,
   type McpDiscoveryReport,
   type RegistrationReport,
 } from '../scripts/mcp_discover.ts';
@@ -401,6 +402,40 @@ test('endpointReport and redactedEndpointUrl expose the shared rendering contrac
     redactedEndpointUrl({ ...named, host: 'docs.example.test', host_redacted: false }),
     'https://docs.example.test',
   );
+});
+
+test('redactCommandToken allows simple executable names and redacts host-like or compound tokens', () => {
+  for (const safe of [
+    'lint-mcp',
+    'npx',
+    'node',
+    'secret-runner',
+    'private-tool',
+    'python3.12',
+    'node.exe',
+    'run.sh',
+    '2to3',
+  ]) {
+    assert.equal(redactCommandToken(safe), safe);
+  }
+  for (const unsafe of [
+    '127.0.0.1',
+    'priv-host.example.test',
+    'memory.local',
+    'host.ts.net',
+    'mcp-proxy --host priv-host.example.test',
+    'https://priv-host.example.test/mcp',
+    '/opt/private/bin/tool',
+    'bin/tool',
+    '~/tool',
+    '-flag',
+    '.hidden',
+  ]) {
+    assert.equal(redactCommandToken(unsafe), '<redacted-command>');
+  }
+  assert.equal(redactCommandToken(''), null);
+  assert.equal(redactCommandToken(null), null);
+  assert.equal(redactCommandToken(['lint-mcp']), null);
 });
 
 test('launch strings, absolute command directories and special IPs are redacted', () => {
