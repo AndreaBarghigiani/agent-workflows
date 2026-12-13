@@ -17,14 +17,17 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+import * as installer from '../scripts/install.ts';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const ADOPTED_FIXTURE = join(ROOT, 'tests/fixtures/adopted-consumer');
@@ -260,6 +263,228 @@ function assertRefreshProbe(fixture: ConsumerFixture): void {
     join(fixture.library, '.codex/agents/refresh-probe.toml'),
   );
 }
+
+test('previous collaboration block reports outdated and refreshes through the dispatcher', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('declined'));
+  const agentsPath = join(fixture.root, 'AGENTS.md');
+  const installed = readText(agentsPath);
+  const outdated = installed.replace(
+    installer.COLLAB_BLOCK,
+    installer.PREVIOUS_COLLAB_BLOCK,
+  );
+  assert.notEqual(outdated, installed);
+  writeText(agentsPath, outdated);
+
+  const check = toolkit(fixture, installArgs(undefined, true));
+  assert.equal(check.status, 1, check.stdout + check.stderr);
+  assert.match(check.stderr, /Outdated managed block\(s\)/);
+  assert.match(check.stderr, /collaboration policy/);
+  assert.match(check.stderr, /Repair from the consumer root:/);
+  assert.ok(!check.stderr.includes('Customized collaboration policy'));
+  assert.equal(readText(agentsPath), outdated);
+
+  const repair = toolkit(fixture, installArgs());
+  assert.equal(repair.status, 0, repair.stdout + repair.stderr);
+  const refreshed = readText(agentsPath);
+  assert.ok(refreshed.includes(installer.COLLAB_BLOCK));
+  assert.ok(!refreshed.includes(installer.PREVIOUS_COLLAB_BLOCK));
+  assert.ok(refreshed.includes('Project instructions.'));
+  const repaired = readFileSync(agentsPath);
+
+  const recheck = toolkit(fixture, installArgs(undefined, true));
+  assert.equal(recheck.status, 0, recheck.stdout + recheck.stderr);
+  const again = toolkit(fixture, installArgs());
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.deepEqual(readFileSync(agentsPath), repaired);
+});
+
+test('linked skill guidance resolves pinned project and adapter references', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('declined'));
+  toolkitOk(fixture, installArgs(undefined, true));
+
+  const agents = readText(join(fixture.root, 'AGENTS.md'));
+  const rule = 'first resolve the skill directory to its physical target';
+  const collaborationIndex = agents.indexOf('<!-- agent-workflows:collaboration:start -->');
+  const referenceIndex = agents.indexOf('<!-- agent-workflows:reference-only:start -->');
+  const ruleIndex = agents.indexOf(rule);
+  assert.notEqual(collaborationIndex, -1);
+  assert.notEqual(referenceIndex, -1);
+  assert.ok(ruleIndex > collaborationIndex);
+  assert.ok(
+    ruleIndex < referenceIndex,
+    'resolution rule is discoverable before the first reference traversal',
+  );
+  assert.match(agents, /Toolkit links keep\s+those references inside the pinned\s+library/);
+  assert.match(agents, /applying the same rule to nested\s+reference files/);
+  assert.match(agents, /report\s+the\s+broken\s+reference\s+and\s+its\s+resolved\s+path/);
+  assert.match(agents, /never\s+substitute\s+a\s+file\s+at\s+the\s+lexical\s+link\s+path\s+or\s+a\s+same-named\s+global\s+copy/);
+
+  const reviewSource = join(fixture.library, '.agents/skills/review-issue');
+  const reviewSkill = readText(join(reviewSource, 'SKILL.md'));
+  const checksLink = /\[consumer check guidance\]\(([^)]+)\)/.exec(reviewSkill);
+  const fallowLink = /\[the Fallow review reference\]\(([^)]+)\)/.exec(reviewSkill);
+  assert.ok(checksLink, 'review skill fixture has a cross-directory reference');
+  assert.ok(fallowLink, 'review skill fixture has an intra-skill reference');
+  const checksReference = checksLink[1];
+  const fallowReference = fallowLink[1];
+  assert.equal(checksReference, '../../../docs/consumer-checks.md');
+  assert.equal(fallowReference, 'references/fallow-review.md');
+
+  const linkedSkills = [
+    join(fixture.root, '.agents/skills/review-issue'),
+    join(fixture.root, '.claude/skills/review-issue'),
+  ];
+  const lexicalChecks = resolve(fixture.root, 'docs/consumer-checks.md');
+  for (const linkedSkill of linkedSkills) {
+    assertManagedLink(linkedSkill, reviewSource);
+    assert.equal(resolve(linkedSkill, checksReference), lexicalChecks);
+    assert.equal(
+      existsSync(resolve(linkedSkill, checksReference)),
+      false,
+      'lexical resolution misses the pinned document before a decoy exists',
+    );
+  }
+
+  const decoy = '# Consumer-local consumer checks decoy\n';
+  writeText(lexicalChecks, decoy);
+  const pinnedChecks = join(fixture.library, 'docs/consumer-checks.md');
+  const pinnedText = readText(pinnedChecks);
+  assert.notEqual(pinnedText, decoy);
+
+  const pinnedFallow = join(reviewSource, 'references/fallow-review.md');
+  const pinnedFallowText = readText(pinnedFallow);
+  for (const linkedSkill of linkedSkills) {
+    assert.equal(readText(resolve(linkedSkill, checksReference)), decoy);
+    const physicalChecks = resolve(realpathSync(linkedSkill), checksReference);
+    assert.equal(physicalChecks, realpathSync(pinnedChecks));
+    assert.equal(readText(physicalChecks), pinnedText);
+
+    const physicalFallow = resolve(realpathSync(linkedSkill), fallowReference);
+    assert.equal(physicalFallow, realpathSync(pinnedFallow));
+    assert.equal(readText(physicalFallow), pinnedFallowText);
+  }
+
+  assert.ok(lstatSync(reviewSource).isDirectory());
+  assert.ok(!lstatSync(reviewSource).isSymbolicLink());
+  assert.equal(
+    readText(resolve(realpathSync(reviewSource), checksReference)),
+    pinnedText,
+    'direct library directories still resolve the same pinned document',
+  );
+  assert.equal(
+    readText(resolve(realpathSync(reviewSource), fallowReference)),
+    pinnedFallowText,
+    'direct library intra-skill references still resolve',
+  );
+
+  const backup = join(fixture.library, 'docs/consumer-checks.md.broken-fixture');
+  renameSync(pinnedChecks, backup);
+  try {
+    for (const linkedSkill of linkedSkills) {
+      const physicalChecks = resolve(realpathSync(linkedSkill), checksReference);
+      assert.equal(
+        existsSync(physicalChecks),
+        false,
+        'the documented pinned route is broken and must be reported',
+      );
+      assert.equal(
+        readText(resolve(linkedSkill, checksReference)),
+        decoy,
+        'the prohibited lexical fallback is present but is not the pinned route',
+      );
+    }
+  } finally {
+    renameSync(backup, pinnedChecks);
+  }
+});
+
+test('nested linked reference resolves from its physical containing directory', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('enabled'));
+  const routingInput = join(fixture.tmp, 'reviewed-memory.toml');
+  writeText(routingInput, `schema_version = 2
+[project]
+id = "pilot"
+[memory]
+write_project = "pilot"
+search_projects = ["pilot"]
+related_projects = []
+mcp_server = "basic_memory"
+`);
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.',
+    '--portable', routingInput,
+    '--claude-skills',
+  ]);
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--check', '--claude-skills',
+  ]);
+
+  const skillSource = join(
+    fixture.library,
+    '.agents/skills/setup-basic-memory',
+  );
+  const skillText = readText(join(skillSource, 'SKILL.md'));
+  const connectionReference = 'references/client-connection.md';
+  const codexReference = '../../../../docs/codex.md';
+  assert.ok(skillText.includes(`(${connectionReference})`));
+  const connectionSource = join(skillSource, connectionReference);
+  const connectionText = readText(connectionSource);
+  assert.ok(connectionText.includes(`[Codex](${codexReference})`));
+
+  const decoy = '# Consumer-local Codex guide decoy\n';
+  const lexicalCodex = resolve(fixture.root, 'docs/codex.md');
+  writeText(lexicalCodex, decoy);
+  const pinnedCodex = join(fixture.library, 'docs/codex.md');
+  const pinnedCodexText = readText(pinnedCodex);
+  assert.notEqual(pinnedCodexText, decoy);
+
+  for (const linkedSkill of [
+    join(fixture.root, '.agents/skills/setup-basic-memory'),
+    join(fixture.root, '.claude/skills/setup-basic-memory'),
+  ]) {
+    assertManagedLink(linkedSkill, skillSource);
+    const lexicalConnection = join(linkedSkill, connectionReference);
+    assert.equal(readText(lexicalConnection), connectionText);
+    const lexicalOutbound = resolve(
+      dirname(lexicalConnection),
+      codexReference,
+    );
+    assert.equal(lexicalOutbound, lexicalCodex);
+    assert.equal(readText(lexicalOutbound), decoy);
+
+    const physicalConnection = resolve(
+      realpathSync(linkedSkill),
+      connectionReference,
+    );
+    assert.equal(physicalConnection, realpathSync(connectionSource));
+    const physicalOutbound = resolve(
+      dirname(physicalConnection),
+      codexReference,
+    );
+    assert.equal(physicalOutbound, realpathSync(pinnedCodex));
+    assert.equal(readText(physicalOutbound), pinnedCodexText);
+  }
+
+  assert.equal(
+    readText(resolve(dirname(connectionSource), codexReference)),
+    pinnedCodexText,
+    'direct library directories still resolve the nested reference',
+  );
+  const distribution = readText(
+    join(fixture.library, 'docs/skill-distribution.md'),
+  );
+  assert.match(
+    distribution,
+    /including one inside a nested\s+reference file/,
+  );
+  assert.match(
+    distribution,
+    /physical directory of the Markdown file that\s+contains it/,
+  );
+});
 
 test('declined consumer install, T3 readiness, adoption and refresh preserve owner state', (t) => {
   const fixture = consumerFixture(t);

@@ -42,6 +42,36 @@ const RETIRED_FIXTURES = join(
   'fixtures/retired-skills',
 );
 
+
+const PREVIOUS_COLLAB_BLOCK =
+  `${installer.COLLAB_START}\n## Working with the owner\n\n` +
+  'The owner is a software engineer who edits the working tree and commits\n' +
+  'concurrently.\n\n' +
+  '- Re-check `git status` and `git log` before verifying or completing\n' +
+  '  anything; treat committed owner changes as the design contract, not drift.\n' +
+  '- Keep tests green as the contract for owner edits: update tests to the\n' +
+  '  new design when intent is clear, and ask targeted questions when it is not.\n' +
+  '- Challenge the owner when evidence contradicts a decision. Agreement is\n' +
+  '  not the goal; disagreement is a learning signal for both sides.\n' +
+  '- Default to the repository\'s integration branch only for mechanical\n' +
+  '  chores (submodule bumps, generated-file re-syncs, lockfile refreshes);\n' +
+  '  use a branch and pull request for anything else, and state the\n' +
+  '  branching choice before committing when it was not explicitly\n' +
+  '  requested.\n' +
+  '- Before extending work into another project, identify the destination and\n' +
+  '  benefit, then offer both a handoff prompt for a dedicated session (the usual\n' +
+  '  preference) and continuing here with explicit authorization for that project\n' +
+  '  and change. Wait for the owner\'s choice before editing there or launching\n' +
+  '  another session or delegate to do so; preserve authorization already given.\n' +
+  '- Use the harness\'s selected project, or the session\'s starting repository and\n' +
+  '  agreed task scope, to identify the project boundary. Access, shared memory,\n' +
+  '  similar structure, and changing directories do not expand authorization.\n' +
+  '  Respect the harness\'s workspace binding and preserve existing work.\n' +
+  '  Editing a submodule\'s source is distinct from updating its consumer pin.\n' +
+  '  When cross-project work is authorized, read the destination\'s instructions\n' +
+  '  and check whether the change fits its implementation.\n' +
+  `${installer.COLLAB_END}`;
+
 // -- Python-builtin mirrors used by the fixtures -----------------------------
 
 function writeText(path: string, text: string): void {
@@ -1068,6 +1098,53 @@ describe('InstallTests', () => {
     install();
     install({ check: true });
     assert.deepEqual(readFileSync(agents), installed);
+  });
+
+  test('test_previous_collaboration_block_is_outdated_and_refreshed', () => {
+    assert.equal(installer.PREVIOUS_COLLAB_BLOCK, PREVIOUS_COLLAB_BLOCK);
+    const agents = join(ctx.project, 'AGENTS.md');
+    const reference = installer.reference_block(ctx.source, ctx.project, [
+      'tailscale-web-dev',
+    ]);
+    const prefix = '# Consumer\nKeep preceding owner rules.\n\n';
+    const suffix = '\n\n## Owner additions\nKeep trailing owner rules.\n';
+    writeText(
+      agents,
+      `${prefix}${PREVIOUS_COLLAB_BLOCK}\n\n${reference}${suffix}`,
+    );
+    const before = readFileSync(agents);
+    const caught = throwsRegex(
+      () => install({ check: true }),
+      /Outdated managed block\(s\) in .*AGENTS\.md: collaboration policy .*agent-workflows:collaboration:start.*Repair from the consumer root: `node \.agent-workflows\/bin\/agent-workflows\.ts install --project \.`/,
+    );
+    assert.ok(!caught.message.includes('Customized collaboration policy'));
+    assert.deepEqual(readFileSync(agents), before);
+
+    install();
+    const expected =
+      `${prefix}${installer.COLLAB_BLOCK}\n\n${reference}${suffix}`;
+    assert.equal(readText(agents), expected);
+    const refreshed = readFileSync(agents);
+    install();
+    install({ check: true });
+    assert.deepEqual(readFileSync(agents), refreshed);
+  });
+
+  test('test_edited_previous_collaboration_block_stays_customized', () => {
+    const agents = join(ctx.project, 'AGENTS.md');
+    const customized = PREVIOUS_COLLAB_BLOCK.replace(
+      'Challenge the owner',
+      'Challenge only the owner',
+    );
+    writeText(agents, customized);
+    const before = readFileSync(agents);
+    for (const check of [true, false]) {
+      throwsRegex(
+        () => install({ check }),
+        /Customized collaboration policy block in .*AGENTS\.md/,
+      );
+      assert.deepEqual(readFileSync(agents), before);
+    }
   });
 
   test('test_collaboration_policy_is_embedded_and_checked', () => {

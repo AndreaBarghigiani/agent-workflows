@@ -133,7 +133,46 @@ export const COLLAB_BLOCK =
   '  Editing a submodule\'s source is distinct from updating its consumer pin.\n' +
   '  When cross-project work is authorized, read the destination\'s instructions\n' +
   '  and check whether the change fits its implementation.\n' +
+  '- When a skill is reached through `.agents/skills` or an adapter link such as\n' +
+  '  `.claude/skills`, first resolve the skill directory to its physical target.\n' +
+  '  Resolve every relative supporting reference from the physical directory of\n' +
+  '  the Markdown file that contains it, applying the same rule to nested\n' +
+  '  reference files. Toolkit links keep those references inside the pinned\n' +
+  '  library. If a resolved reference is missing, report the broken reference\n' +
+  '  and its resolved path; never substitute a file at the lexical link path or\n' +
+  '  a same-named global copy.\n' +
   `${COLLAB_END}`;
+
+export const PREVIOUS_COLLAB_BLOCK =
+  `${COLLAB_START}\n## Working with the owner\n\n` +
+  'The owner is a software engineer who edits the working tree and commits\n' +
+  'concurrently.\n\n' +
+  '- Re-check `git status` and `git log` before verifying or completing\n' +
+  '  anything; treat committed owner changes as the design contract, not drift.\n' +
+  '- Keep tests green as the contract for owner edits: update tests to the\n' +
+  '  new design when intent is clear, and ask targeted questions when it is not.\n' +
+  '- Challenge the owner when evidence contradicts a decision. Agreement is\n' +
+  '  not the goal; disagreement is a learning signal for both sides.\n' +
+  '- Default to the repository\'s integration branch only for mechanical\n' +
+  '  chores (submodule bumps, generated-file re-syncs, lockfile refreshes);\n' +
+  '  use a branch and pull request for anything else, and state the\n' +
+  '  branching choice before committing when it was not explicitly\n' +
+  '  requested.\n' +
+  '- Before extending work into another project, identify the destination and\n' +
+  '  benefit, then offer both a handoff prompt for a dedicated session (the usual\n' +
+  '  preference) and continuing here with explicit authorization for that project\n' +
+  '  and change. Wait for the owner\'s choice before editing there or launching\n' +
+  '  another session or delegate to do so; preserve authorization already given.\n' +
+  '- Use the harness\'s selected project, or the session\'s starting repository and\n' +
+  '  agreed task scope, to identify the project boundary. Access, shared memory,\n' +
+  '  similar structure, and changing directories do not expand authorization.\n' +
+  '  Respect the harness\'s workspace binding and preserve existing work.\n' +
+  '  Editing a submodule\'s source is distinct from updating its consumer pin.\n' +
+  '  When cross-project work is authorized, read the destination\'s instructions\n' +
+  '  and check whether the change fits its implementation.\n' +
+  `${COLLAB_END}`;
+
+export const PREVIOUS_COLLAB_BLOCKS = [PREVIOUS_COLLAB_BLOCK];
 
 // ---------------------------------------------------------------------------
 // Python-semantics path and string helpers (Path, os.path, str).
@@ -431,8 +470,9 @@ export function block_state(
   start: string,
   end: string,
   expected: string,
+  previous: readonly string[] = [],
 ): string {
-  /** Classify a managed block as missing, malformed, customized or current. */
+  /** Classify a managed block as missing, malformed, outdated, customized or current. */
   if (!text.includes(start) && !text.includes(end)) return 'missing';
   if (
     text.split(start).length - 1 !== 1 ||
@@ -445,10 +485,17 @@ export function block_state(
     text.indexOf(start),
     text.indexOf(end) + end.length,
   );
-  return current === expected ? 'current' : 'customized';
+  if (current === expected) return 'current';
+  return previous.includes(current) ? 'outdated' : 'customized';
 }
 
-type ManagedBlock = [start: string, end: string, name: string, block: string];
+export type ManagedBlock = [
+  start: string,
+  end: string,
+  name: string,
+  block: string,
+  previous?: readonly string[],
+];
 
 export function apply_policy_blocks(
   existing: string,
@@ -457,8 +504,8 @@ export function apply_policy_blocks(
 ): string {
   /** Merge persistent policy blocks into consumer instructions. */
   let updated = existing;
-  for (const [start, end, name, block] of blocks) {
-    const state = block_state(updated, start, end, block);
+  for (const [start, end, name, block, previous] of blocks) {
+    const state = block_state(updated, start, end, block, previous);
     if (state === 'malformed') {
       throw new ValueError(
         `Malformed ${name} block in ${path} (markers \`${start}\`/\`${end}\`);` +
@@ -470,6 +517,11 @@ export function apply_policy_blocks(
         `Customized ${name} block in ${path} (markers \`${start}\`/\`${end}\`);` +
           ' preserve and review an explicit edit',
       );
+    }
+    if (state === 'outdated') {
+      const blockStart = updated.indexOf(start);
+      const blockEnd = updated.indexOf(end) + end.length;
+      updated = updated.slice(0, blockStart) + block + updated.slice(blockEnd);
     }
     if (state === 'missing') {
       updated =
@@ -612,10 +664,17 @@ export function third_party_skills_text(
   return isDict(skills) ? new Set(skills.keys()) : new Set();
 }
 
+export interface RetiredLinkOptions {
+  /** Whether the retired skill path exists in the revision install will
+   * run; the default is the current filesystem target, exactly as before. */
+  targetExists?: (name: string) => boolean;
+}
+
 function _retired_links(
   source: string,
   directories: string[],
   names: Iterable<string>,
+  options: RetiredLinkOptions = {},
 ): string[] {
   /** Broken consumer links whose target is a retired library skill path.
    *
@@ -630,10 +689,13 @@ function _retired_links(
       const entry = join(directory, name);
       // Two directory paths can be one folder (a linked .claude/skills).
       const identity = join(pyResolve(directory), name);
+      const targetExists = options.targetExists === undefined
+        ? existsSync(entry)
+        : options.targetExists(name);
       if (
         !seen.has(identity) &&
         isSymlink(entry) &&
-        !existsSync(entry) &&
+        !targetExists &&
         pyResolve(entry) === join(skill_root, name)
       ) {
         seen.add(identity);
@@ -648,6 +710,7 @@ export function retired_memory_links(
   source: string,
   project: string,
   directories: string[],
+  options: RetiredLinkOptions = {},
 ): string[] {
   /** Find broken links to the upstream skills this library used to vendor.
    *
@@ -662,7 +725,12 @@ export function retired_memory_links(
     // belong to whichever tool created them.
     return [];
   }
-  return _retired_links(resolvedSource, directories, RETIRED_MEMORY_SKILLS);
+  return _retired_links(
+    resolvedSource,
+    directories,
+    RETIRED_MEMORY_SKILLS,
+    options,
+  );
 }
 
 function _retired_copy(entry: string, name: string): boolean {
@@ -809,6 +877,7 @@ export function retired_skill_entries(
   source: string,
   project: string,
   directories: string[],
+  options: RetiredLinkOptions = {},
 ): [removable: string[], preserved: [entry: string, reason: string][]] {
   /** Classify entries under retired toolkit skill names for a refresh.
    *
@@ -840,6 +909,7 @@ export function retired_skill_entries(
     resolvedSource,
     safeDirectories,
     Object.keys(RETIRED_TOOLKIT_SKILLS),
+    options,
   );
   const seen = new Set(
     removable.map((entry) => join(pyResolve(dirname(entry)), basename(entry))),
@@ -1627,7 +1697,13 @@ export function prepare_install(
     agents,
   );
   const managed_blocks: ManagedBlock[] = [
-    [COLLAB_START, COLLAB_END, 'collaboration policy', COLLAB_BLOCK],
+    [
+      COLLAB_START,
+      COLLAB_END,
+      'collaboration policy',
+      COLLAB_BLOCK,
+      PREVIOUS_COLLAB_BLOCKS,
+    ],
   ];
   let updated = apply_policy_blocks(migrated, managed_blocks, agents);
   const skill_root = join(resolvedSource, '.agents/skills');
@@ -1798,13 +1874,27 @@ export function prepare_install(
     );
   }
   if (check && updated !== existing) {
+    const stateOf = (managed: ManagedBlock) =>
+      block_state(existing, managed[0], managed[1], managed[3], managed[4]);
+    const describe = (managed: ManagedBlock) =>
+      `${managed[2]} (markers \`${managed[0]}\`/\`${managed[1]}\`)`;
     const missing = managed_blocks
-      .filter(
-        ([start, end, , block]) =>
-          block_state(existing, start, end, block) === 'missing',
-      )
-      .map(([start, end, name]) => `${name} (markers \`${start}\`/\`${end}\`)`)
+      .filter((managed) => stateOf(managed) === 'missing')
+      .map(describe)
       .join('; ');
+    const outdated = managed_blocks
+      .filter((managed) => stateOf(managed) === 'outdated')
+      .map(describe)
+      .join('; ');
+    if (outdated) {
+      throw new ValueError(
+        `Outdated managed block(s) in ${agents}: ${outdated}.` +
+          (missing ? ` Missing managed block(s): ${missing}.` : '') +
+          ' The pinned toolkit expects the refreshed instructions in' +
+          ' AGENTS.md. Repair from the consumer root:' +
+          ` \`${install_repair}\``,
+      );
+    }
     throw new ValueError(
       `Missing managed block(s) in ${agents}: ${missing}. The pinned` +
         ' toolkit expects these instructions in AGENTS.md. Repair from the' +
