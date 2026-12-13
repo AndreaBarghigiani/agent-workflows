@@ -3129,6 +3129,7 @@ function routingSourceRemedy(root: string, reconcile: string): string {
   }
   return `repair from the consumer root: \`${reconcile}\``;
 }
+
 /**
  * Describe drift between the tracked routing source and generated routing.
  *
@@ -3167,12 +3168,6 @@ export function routingSourceDrift(root: string): string | null {
   }
   if (!isFile(generated)) return null;
   for (const relativeName of [sourceName, '.gitignore', T3_CONFIG]) {
-    const hidden = hiddenDriftFlag(root, relativeName);
-    if (hidden !== null) {
-      return `${relativeName} is marked ${hidden}; these index flags can ` +
-        'hide working-tree drift from git diff — clear or review the flag ' +
-        'before creating worktrees';
-    }
     const tracked = runGit(root, ['cat-file', '-e', `HEAD:${relativeName}`]);
     const changed = runGit(root, [
       'diff',

@@ -1891,6 +1891,50 @@ test('test_registration_evidence_stale_same_name_remedy_is_edit_or_remove', asyn
   assert.doesNotMatch(result.stderr, /\.agent-workflows-t3\.py/);
 });
 
+test('test_registration_evidence_lookalike_commands_are_not_the_launcher', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  for (const command of [
+    'echo node .agent-workflows-t3.mjs',
+    'true # node .agent-workflows-t3.mjs',
+    'node .agent-workflows-t3.mjs --check',
+    'node .agent-workflows-t3.mjs || true',
+    'node .agent-workflows-t3.mjs ; true',
+    'node ./sub/.agent-workflows-t3.mjs',
+    'node ../other/.agent-workflows-t3.mjs',
+    'node old.agent-workflows-t3.mjs',
+  ]) {
+    const evidence = writeEvidence(f, [{ name: 'Another action', command }]);
+    assert.throws(
+      () => readiness.registration_report(f.root, evidence),
+      /T3 action registration: missing — no captured action matches/,
+      command,
+    );
+  }
+});
+
+test('test_registration_evidence_retired_launcher_spellings_are_stale', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  for (const name of [
+    dictGet(readiness.action(), 'name'),
+    'Another action',
+  ]) {
+    for (const command of [
+      `python3 ${BOOTSTRAP_PY}`,
+      `python3 ./${BOOTSTRAP_PY}`,
+      `python3 ${BOOTSTRAP_PY} && npm ci`,
+    ]) {
+      const evidence = writeEvidence(f, [{ name, command }]);
+      assert.throws(
+        () => readiness.registration_report(f.root, evidence),
+        /T3 action registration: missing — .*retired launcher command/,
+        `${String(name)}: ${command}`,
+      );
+    }
+  }
+});
+
 test('test_registration_evidence_creation_order_warns_only_when_captured', async (t) => {
   const f = await makeFixture();
   t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
@@ -1925,6 +1969,15 @@ test('test_registration_evidence_creation_order_warns_only_when_captured', async
     },
   ]);
   report = readiness.registration_report(f.root, evidence);
+  assert.doesNotMatch(report, /new worktrees will not run it/);
+
+  // Another action that runs the launcher first still prepares worktrees.
+  evidence = writeEvidence(f, [
+    { ...managed, name: 'Renamed readiness action' },
+    { ...managed, runOnWorktreeCreate: false },
+  ]);
+  report = readiness.registration_report(f.root, evidence);
+  assert.match(report, /registered \(matched by command;/);
   assert.doesNotMatch(report, /new worktrees will not run it/);
 
   evidence = writeEvidence(f, [

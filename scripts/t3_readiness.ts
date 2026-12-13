@@ -1159,28 +1159,14 @@ function with_managed_id(item: Dict): Dict {
     : item;
 }
 
-/**
- * Shell tokens when `command` starts with the current generated launcher.
- * Both `node .agent-workflows-t3.mjs` and the equivalent `./` path spelling
- * are the same launcher invocation.
- */
-function launcher_tokens(command: unknown): string[] | null {
-  let tokens: string[];
+/** Shell tokens of a command, or null when it is not valid shell syntax. */
+function command_tokens(command: unknown): string[] | null {
   try {
-    tokens = shlexSplit(String(command ?? ''));
+    return shlexSplit(String(command ?? ''));
   } catch (error) {
     if (error instanceof ValueError) return null;
     throw error;
   }
-  return tokens[0] === 'node' &&
-    (tokens[1] === BOOTSTRAP_MJS || tokens[1] === `./${BOOTSTRAP_MJS}`)
-    ? tokens
-    : null;
-}
-
-/** Whether `command` is exactly the current generated launcher invocation. */
-function exact_launcher_command(command: unknown): boolean {
-  return launcher_tokens(command)?.length === 2;
 }
 
 /**
@@ -1189,8 +1175,30 @@ function exact_launcher_command(command: unknown): boolean {
  * ``action_plan`` preserves byte-for-byte.
  */
 function composed_command(command: unknown): boolean {
-  const tokens = launcher_tokens(command);
-  return tokens !== null && tokens.length > 3 && tokens[2] === '&&';
+  const tokens = command_tokens(command);
+  return (
+    tokens !== null &&
+    tokens.length > 3 &&
+    tokens[0] === 'node' &&
+    tokens[1] === BOOTSTRAP_MJS &&
+    tokens[2] === '&&'
+  );
+}
+
+/**
+ * Whether a captured T3 command runs the given root launcher: alone or
+ * followed by `&&` work, with or without a leading `./`. A command that only
+ * mentions the launcher, or could hide its failure, does not qualify.
+ */
+function runs_launcher(
+  command: unknown,
+  runtime: string,
+  launcher: string,
+): boolean {
+  const tokens = command_tokens(command);
+  if (tokens === null || tokens[0] !== runtime) return false;
+  if (tokens[1] !== launcher && tokens[1] !== `./${launcher}`) return false;
+  return tokens.length === 2 || (tokens.length > 3 && tokens[2] === '&&');
 }
 
 /**
@@ -1672,22 +1680,22 @@ export function registration_report(
     pyCasefold(pyStrip(dictGet(item, 'name') as string)) ===
     pyCasefold(pyStrip(expectedName));
   const retiredCommand = (item: Dict): boolean =>
-    pyStrip(dictGet(item, 'command') as string) === `python3 ${BOOTSTRAP}`;
+    runs_launcher(dictGet(item, 'command'), 'python3', BOOTSTRAP);
   const runsReadinessLauncher = (item: Dict): boolean => {
     const command = dictGet(item, 'command') as string;
     return (
       pyStrip(command) === pyStrip(expectedCommand) ||
-      exact_launcher_command(command) ||
-      composed_command(command)
+      runs_launcher(command, 'node', BOOTSTRAP_MJS)
     );
   };
+  // T3 runs only the first action with this flag when it creates a worktree.
+  const firstCreationAction = entries.find(
+    (item) => dictGet(item, 'runOnWorktreeCreate') === true,
+  );
   const worktreeWarning = (matched: Dict): string[] => {
     if (!entries.some((item) => dictHas(item, 'runOnWorktreeCreate'))) {
       return [];
     }
-    const firstCreationAction = entries.find(
-      (item) => dictGet(item, 'runOnWorktreeCreate') === true,
-    );
     if (firstCreationAction === matched) return [];
     return [
       'WARNING: the matched action is not the first captured action with' +
@@ -1696,7 +1704,10 @@ export function registration_report(
   };
   const commandMatches = entries.filter(runsReadinessLauncher);
   if (commandMatches.length) {
-    const matched = commandMatches.find(sameName) ?? commandMatches[0];
+    const matched =
+      commandMatches.find((item) => item === firstCreationAction) ??
+      commandMatches.find(sameName) ??
+      commandMatches[0];
     const basis = sameName(matched) ? 'name and command' : 'command';
     return [
       `T3 action registration: registered (matched by ${basis};` +
