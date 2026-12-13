@@ -60,6 +60,7 @@ import type { ClaudeImport, Plan } from './install.ts';
 import { ValueError, osErrorName } from './lib/pyerrors.ts';
 import {
   CONNECTION_PATHS,
+  CONNECTION_STATE,
   connectionClients,
   defaultProfilePath,
   jsonDumps,
@@ -327,7 +328,9 @@ export interface PlanDocument {
     command: string;
     check_command: string;
     decisions: PlanDecision[];
-    /** Content edits the planned install would write, for owner review. */
+    /** Managed content edits the planned install and memory setup can
+     * prove they would write, as paths and change kinds for owner review
+     * — never file content. */
     edits: PlanEdit[];
   };
   follow_ups: PlanFollowUp[];
@@ -1020,6 +1023,9 @@ interface PlanState {
   notes: string[];
   followUps: PlanFollowUp[];
   edits: PlanEdit[];
+  /** False when the destination tree cannot be read, making any edit
+   * preview incomplete rather than verified-clean. */
+  editPreview: boolean;
   library: LibraryState;
   agentsText: string | null;
   newPin: string | null;
@@ -1046,6 +1052,7 @@ interface PlanState {
 }
 
 function missingObjectsStop(state: PlanState, sha: string | null): void {
+  state.editPreview = false;
   state.stops.push({
     code: 'objects-unavailable',
     message:
@@ -1054,6 +1061,16 @@ function missingObjectsStop(state: PlanState, sha: string | null): void {
       ' could not fetch them — fetch the target into the library and' +
       ' rerun',
   });
+}
+
+/** Record one owner-reviewable edit without repeating a path/change pair. */
+function addPlanEdit(state: PlanState, path: string, change: string): void {
+  const rel = isAbsolute(path) ? relative(state.project, path) : path;
+  if (
+    !state.edits.some((edit) => edit.path === rel && edit.change === change)
+  ) {
+    state.edits.push({ path: rel, change });
+  }
 }
 
 function helperCommand(
@@ -1104,6 +1121,7 @@ function phasePinAndLibrary(state: PlanState): void {
     // Refspec syntax would let the fetch write refs, so it is refused.
     const target = state.target;
     const fail = (message: string) => {
+      state.editPreview = false;
       state.stops.push({ code: 'target-unavailable', message });
     };
     let targetSha: string | null = null;
@@ -1620,14 +1638,15 @@ function phaseInstallFlags(state: PlanState): void {
 }
 
 /**
- * The refusal text install's `link_status` classification would produce
- * for a managed destination, or null when the destination is fine.
+ * Install's `link_status` classification for a managed destination plus
+ * the refusal text that classification would produce, or null when the
+ * destination is fine.
  */
-function managedLinkConflict(
+function managedLinkState(
   destination: string,
   target: string,
   allowLocal: boolean,
-): string | null {
+): [status: string, conflict: string | null] {
   let status: string;
   try {
     status = link_status(destination, target);
@@ -1637,10 +1656,11 @@ function managedLinkConflict(
     status = 'unresolvable';
   }
   if (status === 'unresolvable') {
-    return (
+    return [
+      status,
       `Unresolvable symlink: ${destination}; the pinned toolkit` +
-      ` expects ${target}; preserve and review`
-    );
+        ` expects ${target}; preserve and review`,
+    ];
   }
   if (status === 'conflict') {
     let resolvedTo = '(unresolvable)';
@@ -1649,20 +1669,22 @@ function managedLinkConflict(
     } catch {
       // Keep the parenthetical; the refusal stands either way.
     }
-    return (
+    return [
+      status,
       `Conflicting symlink: ${destination} resolves to` +
-      ` ${resolvedTo}; the pinned toolkit expects` +
-      ` ${target}. Retarget it only after a reviewed decision`
-    );
+        ` ${resolvedTo}; the pinned toolkit expects` +
+        ` ${target}. Retarget it only after a reviewed decision`,
+    ];
   }
   if (status === 'occupied' && !(allowLocal && isFile(destination))) {
-    return (
+    return [
+      status,
       `Local skill conflict: ${destination}; a consumer file` +
-      ' occupies the managed path the pinned toolkit expects to' +
-      ` link to ${target}; choose one source explicitly`
-    );
+        ' occupies the managed path the pinned toolkit expects to' +
+        ` link to ${target}; choose one source explicitly`,
+    ];
   }
-  return null;
+  return [status, null];
 }
 
 /**
@@ -1671,7 +1693,8 @@ function managedLinkConflict(
  * classified through the same `link_status`, and a destination install
  * would refuse — a symlink resolving elsewhere, a consumer file at a
  * managed path, or a link that cannot be resolved at all — stops the
- * plan instead of returning ready. Missing destinations are fine.
+ * plan instead of returning ready. Missing destinations are the managed
+ * link additions the owner reviews before approving the refresh.
  * Retired entries are install's to retire, never a refusal, and
  * consumer-owned entries at unmanaged paths stay preserved. When
  * Claude stays an owner question the mirror checks still run — a
@@ -1695,7 +1718,11 @@ function phaseLinkPreflight(state: PlanState): void {
         ' resolve first';
     }
   };
-  const linkPlans: [Plan, (message: string) => void][] = [];
+  const linkPlans: [
+    plan: Plan,
+    emit: (message: string) => void,
+    planned: boolean,
+  ][] = [];
   if (state.destinationToolkit !== null) {
     for (const name of state.destinationToolkit.names[0]) {
       linkPlans.push([
@@ -1705,6 +1732,7 @@ function phaseLinkPreflight(state: PlanState): void {
           false,
         ],
         emitStop,
+        true,
       ]);
     }
     for (const name of state.destinationToolkit.names[0]) {
@@ -1715,6 +1743,7 @@ function phaseLinkPreflight(state: PlanState): void {
           false,
         ],
         emitClaude,
+        state.claude,
       ]);
     }
   }
@@ -1729,6 +1758,7 @@ function phaseLinkPreflight(state: PlanState): void {
           true,
         ],
         emitStop,
+        true,
       ]);
     }
   }
@@ -1743,9 +1773,17 @@ function phaseLinkPreflight(state: PlanState): void {
       emitClaude(`Local skill conflict: ${directory}; preserve and review`);
     }
   }
-  for (const [[destination, target, allowLocal], emit] of linkPlans) {
-    const conflict = managedLinkConflict(destination, target, allowLocal);
-    if (conflict !== null) emit(conflict);
+  for (const [[destination, target, allowLocal], emit, planned] of linkPlans) {
+    const [status, conflict] = managedLinkState(
+      destination,
+      target,
+      allowLocal,
+    );
+    if (conflict !== null) {
+      emit(conflict);
+    } else if (status === 'missing' && planned) {
+      addPlanEdit(state, destination, 'install managed link');
+    }
   }
   if (state.destinationToolkit !== null) {
     const scanDirs: [string, (message: string) => void][] = [
@@ -1985,6 +2023,81 @@ function phaseT3(state: PlanState): void {
 }
 
 /**
+ * The file-level writes setup_memory's already-computed preflight promises,
+ * reduced to paths and change kinds: policy content itself stays unexposed.
+ */
+function addMemoryEdits(
+  state: PlanState,
+  memoryPre: ReturnType<typeof setup_preflight>,
+): void {
+  const resolvedProject = state.project;
+  const skillRoot = join(state.source, '.agents/skills');
+  if (memoryPre.updatedIgnore !== memoryPre.ignore) {
+    addPlanEdit(state, memoryPre.ignorePath, 'update memory ignore entries');
+  }
+  if (memoryPre.currentInstructions !== memoryPre.generated) {
+    addPlanEdit(
+      state,
+      memoryPre.instructions,
+      'regenerate managed memory instructions',
+    );
+  }
+  if (memoryPre.updated !== memoryPre.existing) {
+    addPlanEdit(state, memoryPre.agents, 'update managed Basic Memory policy');
+  }
+  for (const name of memoryPre.names) {
+    const expected = join(skillRoot, name);
+    const destinations = [join(resolvedProject, '.agents/skills', name)];
+    if (state.claude) {
+      destinations.push(join(resolvedProject, CLAUDE_SKILLS, name));
+    }
+    for (const destination of destinations) {
+      let status: string;
+      try {
+        status = link_status(destination, expected);
+      } catch {
+        status = 'unresolvable';
+      }
+      if (status === 'missing') {
+        addPlanEdit(state, destination, 'install managed link');
+      }
+    }
+  }
+  if (memoryPre.connection !== null) {
+    let writesOwnership = false;
+    for (const connectionPlan of memoryPre.connection[3]) {
+      if (
+        connectionPlan.state === 'current' ||
+        connectionPlan.state === 'consumer-owned'
+      ) {
+        continue;
+      }
+      addPlanEdit(
+        state,
+        connectionPlan.path,
+        connectionPlan.state === 'missing'
+          ? 'create managed memory connection'
+          : 'update managed memory connection',
+      );
+      writesOwnership = true;
+    }
+    if (writesOwnership) {
+      addPlanEdit(state, CONNECTION_STATE, 'update memory connection ownership');
+    }
+  }
+  if (
+    memoryPre.autoMemoryPlan !== null &&
+    memoryPre.autoMemoryPlan.state !== 'current'
+  ) {
+    addPlanEdit(
+      state,
+      memoryPre.autoMemoryPlan.path,
+      'disable Claude auto-memory',
+    );
+  }
+}
+
+/**
  * Memory phase: the enabled Basic Memory capability, checked with
  * setup_memory's own rules. The plan surfaces the reviewed routing's
  * own state, then runs setup()'s complete read-only preflight — routing
@@ -2061,9 +2174,22 @@ function phaseMemory(state: PlanState): void {
   let memoryRefusal = false;
   let memoryTreeUnreadable = false;
   let memoryPre: ReturnType<typeof setup_preflight> | null = null;
+  // --share-config suppresses the .gitignore line setup_memory would
+  // add: pass it only on established consumer intent — anything under
+  // .agents/memory/ already tracked in the index. The preflight must see
+  // the same choice for its edit preview to match the follow-up.
+  const trackedMemory = run(resolvedProject, [
+    'ls-files',
+    '-z',
+    '--',
+    '.agents/memory',
+  ]);
+  const shareConfig =
+    trackedMemory.status === 0 && trackedMemory.stdout !== '';
   try {
     memoryPre = setup_preflight(resolvedSource, resolvedProject, {
       claude_skills: state.claude,
+      share_config: shareConfig,
       library_has: (name) => {
         const skillPath = `.agents/skills/${name}/SKILL.md`;
         if (
@@ -2154,19 +2280,12 @@ function phaseMemory(state: PlanState): void {
     }
   }
   if (memoryRefusal || memoryPre === null) return;
+  addMemoryEdits(state, memoryPre);
   const memoryFlags: string[] = [];
   if (state.claude) memoryFlags.push('--claude-skills');
-  // --share-config suppresses the .gitignore line setup_memory
-  // would add: pass it only on established consumer intent —
-  // anything under .agents/memory/ already tracked in the index.
-  // Otherwise the missing ignore line is an owner question.
-  const tracked = run(resolvedProject, [
-    'ls-files',
-    '-z',
-    '--',
-    '.agents/memory',
-  ]);
-  if (tracked.status === 0 && tracked.stdout !== '') {
+  // Without established sharing intent, the missing ignore line is an
+  // owner question rather than an inferred --share-config choice.
+  if (shareConfig) {
     memoryFlags.push('--share-config');
   } else {
     const ignorePath = join(resolvedProject, '.gitignore');
@@ -2301,6 +2420,7 @@ function buildPlan(
     notes: [],
     followUps: [],
     edits: [],
+    editPreview: true,
     library: {
       path: null,
       index_pin: null,
@@ -2340,6 +2460,13 @@ function buildPlan(
   phaseT3(state);
   phaseMemory(state);
   phaseFollowUps(state);
+  if (!state.editPreview) {
+    state.edits.length = 0;
+    state.notes.push(
+      'install edit preview is unavailable; an empty edits list is not' +
+        ' a verified clean plan',
+    );
+  }
   const mcpNotice = antigravitySetupNotice(state.project);
   if (mcpNotice !== null) state.notes.push(mcpNotice);
   return {

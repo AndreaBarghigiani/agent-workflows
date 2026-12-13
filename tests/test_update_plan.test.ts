@@ -339,6 +339,15 @@ function linkProfile(name: string, target = name): void {
   );
 }
 
+function linkSkill(name: string, directory = '.agents/skills'): void {
+  const root = join(ctx.project, directory);
+  mkdirSync(root, { recursive: true });
+  symlinkSync(
+    `../../.agent-workflows/.agents/skills/${name}`,
+    join(root, name),
+  );
+}
+
 function stopCodes(document: updatePlan.PlanDocument): string[] {
   return document.stops.map((stop) => stop.code);
 }
@@ -635,6 +644,14 @@ describe('UpdatePlanTests', () => {
     assert.ok(
       document.stops[0].message.includes(ctx.upstream),
       document.stops[0].message,
+    );
+    assert.deepEqual(document.install.edits, []);
+    assert.ok(
+      document.notes.some((note) =>
+        note.includes('edit preview is unavailable') &&
+        note.includes('not a verified clean plan'),
+      ),
+      document.notes.join('\n'),
     );
   });
 
@@ -1252,6 +1269,45 @@ describe('FlagDecisionTests', () => {
     );
   });
 
+  test('test_target_added_skill_links_are_listed_without_writes', () => {
+    // A memory-declined consumer with an established Claude mirror: the
+    // target-added managed skill is pending in both link directories, and
+    // observing that preview leaves the checkout, index and config intact.
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ targetSkill: true });
+    writeCapabilities('declined');
+    writeText(
+      join(ctx.project, 'AGENTS.md'),
+      '# Consumer rules\n\n' + install.COLLAB_BLOCK + '\n',
+    );
+    for (const name of ['shape-issue', 'review-issue']) {
+      linkSkill(name);
+      linkSkill(name, '.claude/skills');
+    }
+    const beforeTree = fileTree(ctx.project, /^\.git(\/|$)/);
+    const indexPath = join(ctx.project, '.git/index');
+    const configPath = join(ctx.project, '.git/config');
+    const beforeIndex = readFileSync(indexPath);
+    const beforeConfig = readFileSync(configPath);
+    const document = plan(ctx.target);
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    assert.deepEqual(document.install.edits, [
+      {
+        path: '.agents/skills/extra-skill',
+        change: 'install managed link',
+      },
+      {
+        path: '.claude/skills/extra-skill',
+        change: 'install managed link',
+      },
+    ]);
+    assert.equal(document.follow_ups.length, 1);
+    assert.equal(document.follow_ups[0].when, 'before the install refresh');
+    assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), beforeTree);
+    assert.ok(readFileSync(indexPath).equals(beforeIndex));
+    assert.ok(readFileSync(configPath).equals(beforeConfig));
+  });
+
   test('test_target_dropped_skill_library_link_stops', () => {
     // A link resolving into the library at a name the adopted toolkit
     // drops is install's "Stale library skill link" refusal — not a
@@ -1746,6 +1802,14 @@ describe('FollowUpTests', () => {
     const document = plan();
     assert.equal(document.status, 'ready');
     assert.ok(!stopCodes(document).includes('memory-review'));
+    assert.ok(
+      document.install.edits.some(
+        (edit) =>
+          edit.path === 'AGENTS.md' &&
+          edit.change === 'update managed Basic Memory policy',
+      ),
+      JSON.stringify(document.install.edits),
+    );
     const setup = document.follow_ups.find((entry) =>
       entry.commands[0].includes('setup_memory'),
     );
@@ -1775,6 +1839,133 @@ describe('FollowUpTests', () => {
     );
     const checkResult = runPlanned(setup.commands[1]);
     assert.equal(checkResult.status, 0, checkResult.stdout + checkResult.stderr);
+    const settled = plan();
+    assert.equal(settled.status, 'ready', JSON.stringify(settled.stops));
+    assert.deepEqual(settled.install.edits, []);
+    const settledTree = fileTree(ctx.project, /^\.git(\/|$)/);
+    const settledConfig = readFileSync(join(ctx.project, '.git/config'));
+    const rerun = runPlanned(settled.install.command);
+    assert.equal(rerun.status, 0, rerun.stdout + rerun.stderr);
+    assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), settledTree);
+    assert.ok(
+      readFileSync(join(ctx.project, '.git/config')).equals(settledConfig),
+    );
+  });
+
+  test('test_pinned_plan_json_matches_actual_target_refresh', () => {
+    // The issue reproduction: an older installed consumer is missing the
+    // target-added skill in both managed link directories and still carries
+    // the previous generated memory policy. The pinned dispatcher's JSON
+    // preview names exactly the files the approved refresh then changes.
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true, targetSkill: true });
+    enableMemory();
+    writeText(join(ctx.project, '.gitignore'), '/.agents/memory/\n');
+    writeText(
+      join(ctx.project, 'AGENTS.md'),
+      '# Consumer rules\n\n' +
+        install.COLLAB_BLOCK +
+        '\n\n' +
+        PREVIOUS_MEMORY_BLOCK +
+        '\n',
+    );
+    for (const name of [
+      'shape-issue',
+      'review-issue',
+      'setup-basic-memory',
+    ]) {
+      linkSkill(name);
+      linkSkill(name, '.claude/skills');
+    }
+
+    const dispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const planned = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--target', ctx.target, '--json'],
+      ctx.project,
+    );
+    assert.equal(planned.status, 0, planned.stderr);
+    const document = JSON.parse(planned.stdout) as updatePlan.PlanDocument;
+    assert.deepEqual(document.install.edits, [
+      {
+        path: '.agents/skills/extra-skill',
+        change: 'install managed link',
+      },
+      {
+        path: '.claude/skills/extra-skill',
+        change: 'install managed link',
+      },
+      {
+        path: 'AGENTS.md',
+        change: 'update managed Basic Memory policy',
+      },
+    ]);
+    assert.deepEqual(Object.keys(document.install).sort(), [
+      'check_command',
+      'command',
+      'decisions',
+      'edits',
+      'flags',
+    ]);
+    for (const edit of document.install.edits) {
+      assert.deepEqual(Object.keys(edit).sort(), ['change', 'path']);
+    }
+    assert.ok(!planned.stdout.includes('Save project decisions'));
+    assert.ok(!planned.stdout.includes('Working with the owner'));
+
+    gitOk(ctx.source, 'checkout', '-q', '--detach', ctx.target);
+    gitOk(ctx.project, 'add', '.agent-workflows');
+    const before = fileTree(ctx.project, /^\.git(\/|$)/);
+    const runPlanned = (command: string) => {
+      const words = command.split(' ');
+      assert.equal(words[0], 'node');
+      return spawnSync(process.execPath, words.slice(1), {
+        cwd: ctx.project,
+        encoding: 'utf8',
+        env: ENV,
+      });
+    };
+    const installResult = runPlanned(document.install.command);
+    assert.equal(installResult.status, 0, installResult.stdout + installResult.stderr);
+    const setup = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('setup_memory'),
+    );
+    assert.ok(setup, 'expected a setup_memory follow-up');
+    const setupResult = runPlanned(setup.commands[0]);
+    assert.equal(setupResult.status, 0, setupResult.stdout + setupResult.stderr);
+
+    const after = fileTree(ctx.project, /^\.git(\/|$)/);
+    const changed = [...after.keys()].filter((path) => {
+      const previous = before.get(path);
+      const current = after.get(path);
+      return (
+        previous === undefined ||
+        current === undefined ||
+        previous.kind !== current.kind ||
+        !previous.bytes.equals(current.bytes)
+      );
+    });
+    for (const path of before.keys()) {
+      assert.ok(after.has(path), `${path} disappeared during the refresh`);
+    }
+    assert.deepEqual(changed.sort(), [
+      '.agents/skills/extra-skill',
+      '.claude/skills/extra-skill',
+      'AGENTS.md',
+    ]);
+
+    const settled = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--json'],
+      ctx.project,
+    );
+    assert.equal(settled.status, 0, settled.stderr);
+    const settledDocument = JSON.parse(settled.stdout) as updatePlan.PlanDocument;
+    assert.deepEqual(settledDocument.install.edits, []);
+    const rerunTree = fileTree(ctx.project, /^\.git(\/|$)/);
+    const rerun = runPlanned(settledDocument.install.command);
+    assert.equal(rerun.status, 0, rerun.stdout + rerun.stderr);
+    assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), rerunTree);
   });
 
   test('test_memory_setup_passes_share_config_when_memory_is_tracked', () => {
@@ -1790,6 +1981,10 @@ describe('FollowUpTests', () => {
     assert.ok(setup.commands[0].includes('--share-config'));
     assert.ok(setup.commands[1].includes('--share-config'));
     assert.ok(!questionCodes(document).includes('memory-share-config'));
+    assert.ok(
+      !document.install.edits.some((edit) => edit.path === '.gitignore'),
+      JSON.stringify(document.install.edits),
+    );
   });
 
   test('test_memory_setup_omits_share_config_when_ignored', () => {
@@ -1881,6 +2076,22 @@ describe('FollowUpTests', () => {
       assert.ok(
         !questionCodes(document).includes('memory-connection-profile'),
       );
+      assert.ok(
+        document.install.edits.some(
+          (edit) =>
+            edit.path === 'opencode.json' &&
+            edit.change === 'create managed memory connection',
+        ),
+        JSON.stringify(document.install.edits),
+      );
+      assert.ok(
+        document.install.edits.some(
+          (edit) =>
+            edit.path === '.agents/memory/connections.json' &&
+            edit.change === 'update memory connection ownership',
+        ),
+        JSON.stringify(document.install.edits),
+      );
     } finally {
       if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
       else process.env.XDG_CONFIG_HOME = previousXdg;
@@ -1910,6 +2121,14 @@ describe('FollowUpTests', () => {
         (note) => note.includes('missing') && note.includes('regenerates'),
       ),
     );
+    assert.ok(
+      document.install.edits.some(
+        (edit) =>
+          edit.path === '.agents/memory/config.md' &&
+          edit.change === 'regenerate managed memory instructions',
+      ),
+      JSON.stringify(document.install.edits),
+    );
   });
 
   test('test_memory_enabled_with_stale_generated_routing_plans_setup', () => {
@@ -1920,6 +2139,14 @@ describe('FollowUpTests', () => {
       document.notes.some(
         (note) => note.includes('stale') && note.includes('regenerates'),
       ),
+    );
+    assert.ok(
+      document.install.edits.some(
+        (edit) =>
+          edit.path === '.agents/memory/config.md' &&
+          edit.change === 'regenerate managed memory instructions',
+      ),
+      JSON.stringify(document.install.edits),
     );
   });
 
@@ -2421,10 +2648,14 @@ describe('HelperRefusalTests', () => {
     assert.equal(document.status, 'ready');
     assert.deepEqual(document.install.edits, [
       { path: 'AGENTS.md', change: 'update managed policy blocks' },
+      { path: '.agents/skills/review-issue', change: 'install managed link' },
+      { path: '.agents/skills/shape-issue', change: 'install managed link' },
     ]);
+    const rendered = updatePlan.renderText(document);
+    assert.match(rendered, /edit: AGENTS\.md — update managed policy blocks/);
     assert.match(
-      updatePlan.renderText(document),
-      /edit: AGENTS\.md — update managed policy blocks/,
+      rendered,
+      /edit: \.agents\/skills\/shape-issue — install managed link/,
     );
   });
 
@@ -2513,6 +2744,12 @@ describe('HelperRefusalTests', () => {
           stop.message.includes('memory policy block'),
       ),
       document.stops.map((stop) => stop.message).join('\n'),
+    );
+    assert.ok(
+      !document.install.edits.some(
+        (edit) => edit.change === 'update managed Basic Memory policy',
+      ),
+      JSON.stringify(document.install.edits),
     );
   });
 
