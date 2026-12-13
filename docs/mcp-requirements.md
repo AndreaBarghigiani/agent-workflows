@@ -203,12 +203,18 @@ through `--mapping`, or give the services distinct `id` values. Unadopted
 candidates remain ordinary proposals.
 
 Manifests written by v0.4.0 are not rewritten automatically. To hand-correct a
-v0.4.0 machine-local entry in a consumer project, remove the `<client>-` prefix
-from its `id`, replace a `discovered-endpoint-N` `local_config_ref` with
-`<service-id>-endpoint`, optionally remove the client name from `purpose`, and
-update any `--mapping` or `--machine` descriptor keys that still use the old ID.
-Review the result as a consumer-owned manifest edit; adoption then recognizes
-the corrected portable entry.
+v0.4.0 entry in a consumer project, remove the `<client>-` prefix from its `id`
+and update the service-ID keys in `--mapping` and in each machine descriptor's
+`registrations` to match the new `id`. For a remote machine-local entry,
+replace `discovered-endpoint-N` in `local_config_ref` with
+`<service-id>-endpoint` and rename the matching `local_config_refs` key in each
+machine's descriptor from `discovered-endpoint-N` to `<service-id>-endpoint`.
+For a stdio entry, `command_ref` can stay as it is; if renamed to
+`MCP_COMMAND_<ID>`, rename the matching environment variable or
+machine-descriptor key (`local_config_refs` / `env`) in the same edit.
+Optionally remove the client name from `purpose`. Review the result as a
+consumer-owned manifest edit; adoption then recognizes the corrected portable
+entry.
 
 ## Precedence and conflicts
 

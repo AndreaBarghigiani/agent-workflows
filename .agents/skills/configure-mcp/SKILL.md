@@ -161,9 +161,15 @@ registration name, or the v0.4.0 form `<client>-<derived-id>` for any supported
 client, so rerunning adoption does not append a duplicate and the existing entry
 is preserved. It does not rewrite old manifests automatically. To correct an
 entry v0.4.0 already wrote, make a reviewed consumer edit: remove the `<client>-`
-prefix from `id`, replace a `discovered-endpoint-N` `local_config_ref` with
-`<service-id>-endpoint`, optionally remove the client name from `purpose`, and
-update any `--mapping` or `--machine` descriptor keys that still use the old ID.
+prefix from `id` and update the service-ID keys in `--mapping` and in each
+machine descriptor's `registrations` to match the new `id`. For a remote
+machine-local entry, replace `discovered-endpoint-N` in `local_config_ref` with
+`<service-id>-endpoint` and rename the matching `local_config_refs` key in each
+machine's descriptor from `discovered-endpoint-N` to `<service-id>-endpoint`.
+For a stdio entry, `command_ref` can stay as it is; if renamed to
+`MCP_COMMAND_<ID>`, rename the matching environment variable or
+machine-descriptor key (`local_config_refs` / `env`) in the same edit.
+Optionally remove the client name from `purpose`.
 
 Before confirmation, run the preview and show the owner the exact
 `manifest.json_diff` and `selections.json_diff` values:
