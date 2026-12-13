@@ -20,6 +20,8 @@ MCP discovery, portable configuration and supervised Gemini delivery.
 
 ### Fixed
 
+- Agents following linked skills now resolve each reference from the physical directory of the Markdown file containing it, including nested references. Refresh updates the previous generated instructions and preserves owner customizations. See [PR #45](https://github.com/AndreaBarghigiani/agent-workflows/pull/45).
+- `update plan` now previews managed link additions, retirements, policy changes and memory connection ownership cleanup. If the target changes how files are generated, the plan flags incomplete previews. Rerun it after adopting the pin and before refreshing. See [PR #46](https://github.com/AndreaBarghigiani/agent-workflows/pull/46).
 - T3 verification now accepts empty environment and header maps returned for registrations that omitted them. Basic Memory registrations without a token are also supported. See [PR #37](https://github.com/AndreaBarghigiani/agent-workflows/pull/37), [PR #38](https://github.com/AndreaBarghigiani/agent-workflows/pull/38) and [PR #39](https://github.com/AndreaBarghigiani/agent-workflows/pull/39).
 
 ### Verified

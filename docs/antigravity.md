@@ -256,14 +256,13 @@ Client MCP configuration and project routing stay separate:
 A real consumer refreshed the pin and installed managed skills. Hashes of
 delivery profiles, adoption lock, MCP registrations, capability choices and
 T3 settings stayed unchanged. A second refresh produced no tracked changes.
-Review the actual diff even if the update plan predicts no installation
-edits ([#42](https://github.com/AndreaBarghigiani/agent-workflows/issues/42)).
+That revision missed some changes in the preview. With the
+[updated planner](https://github.com/AndreaBarghigiani/agent-workflows/pull/46),
+rerun the plan after adopting the pin and before refreshing to resolve
+any preview marked incomplete because the target generators changed.
 
 In a fresh T3 worktree, Gemini loaded the root rules before the Gemini
 pointer and discovered the linked triage skill and adopted memory skill.
-Resolve the skill directory to its physical target before following parent
-references such as the review skill’s consumer checks link
-([#41](https://github.com/AndreaBarghigiani/agent-workflows/issues/41)).
 Gemini implemented a temporary checkout check and Claude independently
 verified it. This confirms the resulting state, not which action produced it.
 
@@ -274,6 +273,16 @@ startup list still omitted Basic Memory. Gemini inspected the cached
 project. Verify access with an authorized bounded read before diagnosing
 a missing server ([#43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43)).
 The registration and temporary ignore rule were removed after the test.
+
+### Linked references after refreshing from v0.3.0
+
+Resolve each relative link from the physical directory of the Markdown
+file containing it. For nested references, use the directory of the
+reference file itself. If a target is missing, report its resolved path.
+In a [separate upgrade test](https://github.com/AndreaBarghigiani/agent-workflows/issues/41#issuecomment-7669052364),
+Gemini followed both project and Claude adapter links to the pinned
+consumer checks and the nested Codex guide despite same-named files
+in the consumer.
 
 ### Library probes
 
