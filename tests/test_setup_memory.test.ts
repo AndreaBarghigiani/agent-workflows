@@ -709,6 +709,36 @@ test('test_previous_memory_policy_block_is_outdated_and_replaced', withConsumer(
   assertTreeEqual(snapshot(c.root), after);
 }));
 
+test('test_previous_collaboration_block_is_outdated_through_memory_setup', withConsumer((c) => {
+  apply(c, { portable: CONFIG });
+  const agents = join(c.root, 'AGENTS.md');
+  const installed = readText(agents);
+  assert.ok(installed.includes(installer.COLLAB_BLOCK));
+  writeText(
+    agents,
+    installed.replace(
+      installer.COLLAB_BLOCK,
+      installer.PREVIOUS_COLLAB_BLOCK,
+    ),
+  );
+  const before = snapshot(c.root);
+  throwsRegex(
+    () => apply(c, { check: true }),
+    /Outdated managed block\(s\) in .*AGENTS\.md: collaboration policy .*Repair from the consumer root: `node \.agent-workflows\/bin\/agent-workflows\.ts install --project \.`/,
+  );
+  assertTreeEqual(snapshot(c.root), before);
+
+  apply(c);
+  const repaired = readText(agents);
+  assert.ok(repaired.includes(installer.COLLAB_BLOCK));
+  assert.ok(!repaired.includes(installer.PREVIOUS_COLLAB_BLOCK));
+  assert.ok(repaired.includes('Keep project rules.'));
+  apply(c, { check: true });
+  const after = snapshot(c.root);
+  apply(c, { check: true });
+  assertTreeEqual(snapshot(c.root), after);
+}));
+
 test('test_customized_and_malformed_memory_policy_blocks_refuse_without_rewrite', withConsumer((c) => {
   apply(c, { portable: CONFIG });
   const agents = join(c.root, 'AGENTS.md');

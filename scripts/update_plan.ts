@@ -36,6 +36,7 @@ import {
   COLLAB_START,
   DELIVERY_PROFILES,
   MEMORY_SKILLS,
+  PREVIOUS_COLLAB_BLOCKS,
   REF_END,
   REF_START,
   RETIRED_MEMORY_SKILLS,
@@ -56,7 +57,7 @@ import {
   third_party_skills_text,
   toolkit,
 } from './install.ts';
-import type { ClaudeImport, Plan } from './install.ts';
+import type { ClaudeImport, ManagedBlock, Plan } from './install.ts';
 import { ValueError, osErrorName } from './lib/pyerrors.ts';
 import {
   CONNECTION_PATHS,
@@ -1364,8 +1365,8 @@ function phaseToolkit(state: PlanState): void {
  * customized collaboration block, or a reference-only pointer block
  * that no longer matches the destination toolkit's generated text are
  * the refusals install raises; the plan reports them as policy-review
- * stops carrying install's own messages. Missing blocks become an edit
- * the owner reviews, never a refusal.
+ * stops carrying install's own messages. Missing or outdated blocks
+ * become an edit the owner reviews, never a refusal.
  */
 function phasePolicy(state: PlanState): void {
   const agents = join(state.project, 'AGENTS.md');
@@ -1382,8 +1383,14 @@ function phasePolicy(state: PlanState): void {
         state.project,
         agents,
       );
-      const managedBlocks: [string, string, string, string][] = [
-        [COLLAB_START, COLLAB_END, 'collaboration policy', COLLAB_BLOCK],
+      const managedBlocks: ManagedBlock[] = [
+        [
+          COLLAB_START,
+          COLLAB_END,
+          'collaboration policy',
+          COLLAB_BLOCK,
+          PREVIOUS_COLLAB_BLOCKS,
+        ],
       ];
       let updated = apply_policy_blocks(migrated, managedBlocks, agents);
       const referenceOnly =

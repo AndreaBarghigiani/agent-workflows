@@ -39,11 +39,13 @@ concurrently.
   When cross-project work is authorized, read the destination's instructions
   and check whether the change fits its implementation.
 - When a skill is reached through `.agents/skills` or an adapter link such as
-  `.claude/skills`, first resolve the skill directory to its physical target,
-  then resolve relative supporting references from there. Toolkit links keep
-  those references inside the pinned library. If a resolved reference is
-  missing, report the broken reference and its resolved path; never substitute
-  a file at the lexical link path or a same-named global copy.
+  `.claude/skills`, first resolve the skill directory to its physical target.
+  Resolve every relative supporting reference from the physical directory of
+  the Markdown file that contains it, applying the same rule to nested
+  reference files. Toolkit links keep those references inside the pinned
+  library. If a resolved reference is missing, report the broken reference
+  and its resolved path; never substitute a file at the lexical link path or
+  a same-named global copy.
 <!-- agent-workflows:collaboration:end -->
 
 <!-- agent-workflows:reference-only:start -->

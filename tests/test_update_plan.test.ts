@@ -2396,13 +2396,13 @@ describe('HelperRefusalTests', () => {
   });
 
   test('test_customized_collaboration_block_stops_policy_review', () => {
+    const editedPrevious = install.PREVIOUS_COLLAB_BLOCK.replace(
+      'Challenge the owner',
+      'Challenge only the owner',
+    );
     writeText(
       join(ctx.project, 'AGENTS.md'),
-      '# Consumer rules\n\n' +
-        install.COLLAB_START +
-        '\nowner-edited\n' +
-        install.COLLAB_END +
-        '\n',
+      '# Consumer rules\n\n' + editedPrevious + '\n',
     );
     const document = plan();
     assert.equal(document.status, 'stop');
@@ -2414,6 +2414,33 @@ describe('HelperRefusalTests', () => {
       ),
       document.stops.map((stop) => stop.message).join('\n'),
     );
+  });
+
+  test('test_previous_collaboration_block_is_a_read_only_planned_refresh', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    writeText(
+      join(ctx.project, 'AGENTS.md'),
+      '# Consumer rules\n\nOwner instructions before.\n\n' +
+        install.PREVIOUS_COLLAB_BLOCK +
+        '\n\nOwner instructions after.\n',
+    );
+    const before = fileTree(ctx.project);
+    const dispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const result = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /status: ready/);
+    assert.match(
+      result.stdout,
+      /edit: AGENTS\.md — update managed policy blocks/,
+    );
+    assert.ok(!result.stdout.includes('policy-review'));
+    assert.ok(!result.stdout.includes('Customized collaboration policy'));
+    assert.deepEqual(fileTree(ctx.project), before);
   });
 
   test('test_missing_policy_blocks_are_listed_as_an_edit', () => {
