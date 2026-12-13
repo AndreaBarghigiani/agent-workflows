@@ -528,9 +528,10 @@ export function config_data(data: unknown): unknown {
       if (!(CONNECTION_CLIENTS as readonly unknown[]).includes(client)) {
         throw new ValueError(
           `Unknown connection client ${pyRepr(client)}; expected one of` +
-            ` ${pyRepr([...CONNECTION_CLIENTS])}. Devin inherits the T3 servers` +
-            ' and Grok follows the generic client steps; neither takes a' +
-            ' generated file',
+            ` ${pyRepr([...CONNECTION_CLIENTS])}. This toolkit does not write` +
+            ' Devin configuration (a missing T3 registration means unknown,' +
+            ' not missing) and Grok follows the generic client steps; neither' +
+            ' takes a generated file',
         );
       }
     }
