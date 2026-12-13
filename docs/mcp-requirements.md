@@ -131,7 +131,9 @@ credential names and endpoints differ.
 ## Inventory comparison and manifest adoption
 
 `configure-mcp check` compares the declaration with the redacted
-[`mcp-discover`](mcp-discovery.md) inventory in both directions. Declared
+[`mcp-discover`](mcp-discovery.md) inventory in both directions. Its inspected
+client entries follow the same endpoint-host redaction, except that a URL
+already declared in the tracked manifest may be named. Declared
 services keep the existing per-client readiness states. Checkout-affecting
 registrations — project files and Claude checkout-specific entries — with no
 confirmed mapping to a manifest service are reported with state `undeclared`.

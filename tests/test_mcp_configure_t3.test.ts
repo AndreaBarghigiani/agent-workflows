@@ -208,6 +208,17 @@ test('test_machine_path_stdio_command_is_redacted_in_plan_view', () => {
   ]);
 });
 
+test('test_host_like_single_token_stdio_command_ref_is_redacted_in_plan_view', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  machine.executables = ['cmd-host.local'];
+  (machine.local_config_refs as Record<string, unknown>).LINT_MCP_COMMAND =
+    { command: ['cmd-host.local'] };
+  const translation = t3.translateT3(serviceOf('local-lint') as never, machine as never);
+  assert.equal(get(translation.redactedEntry, 'command'), '<command_ref:LINT_MCP_COMMAND>');
+  assert.deepEqual(get(translation.redactedEntry, 'args'), []);
+  assert.ok(!strings(translation.redactedEntry).some((text) => text.includes('cmd-host.local')));
+});
+
 // --- Input validation: no guessing ---------------------------------------
 
 test('test_checkout_mismatch_in_state_is_refused', () => {
@@ -555,6 +566,40 @@ test('test_redacted_capture_enforces_boolean_enabled_http_scheme_and_command_sha
   assert.ok(!serialized.includes('--unsafe'));
 });
 
+test('test_bare_host_whitespace_and_ip_commands_are_redacted_in_t3_entries', () => {
+  for (const command of [
+    'mcp-proxy --host cmd-leak.local',
+    'cmd-host.local',
+    '127.0.0.1',
+    'priv-host.example.test',
+  ]) {
+    const redacted = t3.redactedT3Entry({ command, args: [] });
+    assert.equal(get(redacted, 'command'), '<redacted-command>');
+    assert.ok(!jsonDumps(redacted).includes(command));
+  }
+  for (const command of ['lint-mcp', 'private-tool', 'python3.12', 'run.sh']) {
+    assert.equal(get(t3.redactedT3Entry({ command, args: [] }), 'command'), command);
+  }
+});
+
+test('test_missing_unsafe_stdio_executable_prerequisite_does_not_echo_host', () => {
+  const service = {
+    layer: 'personal',
+    connection: { type: 'stdio', command: ['cmd-host.local'] },
+    credential_refs: [],
+  };
+  const translation = t3.translateT3(service as never, {
+    env: [],
+    executables: [],
+    local_config_refs: {},
+  } as never);
+  assert.deepEqual(translation.prerequisites, [
+    'personal stdio executable does not resolve on this machine',
+  ]);
+  assert.ok(!strings(translation.redactedEntry).some((text) => text.includes('cmd-host.local')));
+  assert.ok(!translation.prerequisites.some((text) => text.includes('cmd-host.local')));
+});
+
 test('test_stdio_argv_is_redacted_in_plan_even_when_executable_is_bare', () => {
   const plan = buildT3(['local-lint']);
   const action = actionFor(plan, 'local-lint');
@@ -564,6 +609,81 @@ test('test_stdio_argv_is_redacted_in_plan_even_when_executable_is_bare', () => {
   const serialized = jsonDumps(plan);
   assert.ok(!serialized.includes('--stdio'));
   assert.ok(!serialized.includes('lint-mcp'));
+});
+
+
+test('test_schemeless_local_config_ref_scheme_is_redacted_in_t3_check_and_plan', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  set(
+    get(get(machine, 'local_config_refs'), 'machine-local memory profile'),
+    'endpoint',
+    'ref-host.example.test:8443/mcp',
+  );
+  const state = t3State(PROJECT);
+  const report = mc.assess(PROJECT, {
+    machine,
+    mapping: { 'basic-memory': { t3: 'memory' } },
+    clients: ['t3'],
+    t3State: state,
+    t3Inventory: inventory(),
+  });
+  const checkResult = resultFor(report, 'basic-memory');
+  assert.ok(
+    (get(checkResult, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('endpoint scheme <redacted>'),
+    ),
+  );
+  assert.ok(!jsonDumps(report).includes('ref-host.example.test'));
+
+  const plan = buildT3(['basic-memory'], {}, { machine: machine as typeof MACHINE });
+  const act = actionFor(plan, 'basic-memory');
+  assert.equal(get(act, 'action'), 'unsupported');
+  assert.ok(
+    (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('endpoint scheme <redacted>'),
+    ),
+  );
+  assert.ok(!jsonDumps(plan).includes('ref-host.example.test'));
+});
+
+test('test_credential_like_nonflag_uses_position_in_t3_check_and_plan', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  set(get(machine, 'local_config_refs'), 'LINT_MCP_COMMAND', {
+    command: [
+      'lint-mcp',
+      '--auth-server:https://ref-host.example.test/x',
+      '--stdio',
+    ],
+  });
+  const state = t3State(PROJECT);
+  const report = mc.assess(PROJECT, {
+    machine,
+    mapping: { 'local-lint': { t3: 'lint' } },
+    clients: ['t3'],
+    t3State: state,
+    t3Inventory: inventory(),
+  });
+  const checkResult = resultFor(report, 'local-lint');
+  assert.ok(
+    (get(checkResult, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('command argument at position 1 looks credential-bearing'),
+    ),
+  );
+  const checkSerialized = jsonDumps(report);
+  assert.ok(!checkSerialized.includes('ref-host.example.test'));
+  assert.ok(!checkSerialized.includes('--auth-server:https://'));
+
+  const plan = buildT3(['local-lint'], {}, { machine: machine as typeof MACHINE });
+  const act = actionFor(plan, 'local-lint');
+  assert.equal(get(act, 'action'), 'unsupported');
+  assert.ok(
+    (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('command argument at position 1 looks credential-bearing'),
+    ),
+  );
+  const planSerialized = jsonDumps(plan);
+  assert.ok(!planSerialized.includes('ref-host.example.test'));
+  assert.ok(!planSerialized.includes('--auth-server:https://'));
 });
 
 // --- Recovery verification ----------------------------------------------------

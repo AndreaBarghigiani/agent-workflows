@@ -26,7 +26,11 @@ import {
   DISCOVERY_REPORT_KIND,
   DISCOVERY_REPORT_VERSION,
   discoverMcpRegistrations,
+  endpointReport,
   formatDiscoverySummary,
+  redactedEndpointScheme,
+  redactedEndpointUrl,
+  redactCommandToken,
   type McpDiscoveryReport,
   type RegistrationReport,
 } from '../scripts/mcp_discover.ts';
@@ -381,6 +385,72 @@ test('secret values and private endpoint material never appear in JSON or summar
   assert.equal(publicEntry.endpoint?.host_class, 'public');
   assert.ok(summary.includes('<redacted-host>'));
   assert.ok(summary.includes('literal env/header values'));
+});
+
+test('endpointReport and redactedEndpointUrl expose the shared rendering contract', () => {
+  assert.equal(redactedEndpointUrl(null), null);
+  assert.equal(
+    redactedEndpointUrl(endpointReport('https://secret-nas.local:8443/mcp')),
+    'https://<redacted-host>:8443',
+  );
+  assert.equal(
+    redactedEndpointUrl(endpointReport('ftp://secret-nas.local/mcp')),
+    '<redacted-url>',
+  );
+  const named = endpointReport('https://docs.example.test/mcp');
+  if (named === null) assert.fail('expected a valid endpoint report');
+  assert.equal(
+    redactedEndpointUrl({ ...named, host: 'docs.example.test', host_redacted: false }),
+    'https://docs.example.test',
+  );
+});
+
+test('redactedEndpointScheme names only real allowlisted URL schemes', () => {
+  for (const [endpoint, scheme] of [
+    ['ref-host.example.test:8443/mcp', 'ref-host.example.test'],
+    ['ftp:8443/mcp', 'ftp'],
+    ['custom://host/mcp', 'custom'],
+    ['custom-private://host/mcp', 'custom-private'],
+    ['//host/mcp', ''],
+  ] as const) {
+    assert.equal(redactedEndpointScheme(endpoint, scheme), '<redacted>');
+  }
+  assert.equal(redactedEndpointScheme('ws://host.example.test/mcp', 'ws'), "'ws'");
+  assert.equal(redactedEndpointScheme('ftp://host.example.test/mcp', 'ftp'), "'ftp'");
+});
+
+test('redactCommandToken allows simple executable names and redacts host-like or compound tokens', () => {
+  for (const safe of [
+    'lint-mcp',
+    'npx',
+    'node',
+    'secret-runner',
+    'private-tool',
+    'python3.12',
+    'node.exe',
+    'run.sh',
+    '2to3',
+  ]) {
+    assert.equal(redactCommandToken(safe), safe);
+  }
+  for (const unsafe of [
+    '127.0.0.1',
+    'priv-host.example.test',
+    'memory.local',
+    'host.ts.net',
+    'mcp-proxy --host priv-host.example.test',
+    'https://priv-host.example.test/mcp',
+    '/opt/private/bin/tool',
+    'bin/tool',
+    '~/tool',
+    '-flag',
+    '.hidden',
+  ]) {
+    assert.equal(redactCommandToken(unsafe), '<redacted-command>');
+  }
+  assert.equal(redactCommandToken(''), null);
+  assert.equal(redactCommandToken(null), null);
+  assert.equal(redactCommandToken(['lint-mcp']), null);
 });
 
 test('launch strings, absolute command directories and special IPs are redacted', () => {

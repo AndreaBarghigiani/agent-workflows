@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -25,6 +26,7 @@ import * as mc from '../scripts/mcp_configure.ts';
 import { jsonDumps, tomlLoads } from '../scripts/memory_connections.ts';
 import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
 import { ValueError } from '../scripts/lib/pyerrors.ts';
+import { endpointReport } from '../scripts/mcp_discover.ts';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(ROOT);
@@ -282,8 +284,52 @@ test('test_entries_emit_allowlisted_data_only', () => {
   assert.deepEqual(get(tracker, 'header_names'), ['Authorization']);
   assert.deepEqual(get(tracker, 'env_refs'), ['TRACKER_API_TOKEN']);
   assert.equal(get(tracker, 'url'), 'https://tracker.example.test');
+  assert.equal(get(get(tracker, 'endpoint'), 'host'), 'tracker.example.test');
+  assert.equal(get(get(tracker, 'endpoint'), 'host_redacted'), false);
   const codex = get(get(get(snapshot, 'codex'), 'entries'), 'tracker');
   assert.deepEqual(get(codex, 'credential_names'), ['TRACKER_API_TOKEN']);
+});
+
+test('test_url_like_stdio_command_token_is_redacted', () => {
+  const temp = makeTemp();
+  try {
+    writeJsonFile(join(temp, '.mcp.json'), {
+      mcpServers: {
+        remote_launcher: {
+          command: 'https://launcher-private.local/bin/run',
+          args: ['--stdio'],
+        },
+        ftp_remote: {
+          type: 'http',
+          url: 'ftp://ftp-private.local/mcp',
+        },
+        websocket_remote: {
+          type: 'http',
+          url: 'wss://socket-private.local:9444/mcp',
+        },
+      },
+    });
+    const snapshot = mc.inspectProject(temp, ['claude']);
+    const text = jsonDumps(snapshot);
+    for (const host of [
+      'launcher-private.local',
+      'ftp-private.local',
+      'socket-private.local',
+    ]) {
+      assert.ok(!text.includes(host));
+    }
+    const entries = get(get(snapshot, 'claude'), 'entries');
+    const entry = get(entries, 'remote_launcher');
+    assert.equal(get(entry, 'command'), '<redacted-command>');
+    assert.equal(get(entry, 'args'), 1);
+    assert.equal(get(get(entries, 'ftp_remote'), 'url'), '<redacted-url>');
+    assert.equal(
+      get(get(entries, 'websocket_remote'), 'url'),
+      'wss://<redacted-host>:9444',
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test('test_unknown_and_unsupported_shapes_are_named', () => {
@@ -302,6 +348,11 @@ test('test_unknown_and_unsupported_shapes_are_named', () => {
   assert.equal(get(opencode, 'inspection'), 'unsupported');
   assert.ok(
     (get(opencode, 'notes') as string[]).some((note) =>
+      note.includes('<redacted>') && note.includes('not supported'),
+    ),
+  );
+  assert.ok(
+    !(get(opencode, 'notes') as string[]).some((note) =>
       note.includes('warp-drive'),
     ),
   );
@@ -750,8 +801,12 @@ test('test_untranslatable_source_fields_are_reported_not_copied', () => {
   const entry = action(plan, 'partner-api', 'codex');
   assert.equal(get(entry, 'action'), 'add');
   assert.deepEqual(toPlain(get(entry, 'entry')), {
-    url: 'https://partner.example.test/mcp',
+    url: '<source_ref:opencode/partner>',
     bearer_token_env_var: 'PARTNER_TOKEN',
+  });
+  assert.deepEqual(toPlain(get(entry, 'source_ref')), {
+    client: 'opencode',
+    registration: 'partner',
   });
   const reported = (get(entry, 'untranslated') as string[]).join('\n');
   assert.ok(reported.includes('X-Partner-Key'));
@@ -2056,6 +2111,1556 @@ test('test_single_underscore_names_remain_valid', () => {
   assert.ok(mc.registrationNameProblem('victim__read') !== null);
 });
 
+
+// --- Endpoint-host redaction regression fixtures ----------------------------
+
+const CHECKOUT_CLIENTS = ['claude', 'codex', 'opencode', 'antigravity'];
+
+interface EndpointFixture {
+  temp: string;
+  root: string;
+  machine: Record<string, unknown>;
+  mapping: Record<string, unknown>;
+  machineSelections: Record<string, unknown>;
+  inventory: Record<string, unknown>;
+  t3State: Record<string, unknown>;
+  manifestIds: string[];
+  forbiddenHosts: string[];
+  machineFile: string;
+  mappingFile: string;
+  selectionsFile: string;
+  inventoryFile: string;
+  t3StateFile: string;
+}
+
+function endpointFixtureService(
+  id: string,
+  connection: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    id,
+    purpose: 'Endpoint redaction fixture service.',
+    required: true,
+    workflows: ['*'],
+    guidance: ['docs/guide.md'],
+    connection,
+    verification: {
+      description: 'One read-only fixture check.',
+      read_only: true,
+    },
+  };
+}
+
+function redactedEndpointFixture(url: string): Record<string, unknown> {
+  const endpoint = endpointReport(url);
+  assert.notEqual(endpoint, null);
+  return endpoint as unknown as Record<string, unknown>;
+}
+
+function writeJsonFile(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function gitFixture(root: string, args: string[]): void {
+  const result = spawnSync('git', args, {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+}
+
+function initGitFixture(root: string, gitignore = ''): void {
+  gitFixture(root, ['init', '-q']);
+  if (gitignore !== '') writeFileSync(join(root, '.gitignore'), gitignore);
+}
+
+function commitGitFixture(root: string): void {
+  gitFixture(root, ['add', '-A']);
+  gitFixture(root, [
+    '-c',
+    'user.email=test@example.test',
+    '-c',
+    'user.name=test',
+    'commit',
+    '-qm',
+    'fixture',
+  ]);
+}
+
+function createEndpointRedactionFixture(): EndpointFixture {
+  const temp = realpathSync(
+    mkdtempSync(join(tmpdir(), 'aw-mcp-endpoint-redaction-')),
+  );
+  const root = join(temp, 'project');
+  const home = join(temp, 'home');
+  const xdg = join(temp, 'xdg');
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  mkdirSync(join(root, '.codex'), { recursive: true });
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(xdg, 'agent-workflows'), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+
+  const localServices = [
+    {
+      id: 'memory-private',
+      ref: 'memory private profile',
+      endpoint: 'https://memory-private.local:8443/mcp',
+      registration: 'memory_private',
+    },
+    {
+      id: 'memory-loopback',
+      ref: 'memory loopback profile',
+      endpoint: 'http://127.0.0.1:8765/mcp',
+      registration: 'memory_loopback',
+    },
+    {
+      id: 'memory-public',
+      ref: 'memory public profile',
+      endpoint: 'https://memory.example.test/mcp',
+      registration: 'memory_public',
+    },
+    {
+      id: 'memory-mismatch',
+      ref: 'memory mismatch profile',
+      endpoint: 'https://memory-expected.local/mcp',
+      registration: 'memory_mismatch',
+      registered: 'https://memory-actual.local/mcp',
+    },
+  ];
+  const declaredServices = [
+    {
+      id: 'declared-docs',
+      url: 'https://docs.example.test/mcp',
+      registration: 'declared_docs',
+    },
+    {
+      id: 'declared-mismatch',
+      url: 'https://declared-expected.example.test/mcp',
+      registration: 'declared_mismatch',
+      registered: 'https://declared-actual.local/mcp',
+    },
+  ];
+  const undeclaredUrl = 'https://undeclared-private.local:9443/mcp';
+  const personalUrl = 'https://personal-private.local/mcp';
+
+  const services = [
+    ...localServices.map((service) =>
+      endpointFixtureService(service.id, {
+        type: 'remote',
+        local_config_ref: service.ref,
+      }),
+    ),
+    ...declaredServices.map((service) =>
+      endpointFixtureService(service.id, {
+        type: 'remote',
+        url: service.url,
+      }),
+    ),
+  ];
+  writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+    version: 1,
+    services,
+  });
+
+  const registrations: Record<string, string> = {};
+  for (const service of localServices) {
+    registrations[service.registration] = service.registered ?? service.endpoint;
+  }
+  for (const service of declaredServices) {
+    registrations[service.registration] = service.registered ?? service.url;
+  }
+  registrations.undeclared_private = undeclaredUrl;
+  registrations.personal_remote = personalUrl;
+
+  writeJsonFile(join(root, '.mcp.json'), {
+    mcpServers: Object.fromEntries(
+      Object.entries(registrations).map(([name, url]) => [
+        name,
+        { type: 'http', url },
+      ]),
+    ),
+  });
+  writeFileSync(
+    join(root, '.codex', 'config.toml'),
+    Object.entries(registrations)
+      .map(
+        ([name, url]) =>
+          `[mcp_servers.${name}]\nurl = ${JSON.stringify(url)}\n`,
+      )
+      .join('\n'),
+  );
+  writeJsonFile(join(root, 'opencode.json'), {
+    mcp: Object.fromEntries(
+      Object.entries(registrations).map(([name, url]) => [
+        name,
+        { type: 'remote', url, enabled: true },
+      ]),
+    ),
+  });
+  writeJsonFile(join(root, '.agents', 'mcp_config.json'), {
+    mcpServers: Object.fromEntries(
+      Object.entries(registrations).map(([name, url]) => [
+        name,
+        { serverUrl: url },
+      ]),
+    ),
+  });
+
+  const machine = {
+    name: 'fixture-machine',
+    env: [],
+    executables: [],
+    local_config_refs: Object.fromEntries(
+      localServices.map((service) => [
+        service.ref,
+        { endpoint: service.endpoint },
+      ]),
+    ),
+  };
+  const mapping = Object.fromEntries(
+    [...localServices, ...declaredServices].map((service) => [
+      service.id,
+      Object.fromEntries(
+        [...CHECKOUT_CLIENTS, 't3'].map((client) => [client, service.registration]),
+      ),
+    ]),
+  ) as Record<string, unknown>;
+  mapping['personal-remote'] = Object.fromEntries(
+    CHECKOUT_CLIENTS.map((client) => [client, 'personal_remote']),
+  );
+  const machineSelections = {
+    version: 3,
+    declined: {},
+    personal: {
+      'personal-remote': {
+        type: 'remote',
+        url: personalUrl,
+        clients: Object.fromEntries(
+          CHECKOUT_CLIENTS.map((client) => [client, { args: [] }]),
+        ),
+      },
+    },
+    catalog: {},
+  };
+  writeJsonFile(
+    join(xdg, 'agent-workflows', 'mcp-selections.json'),
+    machineSelections,
+  );
+
+  const inventory = {
+    kind: 'mcp-discovery',
+    version: 1,
+    registrations: CHECKOUT_CLIENTS.map((client) => ({
+      name: 'undeclared_private',
+      client,
+      scope: 'project',
+      source: 'fixture',
+      transport: 'remote',
+      disabled: false,
+      inspection: 'ok',
+      endpoint: redactedEndpointFixture(undeclaredUrl),
+      command: null,
+      env_refs: [],
+      credential_names: [],
+      shadowed: false,
+      shadowing: {},
+      notes: [],
+    })),
+    machine,
+  };
+  const t3Servers = Object.fromEntries(
+    Object.entries(registrations).map(([name, url]) => [
+      name,
+      { enabled: true, url },
+    ]),
+  );
+  const t3State = {
+    kind: 't3-mcp-state',
+    version: 1,
+    identity: {
+      environment_id: 'fixture-environment',
+      environment_name: 'fixture-machine',
+      project_id: 'fixture-project',
+      checkout: root,
+      environment_verified: true,
+      project_registered: true,
+    },
+    access: {
+      link: 'full-access',
+      expires: '2099-01-01T00:00:00Z',
+      caller: 'eligible',
+    },
+    scopes: {
+      project: { servers: t3Servers },
+      environment: { servers: {} },
+    },
+  };
+
+  const files = {
+    machineFile: join(temp, 'machine.json'),
+    mappingFile: join(temp, 'mapping.json'),
+    selectionsFile: join(temp, 'selections.json'),
+    inventoryFile: join(temp, 'inventory.json'),
+    t3StateFile: join(temp, 't3-state.json'),
+  };
+  const manifestIds = services.map((service) => service.id as string);
+  writeJsonFile(files.machineFile, machine);
+  writeJsonFile(files.mappingFile, mapping);
+  writeJsonFile(files.selectionsFile, manifestIds);
+  writeJsonFile(files.inventoryFile, inventory);
+  writeJsonFile(files.t3StateFile, t3State);
+
+  return {
+    temp,
+    root,
+    machine,
+    mapping,
+    machineSelections,
+    inventory,
+    t3State,
+    manifestIds,
+    forbiddenHosts: [
+      'memory-private.local',
+      'memory-expected.local',
+      'memory-actual.local',
+      'memory.example.test',
+      '127.0.0.1',
+      'undeclared-private.local',
+      'personal-private.local',
+      'declared-actual.local',
+    ],
+    ...files,
+  };
+}
+
+function assertNoFixtureHosts(value: unknown, fixture: EndpointFixture): string {
+  const text = jsonDumps(value);
+  for (const host of fixture.forbiddenHosts) {
+    assert.ok(
+      !text.includes(host),
+      `fixture host ${host} leaked in output`,
+    );
+  }
+  return text;
+}
+
+function runCliProcess(
+  fixture: EndpointFixture,
+  argv: string[],
+): [number, string, string] {
+  const proc = spawnSync(process.execPath, [SCRIPT, ...argv], {
+    cwd: REPO,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: join(fixture.temp, 'home'),
+      XDG_CONFIG_HOME: join(fixture.temp, 'xdg'),
+    },
+  });
+  return [proc.status ?? 1, proc.stdout, proc.stderr];
+}
+
+function endpointOf(entry: unknown): unknown {
+  return get(entry, 'endpoint');
+}
+
+test('test_endpoint_hosts_are_redacted_for_every_checkout_client_in_check_and_plan', () => {
+  const fixture = createEndpointRedactionFixture();
+  try {
+    for (const client of CHECKOUT_CLIENTS) {
+      for (const withInventory of [false, true]) {
+        const report = mc.assess(fixture.root, {
+          machine: structuredClone(fixture.machine) as Dict,
+          mapping: fixture.mapping,
+          clients: [client],
+          machineSelections: structuredClone(fixture.machineSelections) as never,
+          inventory: withInventory ? fixture.inventory : undefined,
+        });
+        assertNoFixtureHosts(report, fixture);
+        const entries = get(get(get(report, 'clients'), client), 'entries');
+
+        const privateEntry = get(entries, 'memory_private');
+        assert.equal(get(privateEntry, 'url'), 'https://<redacted-host>:8443');
+        assert.equal(get(endpointOf(privateEntry), 'scheme'), 'https');
+        assert.equal(get(endpointOf(privateEntry), 'host'), null);
+        assert.equal(get(endpointOf(privateEntry), 'host_class'), 'private');
+        assert.equal(get(endpointOf(privateEntry), 'port'), 8443);
+        assert.equal(get(endpointOf(privateEntry), 'host_redacted'), true);
+
+        const loopbackEntry = get(entries, 'memory_loopback');
+        assert.equal(get(loopbackEntry, 'url'), 'http://<redacted-host>:8765');
+        assert.equal(get(endpointOf(loopbackEntry), 'scheme'), 'http');
+        assert.equal(get(endpointOf(loopbackEntry), 'host_class'), 'loopback');
+        assert.equal(get(endpointOf(loopbackEntry), 'port'), 8765);
+
+        const publicEntry = get(entries, 'memory_public');
+        assert.equal(get(publicEntry, 'url'), 'https://<redacted-host>');
+        assert.equal(get(endpointOf(publicEntry), 'host_class'), 'public');
+        assert.equal(get(endpointOf(publicEntry), 'host'), null);
+
+        const declaredEntry = get(entries, 'declared_docs');
+        assert.equal(get(declaredEntry, 'url'), 'https://docs.example.test');
+        assert.equal(get(endpointOf(declaredEntry), 'host'), 'docs.example.test');
+        assert.equal(get(endpointOf(declaredEntry), 'host_redacted'), false);
+
+        const undeclaredEntry = get(entries, 'undeclared_private');
+        assert.equal(
+          get(undeclaredEntry, 'url'),
+          'https://<redacted-host>:9443',
+        );
+        assert.equal(get(endpointOf(undeclaredEntry), 'host'), null);
+
+        const personalEntry = get(entries, 'personal_remote');
+        assert.equal(get(personalEntry, 'url'), 'https://<redacted-host>');
+        assert.equal(get(endpointOf(personalEntry), 'host'), null);
+
+        const localMismatch = result(report, 'memory-mismatch', client);
+        assert.equal(get(localMismatch, 'state'), 'conflict');
+        assert.ok(
+          (get(localMismatch, 'diagnostics') as string[]).some((diagnostic) =>
+            diagnostic.includes('different endpoint or command'),
+          ),
+        );
+        const declaredMismatch = result(report, 'declared-mismatch', client);
+        assert.equal(get(declaredMismatch, 'state'), 'conflict');
+        assert.ok(
+          (get(declaredMismatch, 'diagnostics') as string[]).some((diagnostic) =>
+            diagnostic.includes('different endpoint or command'),
+          ),
+        );
+        const personalResult = result(report, 'personal-remote', client);
+        assert.equal(get(personalResult, 'state'), 'satisfied');
+
+        const undeclared = get(report, 'undeclared') as unknown[];
+        if (withInventory) {
+          assert.equal(undeclared.length, 1);
+          assert.equal(get(undeclared[0], 'name'), 'undeclared_private');
+          assert.ok(!has(undeclared[0], 'url'));
+          assert.ok(!has(undeclared[0], 'endpoint'));
+        } else {
+          assert.deepEqual(undeclared, []);
+        }
+      }
+
+      const plan = mc.buildPlan(
+        fixture.root,
+        fixture.mapping,
+        [...fixture.manifestIds, 'personal-remote'],
+        {
+          machine: structuredClone(fixture.machine) as Dict,
+          clients: [client],
+          machineSelections: structuredClone(fixture.machineSelections) as never,
+        },
+      );
+      assertNoFixtureHosts(plan, fixture);
+      const mismatchAction = action(plan, 'memory-mismatch', client);
+      const endpointField = client === 'antigravity' ? 'serverUrl' : 'url';
+      assert.equal(
+        get(get(mismatchAction, 'entry'), endpointField),
+        '<local_config_ref:memory mismatch profile>',
+      );
+    }
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_endpoint_hosts_are_redacted_for_t3_check_and_plan', () => {
+  const fixture = createEndpointRedactionFixture();
+  try {
+    const report = mc.assess(fixture.root, {
+      machine: structuredClone(fixture.machine) as Dict,
+      mapping: fixture.mapping,
+      clients: ['t3'],
+      t3State: fixture.t3State,
+      t3Inventory: fixture.inventory,
+    });
+    assertNoFixtureHosts(report, fixture);
+    const localMismatch = result(report, 'memory-mismatch', 't3');
+    assert.equal(get(localMismatch, 'state'), 'conflict');
+    assert.ok(
+      (get(localMismatch, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes('cannot be proven exactly equal'),
+      ),
+    );
+    const existing = get(localMismatch, 'existing');
+    assert.equal(get(existing, 'url'), 'https://<redacted-host>');
+    assert.equal(get(endpointOf(existing), 'host'), null);
+    assert.equal(get(endpointOf(existing), 'host_class'), 'private');
+
+    const plan = mc.buildPlan(fixture.root, fixture.mapping, fixture.manifestIds, {
+      machine: structuredClone(fixture.machine) as Dict,
+      clients: ['t3'],
+      t3State: fixture.t3State,
+      t3Inventory: fixture.inventory,
+    });
+    assertNoFixtureHosts(plan, fixture);
+    const mismatchAction = action(plan, 'memory-mismatch', 't3');
+    assert.equal(
+      get(get(mismatchAction, 'entry'), 'url'),
+      '<local_config_ref:memory mismatch profile>',
+    );
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_cli_check_and_plan_stdout_stderr_never_echo_fixture_hosts', () => {
+  const fixture = createEndpointRedactionFixture();
+  try {
+    for (const client of CHECKOUT_CLIENTS) {
+      const shared = [
+        '--root',
+        fixture.root,
+        '--clients',
+        client,
+        '--mapping',
+        fixture.mappingFile,
+        '--machine',
+        fixture.machineFile,
+      ];
+      for (const inventoryArgs of [
+        ['--inventory', fixture.inventoryFile],
+        ['--no-inventory'],
+      ]) {
+        const [code, out, err] = runCliProcess(fixture, [
+          'check',
+          ...shared,
+          ...inventoryArgs,
+        ]);
+        assert.equal(code, 0, err);
+        assertNoFixtureHosts({ out, err }, fixture);
+        JSON.parse(out) as Record<string, unknown>;
+      }
+      const [planCode, planOut, planErr] = runCliProcess(fixture, [
+        'plan',
+        ...shared,
+        '--selections',
+        fixture.selectionsFile,
+      ]);
+      assert.equal(planCode, 0, planErr);
+      assertNoFixtureHosts({ out: planOut, err: planErr }, fixture);
+      JSON.parse(planOut) as Record<string, unknown>;
+    }
+
+    const t3Shared = [
+      '--root',
+      fixture.root,
+      '--clients',
+      't3',
+      '--mapping',
+      fixture.mappingFile,
+      '--machine',
+      fixture.machineFile,
+      '--t3-state',
+      fixture.t3StateFile,
+      '--inventory',
+      fixture.inventoryFile,
+    ];
+    const [checkCode, checkOut, checkErr] = runCliProcess(fixture, [
+      'check',
+      ...t3Shared,
+    ]);
+    assert.equal(checkCode, 0, checkErr);
+    assertNoFixtureHosts({ out: checkOut, err: checkErr }, fixture);
+    JSON.parse(checkOut) as Record<string, unknown>;
+    const [planCode, planOut, planErr] = runCliProcess(fixture, [
+      'plan',
+      ...t3Shared,
+      '--selections',
+      fixture.selectionsFile,
+    ]);
+    assert.equal(planCode, 0, planErr);
+    assertNoFixtureHosts({ out: planOut, err: planErr }, fixture);
+    JSON.parse(planOut) as Record<string, unknown>;
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+
+// --- Source reference and command-token redaction regression tests ----------
+
+function sourceFixtureService(
+  id: string,
+  connection?: Record<string, unknown>,
+): Record<string, unknown> {
+  const service: Record<string, unknown> = {
+    id,
+    purpose: `Synthetic ${id} fixture.`,
+    required: false,
+    workflows: ['*'],
+    guidance: ['docs/guide.md'],
+    verification: { description: 'Offline fixture.', read_only: true },
+  };
+  if (connection !== undefined) service.connection = connection;
+  return service;
+}
+
+interface SourceRefFixture {
+  temp: string;
+  root: string;
+  machine: Record<string, unknown>;
+  mapping: Record<string, Record<string, string>>;
+}
+
+function createSourceRefFixture(): SourceRefFixture {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'aw-mcp-source-ref-')));
+  const root = join(temp, 'project');
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(root, '.codex'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+  writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+    version: 1,
+    services: [
+      sourceFixtureService('sourceless'),
+      sourceFixtureService('declared-docs', {
+        type: 'remote',
+        url: 'https://docs.example.test/mcp',
+      }),
+      sourceFixtureService('bridged-memory', {
+        type: 'remote',
+        local_config_ref: 'bridge profile',
+      }),
+      sourceFixtureService('harmless-stdio'),
+    ],
+  });
+  writeJsonFile(join(root, '.mcp.json'), {
+    mcpServers: {
+      'userinfo-src': {
+        type: 'http',
+        url: 'https://user:pw@priv-host.example.test/mcp?x=1',
+      },
+      'declared-src': {
+        type: 'http',
+        url: 'https://source-private.example.test/mcp',
+      },
+      'bridge-src': {
+        command: 'npx',
+        args: ['mcp-remote', 'https://bridge-private.example.test/mcp'],
+      },
+      'apply-src': {
+        type: 'http',
+        url: 'https://apply-private.example.test/mcp',
+      },
+      'harmless-src': {
+        command: 'npx',
+        args: ['-y', '@scope/pkg'],
+      },
+    },
+  });
+  writeFileSync(join(root, '.codex', 'config.toml'), '');
+  writeJsonFile(join(root, 'opencode.json'), { mcp: { servers: {} } });
+  writeJsonFile(join(root, '.agents', 'mcp_config.json'), { mcpServers: {} });
+  const machine = {
+    env: [],
+    executables: ['npx'],
+    local_config_refs: {
+      'bridge profile': { endpoint: 'https://memory.example.test/mcp' },
+    },
+  };
+  const mapping = {
+    sourceless: {
+      claude: 'userinfo-target',
+      codex: 'userinfo-target',
+      opencode: 'userinfo-target',
+      antigravity: 'userinfo-target',
+    },
+    'declared-docs': {
+      claude: 'declared-target',
+      codex: 'declared-target',
+      opencode: 'declared-target',
+      antigravity: 'declared-target',
+    },
+    'bridged-memory': {
+      claude: 'bridge-target',
+      codex: 'bridge-target',
+      opencode: 'bridge-target',
+      antigravity: 'bridge-target',
+    },
+    'harmless-stdio': {
+      claude: 'harmless-target',
+      codex: 'harmless-target',
+      opencode: 'harmless-target',
+      antigravity: 'harmless-target',
+    },
+  };
+  return { temp, root, machine, mapping };
+}
+
+function sourceRefSelections(): Record<string, unknown> {
+  return {
+    sourceless: {
+      clients: CHECKOUT_CLIENTS,
+      source: { client: 'claude', registration: 'userinfo-src' },
+    },
+    'declared-docs': {
+      clients: CHECKOUT_CLIENTS,
+      source: { client: 'claude', registration: 'declared-src' },
+    },
+    'bridged-memory': {
+      clients: CHECKOUT_CLIENTS,
+      source: { client: 'claude', registration: 'bridge-src' },
+    },
+  };
+}
+
+function endpointFieldFor(client: string): string {
+  return client === 'antigravity' ? 'serverUrl' : 'url';
+}
+
+function assertNoSourceFixtureLeaks(serialized: string): void {
+  for (const leak of [
+    'priv-host.example.test',
+    'user:pw',
+    'x=1',
+    'source-private.example.test',
+    'bridge-private.example.test',
+    'apply-private.example.test',
+    '@scope/pkg',
+  ]) {
+    assert.ok(!serialized.includes(leak), `plan leaked ${leak}`);
+  }
+}
+
+test('test_source_selected_private_connections_are_source_ref_redacted_in_plan', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const plan = mc.buildPlan(
+      fixture.root,
+      fixture.mapping,
+      sourceRefSelections(),
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+    assert.ok(has(get(plan, 'files'), '.mcp.json'));
+
+    for (const client of CHECKOUT_CLIENTS) {
+      const declared = action(plan, 'declared-docs', client);
+      assert.deepEqual(toPlain(get(declared, 'source_ref')), {
+        client: 'claude',
+        registration: 'declared-src',
+      });
+      assert.equal(
+        get(get(declared, 'entry'), endpointFieldFor(client)),
+        '<source_ref:claude/declared-src>',
+      );
+
+      const bridged = action(plan, 'bridged-memory', client);
+      assert.deepEqual(toPlain(get(bridged, 'source_ref')), {
+        client: 'claude',
+        registration: 'bridge-src',
+      });
+      if (client === 'opencode') {
+        assert.deepEqual(toPlain(get(get(bridged, 'entry'), 'command')), [
+          '<source_ref:claude/bridge-src>',
+        ]);
+      } else {
+        assert.equal(
+          get(get(bridged, 'entry'), 'command'),
+          '<source_ref:claude/bridge-src>',
+        );
+        assert.equal(get(get(bridged, 'entry'), 'args'), undefined);
+      }
+      assert.equal(get(bridged, 'machine_local'), true);
+
+      const userinfo = action(plan, 'sourceless', client);
+      if (client === 'antigravity') {
+        assert.equal(get(userinfo, 'entry'), null);
+        assert.equal(get(userinfo, 'source_ref'), null);
+        assert.equal(get(userinfo, 'action'), 'unsupported');
+      } else {
+        assert.deepEqual(toPlain(get(userinfo, 'source_ref')), {
+          client: 'claude',
+          registration: 'userinfo-src',
+        });
+        assert.equal(
+          get(get(userinfo, 'entry'), endpointFieldFor(client)),
+          '<source_ref:claude/userinfo-src>',
+        );
+      }
+    }
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_remote_source_ref_apply_roundtrip_stays_redacted_and_detects_staleness', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const plan = mc.buildPlan(
+      fixture.root,
+      {
+        sourceless: {
+          codex: 'apply-target',
+          opencode: 'apply-target',
+          antigravity: 'apply-target',
+        },
+      },
+      {
+        sourceless: {
+          clients: ['codex', 'opencode', 'antigravity'],
+          source: { client: 'claude', registration: 'apply-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const act = action(plan, 'sourceless', 'codex');
+    assert.equal(get(act, 'action'), 'add');
+    assert.equal(
+      get(get(act, 'entry'), 'url'),
+      '<source_ref:claude/apply-src>',
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+    const persisted = pyJsonLoads(jsonDumps(plan)) as Dict;
+    confirm(persisted);
+    const persistedAct = action(persisted, 'sourceless', 'codex');
+    const outcome = mc.apply(persisted, undefined, {
+      machine: fixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(
+      [...(get(outcome, 'files_written') as string[])].sort(),
+      ['.agents/mcp_config.json', '.codex/config.toml', 'opencode.json'],
+    );
+    assert.ok(
+      readFileSync(join(fixture.root, '.codex', 'config.toml'), 'utf8').includes(
+        'https://apply-private.example.test/mcp',
+      ),
+    );
+    const opencodeRemote = get(
+      get(get(readJson(join(fixture.root, 'opencode.json')), 'mcp'), 'servers'),
+      'apply-target',
+    );
+    assert.equal(
+      get(opencodeRemote, 'url'),
+      'https://apply-private.example.test/mcp',
+    );
+    const antigravityRemote = get(
+      get(readJson(join(fixture.root, '.agents', 'mcp_config.json')), 'mcpServers'),
+      'apply-target',
+    );
+    assert.equal(
+      get(antigravityRemote, 'serverUrl'),
+      'https://apply-private.example.test/mcp',
+    );
+    assert.equal(
+      get(get(persistedAct, 'entry'), 'url'),
+      '<source_ref:claude/apply-src>',
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(persisted));
+
+    const second = mc.apply(persisted, undefined, {
+      machine: fixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(get(second, 'files_written'), []);
+
+    writeFileSync(join(fixture.root, '.mcp.json'), '{not json');
+    throwsRegex(
+      () => mc.apply(persisted, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /stale plan: \.mcp\.json changed/,
+    );
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_source_ref_plan_validation_rejects_tampering', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const built = mc.buildPlan(
+      fixture.root,
+      { sourceless: { codex: 'apply-target' } },
+      {
+        sourceless: {
+          clients: ['codex'],
+          source: { client: 'claude', registration: 'apply-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const roundtrip = (): Dict => pyJsonLoads(jsonDumps(built)) as Dict;
+
+    const missingRef = roundtrip();
+    set(action(missingRef, 'sourceless', 'codex'), 'source_ref', null);
+    throwsRegex(
+      () => mc.apply(missingRef, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /without a matching action source_ref/,
+    );
+
+    const missingDigest = roundtrip();
+    const files = get(missingDigest, 'files');
+    if (files instanceof Map) files.delete('.mcp.json');
+    else delete (files as Record<string, unknown>)['.mcp.json'];
+    throwsRegex(
+      () => mc.apply(missingDigest, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /no source digest recorded/,
+    );
+
+    const mismatch = roundtrip();
+    set(
+      get(action(mismatch, 'sourceless', 'codex'), 'entry'),
+      'url',
+      'https://apply-private.example.test/mcp',
+    );
+    throwsRegex(
+      () => mc.apply(mismatch, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /must carry its redacted placeholder/,
+    );
+
+    const stray = roundtrip();
+    set(
+      get(action(stray, 'sourceless', 'codex'), 'entry'),
+      'note',
+      '<source_ref:claude/apply-src>',
+    );
+    throwsRegex(
+      () => mc.apply(stray, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /stray source_ref placeholder/,
+    );
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_stdio_source_ref_apply_restores_argv_without_unredacting_plan', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const plan = mc.buildPlan(
+      fixture.root,
+      {
+        'bridged-memory': {
+          codex: 'bridge-apply-target',
+          opencode: 'bridge-apply-target',
+          antigravity: 'bridge-apply-target',
+        },
+      },
+      {
+        'bridged-memory': {
+          clients: ['codex', 'opencode', 'antigravity'],
+          source: { client: 'claude', registration: 'bridge-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const act = action(plan, 'bridged-memory', 'codex');
+    assert.equal(get(act, 'action'), 'add');
+    assert.equal(
+      get(get(act, 'entry'), 'command'),
+      '<source_ref:claude/bridge-src>',
+    );
+    confirm(plan);
+    const outcome = mc.apply(plan, undefined, {
+      machine: fixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(
+      [...(get(outcome, 'files_written') as string[])].sort(),
+      ['.agents/mcp_config.json', '.codex/config.toml', 'opencode.json'],
+    );
+    const written = readFileSync(
+      join(fixture.root, '.codex', 'config.toml'),
+      'utf8',
+    );
+    assert.ok(written.includes('command = "npx"'));
+    assert.ok(written.includes('https://bridge-private.example.test/mcp'));
+    const opencodeEntry = get(
+      get(get(readJson(join(fixture.root, 'opencode.json')), 'mcp'), 'servers'),
+      'bridge-apply-target',
+    );
+    assert.deepEqual(toPlain(get(opencodeEntry, 'command')), [
+      'npx',
+      'mcp-remote',
+      'https://bridge-private.example.test/mcp',
+    ]);
+    const antigravityEntry = get(
+      get(readJson(join(fixture.root, '.agents', 'mcp_config.json')), 'mcpServers'),
+      'bridge-apply-target',
+    );
+    assert.equal(get(antigravityEntry, 'command'), 'npx');
+    assert.deepEqual(toPlain(get(antigravityEntry, 'args')), [
+      'mcp-remote',
+      'https://bridge-private.example.test/mcp',
+    ]);
+    for (const client of ['codex', 'antigravity']) {
+      assert.equal(
+        get(get(action(plan, 'bridged-memory', client), 'entry'), 'command'),
+        '<source_ref:claude/bridge-src>',
+      );
+    }
+    assert.deepEqual(
+      toPlain(get(get(action(plan, 'bridged-memory', 'opencode'), 'entry'), 'command')),
+      ['<source_ref:claude/bridge-src>'],
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+    const second = mc.apply(plan, undefined, {
+      machine: fixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(get(second, 'files_written'), []);
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_schemeless_local_config_ref_and_source_schemes_are_redacted', () => {
+  const createFixture = (includeSource: boolean): {
+    temp: string;
+    root: string;
+    machine: Record<string, unknown>;
+    mapping: Record<string, Record<string, string>>;
+  } => {
+    const temp = realpathSync(mkdtempSync(join(tmpdir(), 'aw-mcp-schemeless-')));
+    const root = join(temp, 'project');
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    mkdirSync(join(root, '.codex'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+    writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+      version: 1,
+      services: [
+        sourceFixtureService('schemeless-local', {
+          type: 'remote',
+          local_config_ref: 'schemeless profile',
+        }),
+        sourceFixtureService('schemeless-source'),
+      ],
+    });
+    writeJsonFile(join(root, '.mcp.json'), {
+      mcpServers: includeSource
+        ? {
+            'schemeless-src': {
+              type: 'http',
+              url: 'ref-host.example.test:8443/mcp',
+            },
+          }
+        : {},
+    });
+    writeFileSync(join(root, '.codex', 'config.toml'), '');
+    writeJsonFile(join(root, 'opencode.json'), { mcp: { servers: {} } });
+    writeJsonFile(join(root, '.agents', 'mcp_config.json'), { mcpServers: {} });
+    const machine = {
+      env: [],
+      executables: [],
+      local_config_refs: {
+        'schemeless profile': { endpoint: 'ref-host.example.test:8443/mcp' },
+      },
+    };
+    const mapping = Object.fromEntries(
+      ['schemeless-local', 'schemeless-source'].map((id) => [
+        id,
+        Object.fromEntries(
+          CHECKOUT_CLIENTS.map((client) => [client, `${id}-target`]),
+        ),
+      ]),
+    ) as Record<string, Record<string, string>>;
+    return { temp, root, machine, mapping };
+  };
+
+  const checkFixture = createFixture(false);
+  try {
+    const report = mc.assess(checkFixture.root, {
+      machine: checkFixture.machine as unknown as Dict,
+      mapping: {},
+      clients: CHECKOUT_CLIENTS,
+    });
+    const serialized = jsonDumps(report);
+    assert.ok(!serialized.includes('ref-host.example.test'));
+    for (const client of CHECKOUT_CLIENTS) {
+      const res = result(report, 'schemeless-local', client);
+      assert.equal(get(res, 'state'), 'unsupported');
+      assert.ok(
+        (get(res, 'diagnostics') as string[]).some((diagnostic) =>
+          diagnostic.includes('scheme <redacted>'),
+        ),
+        `expected redacted scheme diagnostic for ${client}`,
+      );
+    }
+  } finally {
+    rmSync(checkFixture.temp, { recursive: true, force: true });
+  }
+
+  const planFixture = createFixture(true);
+  try {
+    const plan = mc.buildPlan(
+      planFixture.root,
+      planFixture.mapping,
+      {
+        'schemeless-local': { clients: CHECKOUT_CLIENTS },
+        'schemeless-source': {
+          clients: CHECKOUT_CLIENTS,
+          source: { client: 'claude', registration: 'schemeless-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: planFixture.machine as unknown as Dict,
+      },
+    );
+    const serialized = jsonDumps(plan);
+    assert.ok(!serialized.includes('ref-host.example.test'));
+    for (const client of CHECKOUT_CLIENTS) {
+      for (const service of ['schemeless-local', 'schemeless-source']) {
+        const act = action(plan, service, client);
+        if (service === 'schemeless-local' && client !== 'claude') {
+          assert.equal(get(act, 'action'), 'unsupported');
+        }
+        assert.ok(
+          (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+            diagnostic.includes('scheme <redacted>'),
+          ),
+          `expected redacted scheme diagnostic for ${service}/${client}`,
+        );
+      }
+    }
+  } finally {
+    rmSync(planFixture.temp, { recursive: true, force: true });
+  }
+});
+
+function buildRemoteSourcePlan(
+  fixture: SourceRefFixture,
+  registration = 'apply-src',
+): Dict {
+  return mc.buildPlan(
+    fixture.root,
+    { sourceless: { codex: 'apply-target' } },
+    {
+      sourceless: {
+        clients: ['codex'],
+        source: { client: 'claude', registration },
+      },
+    },
+    {
+      clients: CHECKOUT_CLIENTS,
+      machine: fixture.machine as unknown as Dict,
+    },
+  );
+}
+
+test('test_remote_source_ref_gitignore_boundary_and_tamperproof_apply', () => {
+  const trackedFixture = createSourceRefFixture();
+  try {
+    initGitFixture(trackedFixture.root);
+    commitGitFixture(trackedFixture.root);
+    const before = readFileSync(
+      join(trackedFixture.root, '.codex', 'config.toml'),
+      'utf8',
+    );
+    const plan = buildRemoteSourcePlan(trackedFixture);
+    const act = action(plan, 'sourceless', 'codex');
+    assert.equal(get(act, 'machine_local'), true);
+    assert.equal(get(get(act, 'destination'), 'git_status'), 'tracked');
+    assert.equal(get(get(act, 'destination'), 'allowed'), false);
+    assert.ok(
+      (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes('tracked by Git'),
+      ),
+    );
+
+    const persisted = pyJsonLoads(jsonDumps(plan)) as Dict;
+    confirm(persisted);
+    set(action(persisted, 'sourceless', 'codex'), 'machine_local', false);
+    throwsRegex(
+      () => mc.apply(persisted, undefined, {
+        machine: trackedFixture.machine as unknown as Dict,
+      }),
+      /tracked by Git/,
+    );
+    assert.equal(
+      readFileSync(join(trackedFixture.root, '.codex', 'config.toml'), 'utf8'),
+      before,
+    );
+  } finally {
+    rmSync(trackedFixture.temp, { recursive: true, force: true });
+  }
+
+  const ignoredFixture = createSourceRefFixture();
+  try {
+    initGitFixture(ignoredFixture.root, '.codex/config.toml\n');
+    commitGitFixture(ignoredFixture.root);
+    const plan = pyJsonLoads(jsonDumps(buildRemoteSourcePlan(ignoredFixture))) as Dict;
+    const act = action(plan, 'sourceless', 'codex');
+    assert.equal(get(act, 'machine_local'), true);
+    assert.equal(get(get(act, 'destination'), 'git_status'), 'ignored');
+    assert.equal(get(get(act, 'destination'), 'allowed'), true);
+    confirm(plan);
+    const outcome = mc.apply(plan, undefined, {
+      machine: ignoredFixture.machine as unknown as Dict,
+    });
+    assert.deepEqual(get(outcome, 'files_written'), ['.codex/config.toml']);
+    assert.ok(
+      readFileSync(join(ignoredFixture.root, '.codex', 'config.toml'), 'utf8').includes(
+        'https://apply-private.example.test/mcp',
+      ),
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+  } finally {
+    rmSync(ignoredFixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_remote_source_ref_credential_url_components_emit_redacted_review_diagnostic', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    const plan = buildRemoteSourcePlan(fixture, 'userinfo-src');
+    const act = action(plan, 'sourceless', 'codex');
+    assert.equal(get(act, 'machine_local'), true);
+    assert.ok(
+      (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes(
+          "selected source registration 'claude/userinfo-src' carries URL userinfo/query string material",
+        ),
+      ),
+    );
+    const serialized = jsonDumps(plan);
+    assertNoSourceFixtureLeaks(serialized);
+    assert.ok(!serialized.includes('priv-host.example.test'));
+    assert.ok(!serialized.includes('user:pw'));
+    assert.ok(!serialized.includes('x=1'));
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_stdio_source_ref_warns_on_tracked_destination_without_blanket_refusal', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    initGitFixture(fixture.root);
+    commitGitFixture(fixture.root);
+    const harmlessPlan = mc.buildPlan(
+      fixture.root,
+      { 'harmless-stdio': { codex: 'harmless-target' } },
+      {
+        'harmless-stdio': {
+          clients: ['codex'],
+          source: { client: 'claude', registration: 'harmless-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const harmless = action(harmlessPlan, 'harmless-stdio', 'codex');
+    assert.equal(get(harmless, 'action'), 'add');
+    assert.equal(get(harmless, 'machine_local'), false);
+    assert.equal(get(get(harmless, 'destination'), 'git_status'), 'tracked');
+    assert.equal(get(get(harmless, 'destination'), 'allowed'), true);
+    assert.ok(
+      (get(harmless, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes(
+          'review the hidden source registration before applying so private arguments are not committed',
+        ),
+      ),
+    );
+    assertNoSourceFixtureLeaks(jsonDumps(harmlessPlan));
+
+    const bridgedPlan = mc.buildPlan(
+      fixture.root,
+      { 'bridged-memory': { codex: 'bridge-target' } },
+      {
+        'bridged-memory': {
+          clients: ['codex'],
+          source: { client: 'claude', registration: 'bridge-src' },
+        },
+      },
+      {
+        clients: CHECKOUT_CLIENTS,
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const bridged = action(bridgedPlan, 'bridged-memory', 'codex');
+    assert.equal(get(bridged, 'machine_local'), true);
+    assert.equal(get(get(bridged, 'destination'), 'allowed'), false);
+    assert.ok(
+      (get(bridged, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes('tracked by Git'),
+      ),
+    );
+    const persisted = pyJsonLoads(jsonDumps(bridgedPlan)) as Dict;
+    confirm(persisted);
+    throwsRegex(
+      () => mc.apply(persisted, undefined, {
+        machine: fixture.machine as unknown as Dict,
+      }),
+      /tracked by Git/,
+    );
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_credential_like_nonflag_uses_position_without_echoing_endpoint', () => {
+  const root = ensureApplyRoot();
+  const machine = {
+    ...APPLY_MACHINE,
+    local_config_refs: {
+      ...APPLY_MACHINE.local_config_refs,
+      LINT_MCP_COMMAND: {
+        command: [
+          'lint-mcp',
+          '--auth-server:https://ref-host.example.test/x',
+          '--stdio',
+        ],
+      },
+    },
+  } as unknown as Dict;
+  const plan = mc.buildPlan(
+    root,
+    { lint: { claude: 'lint' } },
+    ['lint'],
+    { clients: ['claude'], machine },
+  );
+  const act = action(plan, 'lint', 'claude');
+  assert.equal(get(act, 'action'), 'unsupported');
+  assert.ok(
+    (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('argument at position 1 looks credential-bearing'),
+    ),
+  );
+  const serialized = jsonDumps(plan);
+  assert.ok(!serialized.includes('ref-host.example.test'));
+  assert.ok(!serialized.includes('--auth-server:https://'));
+});
+
+test('test_url_valued_unsupported_type_is_redacted_in_check_and_plan', () => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'aw-mcp-type-redact-')));
+  const root = join(temp, 'project');
+  try {
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+    writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+      version: 1,
+      services: [
+        sourceFixtureService('declared-docs', {
+          type: 'remote',
+          url: 'https://docs.example.test/mcp',
+        }),
+      ],
+    });
+    writeJsonFile(join(root, '.mcp.json'), {
+      mcpServers: {
+        badtype: {
+          type: 'https://type-leak.local/mcp',
+          url: 'https://type-leak.local/mcp',
+        },
+      },
+    });
+    writeJsonFile(join(root, 'opencode.json'), {
+      mcp: {
+        servers: {
+          badtype: {
+            type: 'https://type-leak.local/mcp',
+            url: 'https://type-leak.local/mcp',
+          },
+        },
+      },
+    });
+    const mapping = {
+      'declared-docs': { claude: 'badtype', opencode: 'badtype' },
+    };
+    const machine = { env: [], executables: [], local_config_refs: {} };
+    const report = mc.assess(root, {
+      clients: ['claude', 'opencode'],
+      machine: machine as unknown as Dict,
+      mapping,
+    });
+    assert.ok(!jsonDumps(report).includes('type-leak.local'));
+    for (const client of ['claude', 'opencode']) {
+      const entry = get(get(get(get(report, 'clients'), client), 'entries'), 'badtype');
+      assert.ok(
+        (get(entry, 'notes') as string[]).some(
+          (note) => note.includes('<redacted>') && note.includes('not supported'),
+        ),
+      );
+    }
+
+    const plan = mc.buildPlan(
+      root,
+      mapping,
+      { 'declared-docs': ['claude', 'opencode'] },
+      { clients: ['claude', 'opencode'], machine: machine as unknown as Dict },
+    );
+    assert.ok(!jsonDumps(plan).includes('type-leak.local'));
+    for (const client of ['claude', 'opencode']) {
+      assert.ok(
+        (get(action(plan, 'declared-docs', client), 'diagnostics') as string[])
+          .join('\n')
+          .includes('<redacted>'),
+      );
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_whitespace_and_bare_host_commands_are_redacted_in_check_and_plan', () => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'aw-mcp-command-redact-')));
+  const root = join(temp, 'project');
+  try {
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+    writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+      version: 1,
+      services: [
+        sourceFixtureService('tool', {
+          type: 'stdio',
+          command_ref: 'TOOL_CMD',
+        }),
+      ],
+    });
+    writeJsonFile(join(root, '.mcp.json'), {
+      mcpServers: {
+        whitespace: { command: 'mcp-proxy --host cmd-leak.local' },
+        bare: { command: 'cmd-host.local' },
+        ip: { command: '127.0.0.1' },
+      },
+    });
+    mkdirSync(join(root, '.codex'), { recursive: true });
+    writeFileSync(
+      join(root, '.codex', 'config.toml'),
+      '[mcp_servers.whitespace]\n' +
+        'command = "mcp-proxy --host cmd-leak.local"\n\n' +
+        '[mcp_servers.bare]\n' +
+        'command = "cmd-host.local"\n\n' +
+        '[mcp_servers.ip]\n' +
+        'command = "127.0.0.1"\n',
+    );
+    writeJsonFile(join(root, 'opencode.json'), {
+      mcp: {
+        servers: {
+          whitespace: {
+            type: 'local',
+            command: ['mcp-proxy --host cmd-leak.local'],
+          },
+          bare: { type: 'local', command: ['cmd-host.local'] },
+          ip: { type: 'local', command: ['127.0.0.1'] },
+        },
+      },
+    });
+    writeJsonFile(join(root, '.agents', 'mcp_config.json'), {
+      mcpServers: {
+        whitespace: { command: 'mcp-proxy --host cmd-leak.local' },
+        bare: { command: 'cmd-host.local' },
+        ip: { command: '127.0.0.1' },
+      },
+    });
+    const machine = {
+      env: [],
+      executables: [],
+      local_config_refs: { TOOL_CMD: { command: ['missing-host.local'] } },
+    };
+    const mapping = { tool: { claude: 'newtool' } };
+    const report = mc.assess(root, {
+      clients: CHECKOUT_CLIENTS,
+      machine: machine as unknown as Dict,
+      mapping,
+    });
+    const reportText = jsonDumps(report);
+    for (const leak of ['cmd-leak.local', 'cmd-host.local', '127.0.0.1', 'missing-host.local']) {
+      assert.ok(!reportText.includes(leak), `check leaked ${leak}`);
+    }
+    for (const client of CHECKOUT_CLIENTS) {
+      const entries = get(get(get(report, 'clients'), client), 'entries');
+      for (const name of ['whitespace', 'bare', 'ip']) {
+        assert.equal(
+          get(get(entries, name), 'command'),
+          '<redacted-command>',
+          `${client}/${name} was not redacted`,
+        );
+      }
+    }
+
+    const plan = mc.buildPlan(
+      root,
+      mapping,
+      { tool: ['claude'] },
+      { clients: ['claude'], machine: machine as unknown as Dict },
+    );
+    const planText = jsonDumps(plan);
+    for (const leak of ['cmd-leak.local', 'cmd-host.local', '127.0.0.1', 'missing-host.local']) {
+      assert.ok(!planText.includes(leak), `plan leaked ${leak}`);
+    }
+    const act = action(plan, 'tool', 'claude');
+    assert.equal(get(get(act, 'entry'), 'command'), '<command_ref:TOOL_CMD>');
+    assert.ok(
+      (get(act, 'prerequisites') as string[]).some((note) =>
+        note.includes('the configured executable does not resolve'),
+      ),
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_command_ref_bare_host_arguments_are_redacted_and_apply_resolves', () => {
+  const root = ensureApplyRoot();
+  const cases: Array<[string, string[]]> = [
+    ['arg-host.local', ['mcp-proxy', '--host', 'arg-host.local']],
+    ['arg-flag.local', ['mcp-proxy', '--host=arg-flag.local']],
+  ];
+  cases.forEach(([host, command], index) => {
+    const machine = structuredClone(APPLY_MACHINE) as Record<string, unknown>;
+    machine.executables = new Set([...(machine.executables as Set<string>), 'mcp-proxy']);
+    (machine.local_config_refs as Record<string, unknown>).LINT_MCP_COMMAND = {
+      command,
+    };
+    const mapping = structuredClone(APPLY_MAPPING) as Record<string, Record<string, string>>;
+    mapping.lint.claude = `lint-host-${index}`;
+    const plan = rootPlan({ lint: { clients: ['claude'] } }, {
+      mapping,
+      machine: machine as unknown as Dict,
+    });
+    const act = action(plan, 'lint', 'claude');
+    assert.equal(get(act, 'action'), 'add');
+    assert.equal(get(act, 'command_ref'), 'LINT_MCP_COMMAND');
+    assert.equal(get(get(act, 'entry'), 'command'), '<command_ref:LINT_MCP_COMMAND>');
+    assert.equal(get(get(act, 'entry'), 'args'), undefined);
+    assert.ok(!jsonDumps(plan).includes(host));
+    confirm(plan);
+    mc.apply(plan, undefined, { machine: machine as unknown as Dict });
+    const written = readJson(join(root, '.mcp.json'));
+    const servers = get(written, 'mcpServers');
+    const writtenEntry = get(servers, `lint-host-${index}`);
+    assert.equal(get(writtenEntry, 'command'), 'mcp-proxy');
+    assert.deepEqual(toPlain(get(writtenEntry, 'args')), command.slice(1));
+    assert.equal(get(get(act, 'entry'), 'command'), '<command_ref:LINT_MCP_COMMAND>');
+    assert.ok(!jsonDumps(plan).includes(host));
+  });
+
+  const simple = rootPlan(['lint']);
+  const simpleAct = action(simple, 'lint', 'claude');
+  assert.equal(get(simpleAct, 'command_ref'), null);
+  assert.equal(get(get(simpleAct, 'entry'), 'command'), 'lint-mcp');
+  assert.deepEqual(toPlain(get(get(simpleAct, 'entry'), 'args')), ['--stdio']);
+});
+
 // --- AntigravityTests -------------------------------------------------------
 
 test('test_antigravity_inspection_covers_shapes_redaction_and_notes', () => {
@@ -2071,7 +3676,12 @@ test('test_antigravity_inspection_covers_shapes_redaction_and_notes', () => {
   const memory = get(entries, 'memory');
   assert.equal(get(memory, 'transport'), 'remote');
   assert.equal(get(memory, 'inspection'), 'ok');
-  assert.equal(get(memory, 'url'), 'https://memory.example.test');
+  assert.equal(get(memory, 'url'), 'https://<redacted-host>');
+  assert.equal(get(get(memory, 'endpoint'), 'host'), null);
+  assert.equal(get(get(memory, 'endpoint'), 'host_redacted'), true);
+  assert.equal(get(get(memory, 'endpoint'), 'scheme'), 'https');
+  assert.equal(get(get(memory, 'endpoint'), 'host_class'), 'public');
+  assert.equal(get(get(memory, 'endpoint'), 'port'), null);
   assert.deepEqual(get(memory, 'notes'), []);
 
   // Remote url alias
@@ -2079,12 +3689,16 @@ test('test_antigravity_inspection_covers_shapes_redaction_and_notes', () => {
   assert.equal(get(alias, 'transport'), 'remote');
   assert.equal(get(alias, 'inspection'), 'ok');
   assert.equal(get(alias, 'url'), 'https://docs.example.test');
+  assert.equal(get(get(alias, 'endpoint'), 'host'), 'docs.example.test');
+  assert.equal(get(get(alias, 'endpoint'), 'host_redacted'), false);
 
   // Both serverUrl and url: serverUrl wins with a note
   const both = get(entries, 'both_urls');
   assert.equal(get(both, 'transport'), 'remote');
   assert.equal(get(both, 'inspection'), 'ok');
-  assert.equal(get(both, 'url'), 'https://primary.example.test');
+  assert.equal(get(both, 'url'), 'https://<redacted-host>');
+  assert.equal(get(get(both, 'endpoint'), 'host'), null);
+  assert.equal(get(get(both, 'endpoint'), 'host_redacted'), true);
   assert.ok(
     (get(both, 'notes') as string[]).some(
       (n) => n.includes('serverUrl') && n.includes('url'),
@@ -2469,7 +4083,11 @@ test('test_antigravity_source_literal_header_never_yields_bearer_ref', () => {
   assert.equal(get(claudeAct, 'action'), 'add');
   assert.deepEqual(toPlain(get(claudeAct, 'entry')), {
     type: 'http',
-    url: 'https://ref.example.test/mcp',
+    url: '<source_ref:antigravity/ref_literal>',
+  });
+  assert.deepEqual(toPlain(get(claudeAct, 'source_ref')), {
+    client: 'antigravity',
+    registration: 'ref_literal',
   });
   assert.ok(
     (get(claudeAct, 'untranslated') as string[]).some((item) =>
