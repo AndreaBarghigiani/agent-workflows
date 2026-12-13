@@ -51,6 +51,8 @@ import {
   reference_block,
   remove_legacy_worktree_block,
   repair_command,
+  retired_memory_links,
+  retired_skill_entries,
   shlexQuote,
   third_party_skills,
   third_party_skills_text,
@@ -758,6 +760,173 @@ function treeCarriesUpdatePlan(
 }
 
 /**
+ * Entry points whose transitive local runtime inputs decide whether the
+ * running pin's installer and memory setup are the same implementation
+ * the adopted target will run. `mcp_configure.ts` is a memory seed even
+ * though `memory_connections.ts` reaches it through a deferred require.
+ * Comparing Git objects never executes target code; a difference makes
+ * the corresponding cross-revision preview unsupported instead of wrong.
+ */
+const INSTALL_GENERATOR_SEEDS = ['scripts/install.ts'];
+const MEMORY_GENERATOR_SEEDS = [
+  'scripts/setup_memory.ts',
+  'scripts/memory_connections.ts',
+  'scripts/mcp_configure.ts',
+];
+
+type GeneratorSupport = 'same' | 'changed' | 'unavailable';
+
+/** Normalize a repository-relative POSIX path without touching the filesystem. */
+function repoNormalize(path: string): string {
+  const parts: string[] = [];
+  for (const part of path.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') parts.pop();
+    else parts.push(part);
+  }
+  return parts.join('/');
+}
+
+/** Resolve a relative module specifier to the repository path TypeScript/Node loads. */
+function resolveRepoImport(
+  specifier: string,
+  importer: string,
+  objects: Map<string, string>,
+): string {
+  const importerDirectory = importer.split('/').slice(0, -1).join('/');
+  const resolved = repoNormalize(
+    (importerDirectory === '' ? '' : `${importerDirectory}/`) + specifier,
+  );
+  if (/\.(?:ts|js|json|mjs|cjs)$/.test(specifier)) {
+    if (objects.has(resolved)) return resolved;
+    if (specifier.endsWith('.js')) {
+      const ts = resolved.slice(0, -3) + '.ts';
+      if (objects.has(ts)) return ts;
+    }
+    return resolved;
+  }
+  for (const candidate of [
+    `${resolved}.ts`,
+    `${resolved}.js`,
+    `${resolved}/index.ts`,
+    `${resolved}/index.js`,
+    resolved,
+  ]) {
+    if (objects.has(candidate)) return candidate;
+  }
+  return `${resolved}.ts`;
+}
+
+/** Relative imports in one TypeScript/JavaScript source, including type-only imports. */
+function relativeImports(text: string): string[] {
+  const found = new Set<string>();
+  for (const pattern of [
+    /(?:^|\n)\s*(?:import|export)\s+(?:[^'";]*?\s+from\s*)?['"](\.[^'"]+)['"]/g,
+    /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g,
+  ]) {
+    for (const match of text.matchAll(pattern)) found.add(match[1]);
+  }
+  return [...found];
+}
+
+/** Object IDs beneath `scripts` at one revision; null means the tree is unreadable. */
+function revisionScriptObjects(
+  run: (root: string, args: string[]) => GitResult,
+  resolvedSource: string,
+  sha: string,
+): Map<string, string> | null {
+  const listing = run(resolvedSource, [
+    'ls-tree',
+    '-r',
+    '-z',
+    sha,
+    '--',
+    'scripts',
+  ]);
+  if (listing.status !== 0) return null;
+  const objects = new Map<string, string>();
+  for (const record of listing.stdout.split('\0')) {
+    if (!record) continue;
+    const tab = record.indexOf('	');
+    if (tab < 0) continue;
+    const fields = pySplit(record.slice(0, tab));
+    if (fields.length === 3 && fields[1] === 'blob') {
+      objects.set(record.slice(tab + 1), fields[2]);
+    }
+  }
+  return objects;
+}
+
+/**
+ * Canonical object-identity signature for the local import closure of
+ * `seeds` at one revision. Missing files are data (an old revision may
+ * predate a module); an unreadable tree or blob is `null` so the caller
+ * marks the preview unavailable rather than comparing a partial truth.
+ */
+function revisionDependencySignature(
+  run: (root: string, args: string[]) => GitResult,
+  resolvedSource: string,
+  sha: string,
+  seeds: string[],
+): string | null {
+  const objects = revisionScriptObjects(run, resolvedSource, sha);
+  if (objects === null) return null;
+  const entries = new Map<string, string>();
+  const queue = seeds.map(repoNormalize);
+  while (queue.length) {
+    const path = repoNormalize(queue.shift() as string);
+    if (entries.has(path)) continue;
+    const oid = objects.get(path);
+    if (oid === undefined) {
+      entries.set(path, 'missing');
+      continue;
+    }
+    entries.set(path, oid);
+    if (!/\.(?:ts|js)$/.test(path)) continue;
+    const blob = run(resolvedSource, ['cat-file', 'blob', oid]);
+    if (blob.status !== 0) return null;
+    for (const specifier of relativeImports(blob.stdout)) {
+      queue.push(resolveRepoImport(specifier, path, objects));
+    }
+  }
+  return [...entries.entries()]
+    .sort((a, b) => compareCodePoints(a[0], b[0]))
+    .map(([path, oid]) => `${path}\0${oid}`)
+    .join('\0');
+}
+
+/** Whether generator objects are identical between the running and destination revisions. */
+function generatorSupport(
+  run: (root: string, args: string[]) => GitResult,
+  resolvedSource: string,
+  runningSha: string | null,
+  destinationSha: string | null,
+  seeds: string[],
+): GeneratorSupport {
+  if (
+    runningSha === null ||
+    destinationSha === null ||
+    runningSha === destinationSha
+  ) {
+    return 'same';
+  }
+  const running = revisionDependencySignature(
+    run,
+    resolvedSource,
+    runningSha,
+    seeds,
+  );
+  const destination = revisionDependencySignature(
+    run,
+    resolvedSource,
+    destinationSha,
+    seeds,
+  );
+  if (running === null || destination === null) return 'unavailable';
+  return running === destination ? 'same' : 'changed';
+}
+
+/**
  * The toolkit a library commit ships — `toolkit()`'s contract read from
  * objects, not the worktree: the `.agents/skills/<name>/SKILL.md` set
  * classified installed vs reference-only by frontmatter, minus memory
@@ -939,6 +1108,65 @@ function isInspectionError(error: unknown): boolean {
   return INSPECTION_ERROR_NAMES.has(name);
 }
 
+/** Minimal fallback used when even path resolution cannot produce state. */
+function inspectionFallbackDocument(
+  source: string,
+  project: string,
+  error: unknown,
+): PlanDocument {
+  const message = error instanceof Error ? error.message : String(error);
+  let path: string | null = null;
+  try {
+    const resolvedSource = pyResolve(source);
+    const resolvedProject = pyResolve(project);
+    if (
+      resolvedSource !== resolvedProject &&
+      inParents(resolvedSource, resolvedProject)
+    ) {
+      path = relative(resolvedProject, resolvedSource);
+    }
+  } catch {
+    // Keep the fallback document minimal.
+  }
+  return {
+    status: 'stop',
+    stops: [
+      {
+        code: 'inspection-error',
+        message:
+          'Could not complete the read-only inspection' +
+          (path === null ? '' : ` of pinned library ${path}`) +
+          `: ${message}`,
+      },
+    ],
+    owner_questions: [],
+    notes: [
+      'inspection edit preview is incomplete: the read-only inspection' +
+        ' stopped before it could enumerate consumer edits; an empty edits' +
+        ' list is not a verified clean plan',
+    ],
+    library: {
+      path,
+      index_pin: null,
+      committed_pin: null,
+      head: null,
+      branch: null,
+      dirty: null,
+      state: 'inspection-error',
+    },
+    pins: { old: null, new: null, old_name: null, new_name: null },
+    t3: { choice: null },
+    install: {
+      flags: [],
+      command: '',
+      check_command: '',
+      decisions: [],
+      edits: [],
+    },
+    follow_ups: [],
+  };
+}
+
 /**
  * Build the update plan for `project` against the pinned library at
  * `source`. Read-only: filesystem reads and `git` read commands only.
@@ -951,57 +1179,48 @@ export function plan(
   project: string,
   options: PlanOptions = {},
 ): PlanDocument {
+  let state: PlanState;
   try {
-    return buildPlan(source, project, options);
+    state = initialPlanState(source, project, options);
   } catch (error) {
     if (!isInspectionError(error)) throw error;
+    return inspectionFallbackDocument(source, project, error);
+  }
+
+  const recordInspection = (error: unknown): void => {
     const message = error instanceof Error ? error.message : String(error);
-    let path: string | null = null;
-    try {
-      const resolvedSource = pyResolve(source);
-      const resolvedProject = pyResolve(project);
-      if (
-        resolvedSource !== resolvedProject &&
-        inParents(resolvedSource, resolvedProject)
-      ) {
-        path = relative(resolvedProject, resolvedSource);
-      }
-    } catch {
-      // Keep the fallback document minimal.
+    if (!state.stops.some((stop) => stop.code === 'inspection-error')) {
+      state.stops.push({
+        code: 'inspection-error',
+        message:
+          'Could not complete the read-only inspection' +
+          (state.library.path === null
+            ? ''
+            : ` of pinned library ${state.library.path}`) +
+          `: ${message}`,
+      });
     }
-    return {
-      status: 'stop',
-      stops: [
-        {
-          code: 'inspection-error',
-          message:
-            'Could not complete the read-only inspection' +
-            (path === null ? '' : ` of pinned library ${path}`) +
-            `: ${message}`,
-        },
-      ],
-      owner_questions: [],
-      notes: [],
-      library: {
-        path,
-        index_pin: null,
-        committed_pin: null,
-        head: null,
-        branch: null,
-        dirty: null,
-        state: 'inspection-error',
-      },
-      pins: { old: null, new: null, old_name: null, new_name: null },
-      t3: { choice: null },
-      install: {
-        flags: [],
-        command: '',
-        check_command: '',
-        decisions: [],
-        edits: [],
-      },
-      follow_ups: [],
-    };
+    state.library.state = 'inspection-error';
+    markPreviewScope(
+      state,
+      'inspection edit preview is incomplete: the read-only inspection' +
+        ' stopped before completion; edits already listed are partial' +
+        ' evidence, not a verified clean plan',
+    );
+  };
+
+  try {
+    runPlanPhases(state);
+  } catch (error) {
+    if (!isInspectionError(error)) throw error;
+    recordInspection(error);
+  }
+  try {
+    return finishPlan(state);
+  } catch (error) {
+    if (!isInspectionError(error)) throw error;
+    recordInspection(error);
+    return documentFromState(state);
   }
 }
 
@@ -1042,6 +1261,12 @@ interface PlanState {
   codexManaged: boolean;
   destinationSha: string | null;
   destinationToolkit: TreeToolkit | null;
+  installGenerator: GeneratorSupport;
+  memoryGenerator: GeneratorSupport;
+  /** Canonical consumer entries the planned install is expected to retire. */
+  retirementRemovals: Set<string>;
+  /** Retired names whose destination behavior is unknown. */
+  retirementUnknown: Set<string>;
   claude: boolean;
   /** The `--claude-skills` owner question — kept so the conditional
    * mirror preflight can attach its outcome. */
@@ -1061,6 +1286,12 @@ function missingObjectsStop(state: PlanState, sha: string | null): void {
       ' could not fetch them — fetch the target into the library and' +
       ' rerun',
   });
+}
+
+/** Mark one preview scope incomplete once, without discarding edits already proven. */
+function markPreviewScope(state: PlanState, note: string): void {
+  state.editPreview = false;
+  if (!state.notes.includes(note)) state.notes.push(note);
 }
 
 /** Record one owner-reviewable edit without repeating a path/change pair. */
@@ -1097,6 +1328,14 @@ function phasePinAndLibrary(state: PlanState): void {
     state.stops,
   );
   state.library = library;
+  if (library.state === 'diverged') {
+    markPreviewScope(
+      state,
+      'library edit preview is incomplete: the pinned library checkout' +
+        ' diverged from the recorded pin, so consumer edits can only be' +
+        ' partial evidence until the pin state is reconciled',
+    );
+  }
   const rel = library.path;
   const agents = join(resolvedProject, 'AGENTS.md');
   if (isFile(agents)) {
@@ -1352,6 +1591,20 @@ function phaseToolkit(state: PlanState): void {
     state.project,
   );
   state.destinationSha = state.newPin ?? state.library.index_pin;
+  state.installGenerator = generatorSupport(
+    run,
+    resolvedSource,
+    state.library.head,
+    state.destinationSha,
+    INSTALL_GENERATOR_SEEDS,
+  );
+  state.memoryGenerator = generatorSupport(
+    run,
+    resolvedSource,
+    state.library.head,
+    state.destinationSha,
+    MEMORY_GENERATOR_SEEDS,
+  );
   if (state.destinationSha !== null && state.library.head !== null) {
     if (state.destinationSha === state.library.head) {
       // toolkit()/third_party_skills() refusals — a malformed
@@ -1388,6 +1641,19 @@ function phaseToolkit(state: PlanState): void {
 function phasePolicy(state: PlanState): void {
   const agents = join(state.project, 'AGENTS.md');
   if (state.agentsText !== null) {
+    if (state.installGenerator !== 'same') {
+      markPreviewScope(
+        state,
+        state.installGenerator === 'changed'
+          ? 'managed policy edit preview is unsupported across the running' +
+              ' and destination revisions: scripts/install.ts or its' +
+              ' runtime dependencies differ; target code is not executed,' +
+              ' so pin-only policy predictions are omitted'
+          : 'managed policy edit preview is unavailable: generator objects' +
+              ' for scripts/install.ts or its runtime dependencies cannot' +
+              ' be read in the pinned library',
+      );
+    }
     try {
       if (isSymlink(agents)) {
         throw new ValueError(
@@ -1421,11 +1687,11 @@ function phasePolicy(state: PlanState): void {
         ];
         updated = apply_policy_blocks(updated, [pointer], agents);
       }
-      if (updated !== state.agentsText) {
-        state.edits.push({
-          path: 'AGENTS.md',
-          change: 'update managed policy blocks',
-        });
+      if (
+        updated !== state.agentsText &&
+        state.installGenerator === 'same'
+      ) {
+        addPlanEdit(state, 'AGENTS.md', 'update managed policy blocks');
       }
     } catch (error) {
       if (!(error instanceof ValueError)) throw error;
@@ -1556,10 +1822,26 @@ function phaseInstallFlags(state: PlanState): void {
         message: claudeImportError,
       });
     } else if (claudeImport !== null && claudeImport[2] !== claudeImport[1]) {
-      state.edits.push({
-        path: relative(resolvedProject, claudeImport[0]),
-        change: 'add @AGENTS.md import',
-      });
+      if (state.installGenerator === 'same') {
+        addPlanEdit(
+          state,
+          relative(resolvedProject, claudeImport[0]),
+          'add @AGENTS.md import',
+        );
+      } else {
+        markPreviewScope(
+          state,
+          state.installGenerator === 'changed'
+            ? 'Claude instruction edit preview is unsupported across the' +
+                ' running and destination revisions: scripts/install.ts or' +
+                ' its runtime dependencies differ; target code is not' +
+                ' executed, so pin-only CLAUDE.md import predictions are' +
+                ' omitted'
+            : 'Claude instruction edit preview is unavailable: generator' +
+                ' objects for scripts/install.ts or its runtime' +
+                ' dependencies cannot be read in the pinned library',
+        );
+      }
     }
   } else {
     const question: PlanStop = {
@@ -1685,6 +1967,106 @@ function managedLinkState(
     ];
   }
   return [status, null];
+}
+
+/** Canonical identity for a consumer entry, matching install's duplicate folding. */
+function entryIdentity(entry: string): string {
+  return join(pyResolve(dirname(entry)), basename(entry));
+}
+
+/**
+ * Retirement phase: reuse install's exported ownership classifiers without
+ * writing. At the running revision their filesystem probe is already the
+ * install-time truth. For a pre-adoption target, only the existence probe
+ * changes: whether `.agents/skills/<name>` will exist in the destination
+ * tree. Exact-copy ownership still comes from install's recorded hashes.
+ */
+function phaseRetirement(state: PlanState): void {
+  const { run } = state;
+  const resolvedSource = state.source;
+  const resolvedProject = state.project;
+  const directories = [
+    join(resolvedProject, '.agents/skills'),
+    join(resolvedProject, CLAUDE_SKILLS),
+  ];
+  const retiredNames = [
+    ...RETIRED_MEMORY_SKILLS,
+    ...Object.keys(RETIRED_TOOLKIT_SKILLS),
+  ];
+  if (state.installGenerator !== 'same') {
+    for (const name of retiredNames) state.retirementUnknown.add(name);
+    markPreviewScope(
+      state,
+      state.installGenerator === 'changed'
+        ? 'retirement edit preview is unsupported across the running and' +
+            ' destination revisions: scripts/install.ts or its runtime' +
+            ' dependencies differ; target code is not executed, so' +
+            ' retirement predictions are omitted'
+        : 'retirement edit preview is unavailable: generator objects for' +
+            ' scripts/install.ts or its runtime dependencies cannot be read' +
+            ' in the pinned library',
+    );
+    return;
+  }
+
+  const crossRevision =
+    state.destinationSha !== null &&
+    state.library.head !== null &&
+    state.destinationSha !== state.library.head;
+  const targetExists = new Map<string, boolean>();
+  const unreadableNames: string[] = [];
+  let options: { targetExists?: (name: string) => boolean } = {};
+  if (crossRevision) {
+    for (const name of retiredNames) {
+      const entry = treeEntry(
+        run,
+        resolvedSource,
+        state.destinationSha as string,
+        `.agents/skills/${name}`,
+      );
+      if (entry === null) unreadableNames.push(name);
+      else targetExists.set(name, entry);
+    }
+    options = {
+      targetExists: (name: string) => targetExists.get(name) ?? true,
+    };
+  }
+  if (unreadableNames.length) {
+    for (const name of unreadableNames) state.retirementUnknown.add(name);
+    markPreviewScope(
+      state,
+      'retired-link removal preview is incomplete: destination tree' +
+        ` entries for ${unreadableNames.join(', ')} cannot be read;` +
+        ' exact-copy removals already listed remain known',
+    );
+  }
+
+  const memoryRetired = retired_memory_links(
+    resolvedSource,
+    resolvedProject,
+    directories,
+    options,
+  );
+  const [toolkitRetired] = retired_skill_entries(
+    resolvedSource,
+    resolvedProject,
+    directories,
+    options,
+  );
+  for (const entry of memoryRetired) {
+    state.retirementRemovals.add(entryIdentity(entry));
+    addPlanEdit(state, entry, 'remove retired memory skill link');
+  }
+  for (const entry of toolkitRetired) {
+    state.retirementRemovals.add(entryIdentity(entry));
+    addPlanEdit(
+      state,
+      entry,
+      isSymlink(entry)
+        ? 'remove retired toolkit-owned link'
+        : 'remove retired toolkit-owned copy',
+    );
+  }
 }
 
 /**
@@ -1847,14 +2229,21 @@ function phaseLinkPreflight(state: PlanState): void {
           resolvedLink = null;
         }
         // A retired name exempts only the link install itself retires —
-        // a broken link resolving to the retired path inside the
-        // library. A live link at a retired name faces the same review
-        // as any other stale link.
+        // one resolving to the retired path inside the library and
+        // broken in the destination revision. When that destination
+        // probe is unavailable the stale-link verdict is unknown too;
+        // the scoped retirement note marks the preview incomplete. A
+        // live link at a retired name that the destination still ships
+        // faces the same review as any other stale link.
         if (
           resolvedLink !== null &&
           retiredNames.has(entry) &&
-          !existsSync(link) &&
-          resolvedLink === join(skillRoot, entry)
+          resolvedLink === join(skillRoot, entry) &&
+          (
+            !existsSync(link) ||
+            state.retirementRemovals.has(entryIdentity(link)) ||
+            state.retirementUnknown.has(entry)
+          )
         ) {
           continue;
         }
@@ -2114,6 +2503,20 @@ function phaseMemory(state: PlanState): void {
   const library = state.library;
   const rel = library.path;
   if (state.memoryChoice !== 'enabled') return;
+  if (state.memoryGenerator !== 'same') {
+    markPreviewScope(
+      state,
+      state.memoryGenerator === 'changed'
+        ? 'memory setup edit preview is unsupported across the running' +
+            ' and destination revisions: scripts/setup_memory.ts or its' +
+            ' runtime dependencies differ; target code is not executed,' +
+            ' so pin-only memory policy, routing, connection and' +
+            ' memory-link predictions are omitted'
+        : 'memory setup edit preview is unavailable: generator objects' +
+            ' for scripts/setup_memory.ts or its runtime dependencies' +
+            ' cannot be read in the pinned library',
+    );
+  }
   if (rel !== '.agent-workflows' || !isFile(join(resolvedProject, 'AGENTS.md'))) {
     state.stops.push({
       code: 'memory-path',
@@ -2214,10 +2617,20 @@ function phaseMemory(state: PlanState): void {
   } catch (error) {
     if (!(error instanceof ValueError)) throw error;
     memoryRefusal = true;
+    const message = (error as Error).message;
     state.stops.push({
       code: 'memory-review',
-      message: (error as Error).message,
+      message,
     });
+    if (message.includes('machine connection profile')) {
+      markPreviewScope(
+        state,
+        'memory connection edit preview is incomplete: the machine' +
+          ' connection profile cannot be used, so connection file and' +
+          ' ownership edits are unavailable; the update never creates' +
+          ' credentials',
+      );
+    }
   }
   if (memoryTreeUnreadable && state.destinationSha !== null) {
     missingObjectsStop(state, state.destinationSha);
@@ -2280,7 +2693,7 @@ function phaseMemory(state: PlanState): void {
     }
   }
   if (memoryRefusal || memoryPre === null) return;
-  addMemoryEdits(state, memoryPre);
+  if (state.memoryGenerator === 'same') addMemoryEdits(state, memoryPre);
   const memoryFlags: string[] = [];
   if (state.claude) memoryFlags.push('--claude-skills');
   // Without established sharing intent, the missing ignore line is an
@@ -2324,6 +2737,13 @@ function phaseMemory(state: PlanState): void {
         ' reconciliation',
     );
     if (memoryPre.missingProfileError !== null) {
+      markPreviewScope(
+        state,
+        'memory connection edit preview is incomplete: the machine' +
+          ' connection profile is absent, so connection file and' +
+          ' ownership edits are unavailable; the update never creates' +
+          ' credentials',
+      );
       state.ownerQuestions.push({
         code: 'memory-connection-profile',
         message:
@@ -2405,12 +2825,12 @@ function phaseFollowUps(state: PlanState): void {
   }
 }
 
-function buildPlan(
+function initialPlanState(
   source: string,
   project: string,
-  options: PlanOptions = {},
-): PlanDocument {
-  const state: PlanState = {
+  options: PlanOptions,
+): PlanState {
+  return {
     source: pyResolve(source),
     project: pyResolve(project),
     run: options.runGitImpl ?? runPlanGit,
@@ -2445,30 +2865,32 @@ function buildPlan(
     codexManaged: false,
     destinationSha: null,
     destinationToolkit: null,
+    installGenerator: 'same',
+    memoryGenerator: 'same',
+    retirementRemovals: new Set<string>(),
+    retirementUnknown: new Set<string>(),
     claude: false,
     claudeQuestion: null,
     cutover: null,
     command: '',
     checkCommand: '',
   };
+}
+
+function runPlanPhases(state: PlanState): void {
   phasePinAndLibrary(state);
   phaseCapabilities(state);
   phaseToolkit(state);
   phasePolicy(state);
   phaseInstallFlags(state);
+  phaseRetirement(state);
   phaseLinkPreflight(state);
   phaseT3(state);
   phaseMemory(state);
   phaseFollowUps(state);
-  if (!state.editPreview) {
-    state.edits.length = 0;
-    state.notes.push(
-      'install edit preview is unavailable; an empty edits list is not' +
-        ' a verified clean plan',
-    );
-  }
-  const mcpNotice = antigravitySetupNotice(state.project);
-  if (mcpNotice !== null) state.notes.push(mcpNotice);
+}
+
+function documentFromState(state: PlanState): PlanDocument {
   return {
     status: state.stops.length === 0 ? 'ready' : 'stop',
     stops: state.stops,
@@ -2486,6 +2908,19 @@ function buildPlan(
     },
     follow_ups: state.followUps,
   };
+}
+
+function finishPlan(state: PlanState): PlanDocument {
+  if (!state.editPreview) {
+    const note =
+      'install edit preview is unavailable or incomplete; listed edits' +
+      ' are known only within their scopes, and an empty edits list is' +
+      ' not a verified clean plan';
+    if (!state.notes.includes(note)) state.notes.push(note);
+  }
+  const mcpNotice = antigravitySetupNotice(state.project);
+  if (mcpNotice !== null) state.notes.push(mcpNotice);
+  return documentFromState(state);
 }
 
 // --- Rendering -------------------------------------------------------------------
