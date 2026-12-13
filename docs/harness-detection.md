@@ -151,7 +151,16 @@ was not imported correctly in two probe attempts. The user probes are
 `~/.windsurf/acp/registry.json`, `~/.windsurf-next/acp/registry.json` and
 `~/.t3/userdata/providers/acpRegistry_devin`; macOS additionally probes
 `~/Library/Application Support/Devin`. User MCP files are documented locations
-and were not tested by the throwaway-project probe.
+and were not tested by the throwaway-project probe. Unlike Devin's own
+`<xdg>/devin/...` user files, the documented OpenCode and Zed user import
+locations are probed literally as `~/.config/opencode/opencode.json` and
+`~/.config/zed/settings.json` (matching Devin's documentation); behavior under
+a custom `$XDG_CONFIG_HOME` directory is untested.
+
+Project probes are exact locations under the selected `--root`; the probe does
+not walk upward or scan descendant directories. An `exists: false` result at
+`--root` therefore does not rule out ancestor or nested `.devin/` MCP files
+that Devin may discover from another working directory.
 
 Only Devin-specific evidence counts as a Devin installation: the executable,
 `.devin/mcp_config.json`, `.devin/mcp_config.local.json`, `.devin/config.json`,

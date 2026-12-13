@@ -87,6 +87,7 @@ are therefore never `observed` in this test.
 | Servers exposed by T3 over ACP | **Observed** (previously, not by the macOS probe) | A fresh Linux Devin ACP session using Devin CLI 3000.11.234 and T3 0.1.7 listed the configured Basic Memory server and tools without Devin-side configuration; see the memory evidence below. |
 | `.devin/mcp_config.local.json` | **Observed** | Native `ping` call succeeded with a distinct probe server and matching run ID. |
 | `.devin/mcp_config.json` | **Observed** | Native `ping` call succeeded with a distinct probe server and matching run ID. |
+| Ancestor and nested `.devin/mcp_config.json` / `.devin/mcp_config.local.json` files | **Documented, not tested** | [Configuration Precedence](https://docs.devin.ai/cli/reference/configuration/global-vs-local) documents these project MCP files as discovered by walking up from `cwd` and includes nested `.devin/` directories (such as in a monorepo) in that discovery scope; the throwaway-project probes covered only direct files at the selected project root. |
 | `.mcp.json` (Claude project import) | **Observed** | Native `ping` call succeeded with a distinct probe server and matching run ID. |
 | `.cursor/mcp.json` (Cursor import) | **Observed** | Native `ping` call succeeded with a distinct probe server and matching run ID. |
 | `.claude/settings.json` and `.claude/settings.local.json` | **Observed** | A top-level `mcpServers` entry in each file produced a native `ping` call with a distinct probe server and matching run ID. |
@@ -101,6 +102,10 @@ are therefore never `observed` in this test.
 | Legacy `mcpServers` in `~/.config/devin/config.json` (`%APPDATA%\devin\config.json` on Windows) | **Documented migration input, not tested** | [Configuration Precedence](https://docs.devin.ai/cli/reference/configuration/global-vs-local) says pre-v3000.3 entries in `config.json` files are migrated automatically on startup. |
 | Runtime `--config <path>` interaction with MCP files | **Unverified** | The CLI help and command reference name a configuration-file override, but the documentation does not define how that override interacts with dedicated `mcp_config` discovery; it was not probed. |
 | Devin Cloud, team/enterprise MCP, and plugin-bundled MCP servers | **Documented, not tested** | [Configuration Import](https://docs.devin.ai/cli/reference/configuration/read-config-from) describes cloud-provided MCP servers and plugins. [Plugins](https://docs.devin.ai/cli/extensibility/plugins/overview) can declare MCP servers, can be installed locally or through cloud/user manifests, and can be required by a repository's `.devin/config.json`; enterprise restrictions and plugin activation were not exercised. |
+
+For the OpenCode and Zed user import rows above, Devin's documented paths are
+literal `~/.config/...` locations, unlike Devin's own `<xdg>/devin/...` user
+files; behavior under a custom `$XDG_CONFIG_HOME` directory is untested.
 
 Precedence among T3-provided servers, Devin's own scopes, imports, cloud
 configuration, and plugin-bundled servers is deliberately out of scope here;
