@@ -3091,6 +3091,11 @@ describe('FollowUpTests', () => {
     const none = plan();
     assert.equal(none.t3.choice, null);
     assert.match(updatePlan.renderText(none), /t3: no recorded choice/);
+    assert.ok(
+      !none.follow_ups.some((entry) =>
+        entry.commands[0].includes('--registration-evidence'),
+      ),
+    );
     writeT3Config({ routing_source: null });
     const enabled = plan();
     assert.equal(enabled.t3.choice, 'enabled');
@@ -3101,6 +3106,37 @@ describe('FollowUpTests', () => {
     const declined = plan();
     assert.equal(declined.t3.choice, 'declined');
     assert.match(updatePlan.renderText(declined), /t3: declined/);
+    assert.ok(
+      !declined.follow_ups.some((entry) =>
+        entry.commands[0].includes('--registration-evidence'),
+      ),
+    );
+  });
+
+  test('test_t3_enabled_adds_registration_confirmation_followup', () => {
+    writeT3Config({ routing_source: null });
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    const registration = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('--registration-evidence'),
+    );
+    assert.ok(registration, 'expected a registration follow-up');
+    assert.deepEqual(registration.commands, [
+      'node .agent-workflows/bin/agent-workflows.ts t3_readiness' +
+        ' --project . --check --registration-evidence' +
+        ' captured-t3-actions.json',
+    ]);
+    assert.equal(registration.when, 'after the owner commits the pin');
+    assert.ok(
+      registration.reason.includes('capture the project') &&
+        registration.reason.includes('effective action list') &&
+        registration.reason.includes('Import from t3.json'),
+      registration.reason,
+    );
+    assert.match(
+      updatePlan.renderText(document),
+      /--registration-evidence captured-t3-actions\.json/,
+    );
   });
 
   test('test_t3_enabled_and_memory_enabled_adds_routing_source_check', () => {
@@ -3119,6 +3155,7 @@ describe('FollowUpTests', () => {
     const kinds = followUpKinds(document);
     assert.deepEqual(kinds, [
       'setup_memory',
+      't3_readiness',
       't3_readiness',
       'memory_preflight',
     ]);

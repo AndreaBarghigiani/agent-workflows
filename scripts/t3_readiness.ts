@@ -102,6 +102,7 @@ const LEGACY_SET = new Set([...REQUIRED, 'skills']);
 // hold the tracked copy. Matches the established consumer convention: a
 // Markdown copy of the generated routing outside the generated directory.
 export const RELOCATED_ROUTING_SOURCE = '.agents/memory-routing.md';
+const GENERATED_ROUTING = '.agents/memory/config.md';
 const RESERVED_ROUTING_PATHS = new Set([
   '.agents/memory/config.md',     // the generated routing destination itself
   '.agents/memory/config.toml',   // the reviewed routing input
@@ -1025,6 +1026,10 @@ async function prerequisites(
       dictGet(data, 'memory') as Dict,
       'routing_source',
     ) as string | null;
+    if (sourceName === null) {
+      const problem = nullGeneratedRoutingProblem(root);
+      if (problem !== null) throw new ValueError(problem);
+    }
     let content: Buffer | null = null;
     if (sourceName !== null) {
       const source = safe_path(root, sourceName, { allowMissing: true });
@@ -1503,6 +1508,158 @@ export async function check_action(
   }
 }
 
+// --- Offline registration evidence ------------------------------------------------
+
+/**
+ * Read the captured effective T3 action list. The evidence contract is a
+ * JSON array of action objects; each object must carry nonempty string
+ * `name` and `command` fields. Other captured fields, notably `id`, are
+ * ignored. Shape and parse failures are input errors: they never count as
+ * evidence that the action is present or absent.
+ */
+export function read_registration_evidence(path: string): Dict[] {
+  let text: string;
+  try {
+    text = readTextErrno(path);
+  } catch (error) {
+    if (isValueOrOSError(error)) {
+      throw new ValueError(
+        `Invalid registration evidence: cannot read the file: ` +
+          errorText(error),
+      );
+    }
+    throw error;
+  }
+  const decode = jsonLoadsError(text);
+  if (decode !== null) {
+    throw new ValueError(
+      `Invalid registration evidence: malformed JSON: ` +
+        jsonLoadsErrorMessage(text, decode),
+    );
+  }
+  const parsed = pyJsonLoads(text);
+  const shape =
+    'a JSON array of action objects with nonempty string name and' +
+    ' command fields';
+  if (!Array.isArray(parsed)) {
+    throw new ValueError(`Invalid registration evidence: expected ${shape}`);
+  }
+  const entries: Dict[] = [];
+  for (const [index, item] of parsed.entries()) {
+    if (!isDict(item)) {
+      throw new ValueError(
+        `Invalid registration evidence: entry at index ${index} must be` +
+          ' an object',
+      );
+    }
+    for (const field of ['name', 'command']) {
+      const value = dictGet(item, field);
+      if (typeof value !== 'string' || pyStrip(value) === '') {
+        throw new ValueError(
+          `Invalid registration evidence: entry at index ${index} needs` +
+            ` a nonempty string ${field} field`,
+        );
+      }
+    }
+    entries.push(item);
+  }
+  return entries;
+}
+
+/** The command the locally generated managed action currently carries. */
+function expectedRegistrationCommand(root: string): string {
+  const expected = action();
+  let command = dictGet(expected, 'command') as string;
+  const path = safe_path(root, 't3.json', { allowMissing: true });
+  if (!isFile(path)) return command;
+  try {
+    const data = jsonLoadsBytes(tryFs(() => readFileSync(path)));
+    if (!isDict(data)) return command;
+    const scripts = dictGetOr(data, 'scripts', []);
+    if (!Array.isArray(scripts)) return command;
+    for (const item of scripts) {
+      if (!isDict(item)) continue;
+      if (dictGetOr(item, 'id', null) !== ACTION_ID) continue;
+      const candidate = dictGet(item, 'command');
+      if (typeof candidate === 'string' && pyStrip(candidate) !== '') {
+        command = candidate;
+      }
+    }
+  } catch {
+    // `check_action` is responsible for reporting an unreadable or invalid
+    // managed file; registration matching falls back to the generated
+    // command rather than inventing another input error.
+  }
+  return command;
+}
+
+/**
+ * Offline registration verdict for `--check`. T3 import derives its own
+ * ID, so IDs are never compared. A correct command proves the effective
+ * behavior even when the captured name differs; a matching name with a
+ * different command is stale evidence, not registration.
+ */
+export function registration_report(
+  root: string,
+  evidencePath?: string,
+): string {
+  if (evidencePath === undefined) {
+    return (
+      'WARNING: T3 action registration: unverified; no registration' +
+      ' evidence supplied. Next step: capture the project\'s effective' +
+      ' action list with T3 tools as a JSON array file, then rerun this' +
+      ' check with --registration-evidence <file>; if it reports missing,' +
+      ' import the action in T3 project settings (Actions -> Import' +
+      ' scripts -> Import from t3.json)'
+    );
+  }
+  const entries = read_registration_evidence(evidencePath);
+  const expected = action();
+  const expectedName = dictGet(expected, 'name') as string;
+  const expectedCommand = expectedRegistrationCommand(root);
+  const sameName = (item: Dict): boolean =>
+    pyCasefold(pyStrip(dictGet(item, 'name') as string)) ===
+    pyCasefold(pyStrip(expectedName));
+  const sameCommand = (item: Dict): boolean =>
+    pyStrip(dictGet(item, 'command') as string) === pyStrip(expectedCommand);
+  const commandMatches = entries.filter(sameCommand);
+  if (commandMatches.length) {
+    const basis = commandMatches.some(sameName)
+      ? 'name and command'
+      : 'command';
+    return (
+      `T3 action registration: registered (matched by ${basis};` +
+      ' IDs are not compared)'
+    );
+  }
+  const nameMatches = entries.filter(sameName);
+  const retiredCommand = (item: Dict): boolean =>
+    pyStrip(dictGet(item, 'command') as string) === `python3 ${BOOTSTRAP}`;
+  let detail: string;
+  if (nameMatches.length) {
+    detail = nameMatches.some(retiredCommand)
+      ? 'the captured list contains the managed action name on the' +
+        ' retired launcher command, so that registration is stale'
+      : 'the captured list contains the managed action name with a' +
+        ' different command, so that registration is stale';
+  } else if (entries.some(retiredCommand)) {
+    detail =
+      'the captured list contains a retired launcher command and no' +
+      ' current matching action, so that registration is stale';
+  } else {
+    detail =
+      'no captured action matches the managed action name or current' +
+      ' command';
+  }
+  throw new ValueError(
+    `T3 action registration: missing — ${detail}. Import step: open` +
+      ' T3 project settings -> Actions -> Import scripts -> Import from' +
+      ' t3.json and select Agent workflows checkout readiness; then' +
+      ' capture the effective action list and rerun --check with' +
+      ' --registration-evidence',
+  );
+}
+
 function create_missing(root: string, writes: WriteEntry[]): void {
   for (const [dest, kind, content] of writes) {
     const rel = relative(root, dest);
@@ -1629,6 +1786,105 @@ export function source_must_move(root: string, source: string[]): boolean {
   return result.status !== 1;
 }
 
+function gitDiffClean(root: string, args: string[]): boolean {
+  const result = runGit(root, args);
+  if (result.status === 0) return true;
+  if (result.status === 1) return false;
+  throw new ValueError(
+    pyStrip(result.stderr) || `git ${args.join(' ')} failed`,
+  );
+}
+
+/**
+ * Whether a null routing source can propagate the generated routing to a
+ * fresh worktree. The generated file itself is the tracked copy in that
+ * configuration, so it must be unignored, committed in HEAD, and clean in
+ * both the index and the working tree. Content equivalence with the
+ * reviewed routing input is checked separately by routing_source_status:
+ * prepare/check cannot require `.agents/memory/config.toml`, which is
+ * intentionally absent from fresh worktrees.
+ */
+function nullGeneratedRoutingProblem(root: string): string | null {
+  const target = safe_path(root, GENERATED_ROUTING, { allowMissing: true });
+  const remedy =
+    'make it unignored, tracked in HEAD and clean in the index and' +
+    ' working tree, or declare a reviewed non-secret memory.routing_source';
+  if (!existsSync(target)) {
+    return (
+      `Generated routing ${GENERATED_ROUTING} is missing and` +
+      ' memory.routing_source is null; restore it in the main checkout' +
+      ` with setup_memory, then ${remedy}`
+    );
+  }
+  if (!isFile(target)) {
+    return (
+      `Generated routing ${GENERATED_ROUTING} is not a file; preserve` +
+      ` and review it, then ${remedy}`
+    );
+  }
+  const ignored = runGit(root, [
+    'check-ignore',
+    '-q',
+    '--no-index',
+    '--',
+    GENERATED_ROUTING,
+  ]);
+  if (ignored.status === 0) {
+    return (
+      `Generated routing ${GENERATED_ROUTING} is ignored while` +
+      ` memory.routing_source is null; ${remedy}`
+    );
+  }
+  if (ignored.status !== 1) {
+    throw new ValueError(
+      pyStrip(ignored.stderr) || 'git check-ignore failed',
+    );
+  }
+  const inHead = runGit(root, [
+    'cat-file',
+    '-e',
+    `HEAD:${GENERATED_ROUTING}`,
+  ]).status === 0;
+  if (!inHead) {
+    const inIndex = runGit(root, [
+      'ls-files',
+      '--error-unmatch',
+      '--',
+      GENERATED_ROUTING,
+    ]).status === 0;
+    return (
+      `Generated routing ${GENERATED_ROUTING} is ` +
+      (inIndex
+        ? 'staged but not committed in HEAD'
+        : 'untracked') +
+      ` while memory.routing_source is null; ${remedy}`
+    );
+  }
+  const worktreeClean = gitDiffClean(root, [
+    'diff',
+    '--quiet',
+    '--',
+    GENERATED_ROUTING,
+  ]);
+  const indexClean = gitDiffClean(root, [
+    'diff',
+    '--cached',
+    '--quiet',
+    'HEAD',
+    '--',
+    GENERATED_ROUTING,
+  ]);
+  if (!worktreeClean || !indexClean) {
+    return (
+      `Generated routing ${GENERATED_ROUTING} differs from HEAD in the` +
+      ' index or working tree; commit the current generated routing or' +
+      ' restore the committed bytes before relying on a null' +
+      ' memory.routing_source'
+    );
+  }
+  return null;
+}
+
 export async function routing_source_status(
   root: string,
 ): Promise<string[]> {
@@ -1662,6 +1918,14 @@ export async function routing_source_status(
       'Basic Memory is not enabled in the recorded choice;' +
         ' routing-source check not applicable',
     ];
+  }
+  const sourceName = dictGet(
+    dictGet(data, 'memory') as Dict,
+    'routing_source',
+  ) as string | null;
+  if (sourceName === null) {
+    const problem = nullGeneratedRoutingProblem(resolved);
+    if (problem !== null) throw new ValueError(problem);
   }
   const reconcile = (
     install.repair_command as (
@@ -1700,24 +1964,21 @@ export async function routing_source_status(
   if (state === 'customized') {
     throw new ValueError(
       'Generated routing .agents/memory/config.md is customized;' +
-        ' preserve and review an explicit edit before reconciling the' +
-        ' recorded source',
+        ' preserve and review an explicit edit ' +
+        (sourceName === null
+          ? 'before relying on a null memory.routing_source'
+          : 'before reconciling the recorded source'),
     );
   }
   const generated = tryFs(() =>
     readFileSync(safe_path(resolved, '.agents/memory/config.md')),
   );
-  const sourceName = dictGet(
-    dictGet(data, 'memory') as Dict,
-    'routing_source',
-  ) as string | null;
   if (sourceName === null) {
-    throw new ValueError(
-      `memory.routing_source is null in ${CONFIG}; fresh checkouts` +
-        ' cannot restore .agents/memory/config.md. Declaring a reviewed' +
-        ' non-secret routing_source is an explicit setup choice (see' +
-        ' docs/t3-checkout-readiness.md), never implicit reconciliation',
-    );
+    return [
+      `Generated routing ${GENERATED_ROUTING} is tracked in HEAD, clean` +
+        ' and current; null memory.routing_source needs no separate' +
+        ' routing source',
+    ];
   }
   const source = safe_path(resolved, sourceName, { allowMissing: true });
   if (existsSync(source) && !isFile(source)) {
@@ -2019,7 +2280,8 @@ const PROG = 'agent-workflows.ts t3_readiness';
 const USAGE =
   `usage: ${PROG} [-h] --project PROJECT\n` +
   '                       (--check | --prepare | --configure-action | --record-choice {enabled,declined} | --check-routing-source | --reconcile-routing-source)\n' +
-  '                       [--config-file CONFIG_FILE] [--replace-choice]';
+  '                       [--config-file CONFIG_FILE] [--replace-choice]\n' +
+  '                       [--registration-evidence REGISTRATION_EVIDENCE]';
 
 const HELP_TEXT =
   `${USAGE}\n` +
@@ -2037,7 +2299,8 @@ const HELP_TEXT =
   '  --check-routing-source\n' +
   '  --reconcile-routing-source\n' +
   '  --config-file CONFIG_FILE\n' +
-  '  --replace-choice\n';
+  '  --replace-choice\n' +
+  '  --registration-evidence REGISTRATION_EVIDENCE\n';
 
 /** Raised to unwind `parser.error`/`--help` through `main`. */
 class ExitError extends Error {
@@ -2065,7 +2328,8 @@ interface OptionSpec {
     | 'check_routing_source'
     | 'reconcile_routing_source'
     | 'config_file'
-    | 'replace_choice';
+    | 'replace_choice'
+    | 'registration_evidence';
   takesValue: boolean;
   mutex: boolean;
 }
@@ -2104,6 +2368,12 @@ const OPTIONS: OptionSpec[] = [
     names: ['--replace-choice'],
     dest: 'replace_choice',
     takesValue: false,
+    mutex: false,
+  },
+  {
+    names: ['--registration-evidence'],
+    dest: 'registration_evidence',
+    takesValue: true,
     mutex: false,
   },
 ];
@@ -2274,6 +2544,12 @@ async function runMain(argv: string[]): Promise<number> {
     if (values.replace_choice === true && values.record_choice === undefined) {
       throw new ValueError('--replace-choice requires --record-choice');
     }
+    if (
+      values.registration_evidence !== undefined &&
+      values.check !== true
+    ) {
+      throw new ValueError('--registration-evidence requires --check');
+    }
     if (values.record_choice !== undefined) {
       await record_choice(
         root,
@@ -2306,10 +2582,18 @@ async function runMain(argv: string[]): Promise<number> {
         console.log(message);
       }
     } else {
-      for (const message of await assess(root)) {
+      const messages = await assess(root);
+      await check_action(root);
+      for (const message of messages) {
         console.log(message);
       }
-      await check_action(root);
+      console.log('Local readiness: ready');
+      console.log(
+        registration_report(
+          root,
+          values.registration_evidence as string | undefined,
+        ),
+      );
     }
     return 0;
   } catch (error) {

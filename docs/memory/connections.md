@@ -37,9 +37,10 @@ authorized procedure in the
   value, and an endpoint with embedded credentials (userinfo) is rejected.
 - **A selection that survives worktrees.** The reviewed client selection is
   embedded in the generated `.agents/memory/config.md` as a comment marker;
-  the T3 routing-source copy carries it to every worktree — as long as the
-  tracked routing source is reconciled and committed **after** opting in
-  (see [Keeping worktrees current](#keeping-worktrees-current)).
+  tracked routing carries it to every worktree — either the explicit T3
+  routing-source copy or, in the shared-routing null model, that generated
+  file itself — as long as the tracked routing is refreshed and committed
+  **after** opting in (see [Keeping worktrees current](#keeping-worktrees-current)).
 - **Ownership, not shape.** The helper records the entries it generated in a
   git-ignored `.agents/memory/connections.json` inside each checkout. Only a
   recorded entry is regenerated on a profile change; a hand-written or
@@ -191,12 +192,15 @@ setup action.
 
 ## Keeping worktrees current
 
-A worktree receives the connection selection only through the **tracked**
-routing source that T3 readiness restores from — the marker lives in the
-ignored generated `config.md`, and `config.toml`, the ownership record and
-the rendered client files are all ignored too. So after opting in (or
-changing the selection), reconcile and commit the tracked source **before**
-creating worktrees:
+A worktree receives the connection selection only through **tracked**
+routing. In the default ignored-memory model the marker lives in the ignored
+generated `config.md`, and T3 readiness restores it from the tracked explicit
+routing source; `config.toml`, the ownership record and the rendered client
+files are ignored too. In the shared-routing null model the generated
+`config.md` itself is tracked and already present. So after opting in (or
+changing the selection), refresh the generated routing, then reconcile and
+commit the explicit source or commit the generated file for a null source —
+in both cases together with `.gitignore` — **before** creating worktrees:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . --reconcile-routing-source
@@ -204,21 +208,28 @@ git add <routing-source-path> .gitignore
 git commit -m "sync memory routing source with connection opt-in"
 ```
 
+The reconcile command applies only to an explicit source. For
+`memory.routing_source: null`, run memory setup to refresh
+`.agents/memory/config.md`, review it, and commit that file instead; the
+null-source check requires it unignored, clean and current.
+
 Both helpers detect the drift and refuse to pass silently:
 
-- In the main checkout, render and `--check` compare the tracked routing
-  source to the current generated routing and report "routing-source
-  drift" with the reconcile command.
-- In a fresh worktree whose restored routing predates the opt-in, the
-  standalone command fails naming the reconcile route instead of reporting
-  "not configured": the committed `.gitignore` still carries the connection
-  ignore entries, which indicates a selection was previously recorded — even
-  though the ignored ownership record cannot travel there.
+- In the main checkout, render and `--check` compare tracked routing to the
+  current generated routing and report "routing-source drift" with the
+  remedy appropriate to an explicit or null source.
+- In a fresh worktree whose tracked routing predates the opt-in, the
+  standalone command fails naming the appropriate tracked-routing repair
+  instead of reporting "not configured": the committed `.gitignore` still
+  carries the connection ignore entries, which indicates a selection was
+  previously recorded — even though the ignored ownership record cannot
+  travel there.
 
-The reconcile route is the only repair for ignored connection files in a
-worktree, because `setup_memory.ts --project .` needs `config.toml`, which
-worktrees intentionally do not have. Fix the main checkout, commit, then
-rerun the worktree setup action (or the standalone command).
+The tracked-routing repair in the main checkout is the only repair for
+ignored connection files in a worktree when the reviewed input is absent,
+because `setup_memory.ts --project .` needs `config.toml`. Fix the main
+checkout, commit, then rerun the worktree setup action (or the standalone
+command).
 
 ## Client specifics
 

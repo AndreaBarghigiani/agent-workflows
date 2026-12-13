@@ -138,6 +138,19 @@ Follow-up results that still need the owner:
   pending and the update as unverified.
   Its printed repair (`--reconcile-routing-source`) runs only with owner
   approval and a reviewed diff.
+- For every T3-enabled consumer the plan lists a registration follow-up after
+  the pin commit. Capture the project's effective T3 action list with T3 tools
+  as `captured-t3-actions.json` in the documented top-level JSON array shape
+  (each object needs nonempty string `name` and `command` fields), then run the
+  planned `t3_readiness --check --registration-evidence
+  captured-t3-actions.json`.
+  A missing or stale action fails and names the GUI import step; import it in
+  T3 project settings (**Actions → Import scripts → Import from t3.json**) and
+  capture the effective list again. IDs are irrelevant because T3 can derive
+  its own. Without evidence `--check` only reports registration as
+  `unverified`; never report registration as confirmed from that warning.
+  Registration evidence still does not prove that setup executed in a fresh
+  worktree.
 - The TypeScript-cutover `t3_readiness` commands refuse a pin that is only
   staged, so they run after the update's scoped commit. The first `--check`
   is expected to fail with either the migration diagnostic naming the stale
@@ -216,8 +229,9 @@ the update must commit, the update cannot be isolated: stop, name the
 blocking paths and leave everything staged and unstaged for the owner.
 
 The plan's committed-pin follow-ups run after this commit — the
-TypeScript-cutover `t3_readiness` commands and `--check-routing-source`
-refuse a pin that is only staged. Their approved outputs, such as the
+TypeScript-cutover `t3_readiness` commands, registration evidence check and
+`--check-routing-source` refuse a pin that is only staged.
+Their approved outputs, such as the
 regenerated `t3.json` and `.agent-workflows-t3.mjs` or a reconciled routing
 source, are tracked follow-up changes: commit them the same scoped way
 before landing. Then execute the consumer's required checks; a failed

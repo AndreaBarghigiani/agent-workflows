@@ -66,7 +66,13 @@ The root `t3.json` contract supports a `scripts` array. For a setup action,
 menu, v0.1.1 shows eligible entries under **From t3.json**. Selecting an entry
 imports it through the GUI save path. Entries with the same command or a
 case-insensitive matching name are filtered from the import candidates. This
-is a user-mediated import, not a write API for project settings.
+is a user-mediated import, not a write API for project settings. Those two
+properties are also the offline registration-evidence match keys used by
+`t3_readiness`; an effective action's T3-derived ID is not evidence of
+identity. A same-named action whose command differs is stale for readiness
+purposes, while a current command match is the effective behavior even if the
+captured name or ID differs. See
+[t3-checkout-readiness.md](t3-checkout-readiness.md#offline-registration-evidence).
 
 The setup selector returns only the first action with
 `runOnWorktreeCreate: true`. When the GUI saves a new action with that role,
