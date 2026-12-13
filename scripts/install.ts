@@ -133,6 +133,12 @@ export const COLLAB_BLOCK =
   '  Editing a submodule\'s source is distinct from updating its consumer pin.\n' +
   '  When cross-project work is authorized, read the destination\'s instructions\n' +
   '  and check whether the change fits its implementation.\n' +
+  '- When a skill is reached through `.agents/skills` or an adapter link such as\n' +
+  '  `.claude/skills`, first resolve the skill directory to its physical target,\n' +
+  '  then resolve relative supporting references from there. Toolkit links keep\n' +
+  '  those references inside the pinned library. If a resolved reference is\n' +
+  '  missing, report the broken reference and its resolved path; never substitute\n' +
+  '  a file at the lexical link path or a same-named global copy.\n' +
   `${COLLAB_END}`;
 
 // ---------------------------------------------------------------------------

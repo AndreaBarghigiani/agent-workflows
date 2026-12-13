@@ -17,12 +17,13 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -260,6 +261,106 @@ function assertRefreshProbe(fixture: ConsumerFixture): void {
     join(fixture.library, '.codex/agents/refresh-probe.toml'),
   );
 }
+
+test('linked skill guidance resolves pinned project and adapter references', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('declined'));
+  toolkitOk(fixture, installArgs(undefined, true));
+
+  const agents = readText(join(fixture.root, 'AGENTS.md'));
+  const rule = 'first resolve the skill directory to its physical target';
+  const collaborationIndex = agents.indexOf('<!-- agent-workflows:collaboration:start -->');
+  const referenceIndex = agents.indexOf('<!-- agent-workflows:reference-only:start -->');
+  const ruleIndex = agents.indexOf(rule);
+  assert.notEqual(collaborationIndex, -1);
+  assert.notEqual(referenceIndex, -1);
+  assert.ok(ruleIndex > collaborationIndex);
+  assert.ok(
+    ruleIndex < referenceIndex,
+    'resolution rule is discoverable before the first reference traversal',
+  );
+  assert.match(agents, /Toolkit links keep\s+those references inside the pinned library/);
+  assert.match(agents, /report the broken reference and its resolved path/);
+  assert.match(agents, /never substitute\s+a file at the lexical\s+link path or a same-named global copy/);
+
+  const reviewSource = join(fixture.library, '.agents/skills/review-issue');
+  const reviewSkill = readText(join(reviewSource, 'SKILL.md'));
+  const checksLink = /\[consumer check guidance\]\(([^)]+)\)/.exec(reviewSkill);
+  const fallowLink = /\[the Fallow review reference\]\(([^)]+)\)/.exec(reviewSkill);
+  assert.ok(checksLink, 'review skill fixture has a cross-directory reference');
+  assert.ok(fallowLink, 'review skill fixture has an intra-skill reference');
+  const checksReference = checksLink[1];
+  const fallowReference = fallowLink[1];
+  assert.equal(checksReference, '../../../docs/consumer-checks.md');
+  assert.equal(fallowReference, 'references/fallow-review.md');
+
+  const linkedSkills = [
+    join(fixture.root, '.agents/skills/review-issue'),
+    join(fixture.root, '.claude/skills/review-issue'),
+  ];
+  const lexicalChecks = resolve(fixture.root, 'docs/consumer-checks.md');
+  for (const linkedSkill of linkedSkills) {
+    assertManagedLink(linkedSkill, reviewSource);
+    assert.equal(resolve(linkedSkill, checksReference), lexicalChecks);
+    assert.equal(
+      existsSync(resolve(linkedSkill, checksReference)),
+      false,
+      'lexical resolution misses the pinned document before a decoy exists',
+    );
+  }
+
+  const decoy = '# Consumer-local consumer checks decoy\n';
+  writeText(lexicalChecks, decoy);
+  const pinnedChecks = join(fixture.library, 'docs/consumer-checks.md');
+  const pinnedText = readText(pinnedChecks);
+  assert.notEqual(pinnedText, decoy);
+
+  const pinnedFallow = join(reviewSource, 'references/fallow-review.md');
+  const pinnedFallowText = readText(pinnedFallow);
+  for (const linkedSkill of linkedSkills) {
+    assert.equal(readText(resolve(linkedSkill, checksReference)), decoy);
+    const physicalChecks = resolve(realpathSync(linkedSkill), checksReference);
+    assert.equal(physicalChecks, realpathSync(pinnedChecks));
+    assert.equal(readText(physicalChecks), pinnedText);
+
+    const physicalFallow = resolve(realpathSync(linkedSkill), fallowReference);
+    assert.equal(physicalFallow, realpathSync(pinnedFallow));
+    assert.equal(readText(physicalFallow), pinnedFallowText);
+  }
+
+  assert.ok(lstatSync(reviewSource).isDirectory());
+  assert.ok(!lstatSync(reviewSource).isSymbolicLink());
+  assert.equal(
+    readText(resolve(realpathSync(reviewSource), checksReference)),
+    pinnedText,
+    'direct library directories still resolve the same pinned document',
+  );
+  assert.equal(
+    readText(resolve(realpathSync(reviewSource), fallowReference)),
+    pinnedFallowText,
+    'direct library intra-skill references still resolve',
+  );
+
+  const backup = join(fixture.library, 'docs/consumer-checks.md.broken-fixture');
+  renameSync(pinnedChecks, backup);
+  try {
+    for (const linkedSkill of linkedSkills) {
+      const physicalChecks = resolve(realpathSync(linkedSkill), checksReference);
+      assert.equal(
+        existsSync(physicalChecks),
+        false,
+        'the documented pinned route is broken and must be reported',
+      );
+      assert.equal(
+        readText(resolve(linkedSkill, checksReference)),
+        decoy,
+        'the prohibited lexical fallback is present but is not the pinned route',
+      );
+    }
+  } finally {
+    renameSync(backup, pinnedChecks);
+  }
+});
 
 test('declined consumer install, T3 readiness, adoption and refresh preserve owner state', (t) => {
   const fixture = consumerFixture(t);
