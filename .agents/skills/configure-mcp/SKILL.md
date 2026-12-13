@@ -112,9 +112,10 @@ the result as versioned decision input:
   "version": 1,
   "adopt": [
     {
-      "key": "claude/example",
+      "key": "claude/basic-memory",
+      "id": "project-memory",
       "purpose": "Why this project uses the service.",
-      "url": "https://service.example.test/mcp",
+      "url": "https://memory.example.test/mcp",
       "auth": { "mechanism": "oauth" },
       "required": false,
       "workflows": ["*"],
@@ -127,11 +128,48 @@ the result as versioned decision input:
 }
 ```
 
+`id` is optional. Omit it to use the portable derived service ID: the normalized
+registration name, lowercase with separators folded to `-`, with no client
+prefix, scope suffix or numeric disambiguator. The same registration name in
+Claude, Codex, OpenCode and Antigravity therefore derives the same service ID.
+When supplied, `id` must match `^[a-z][a-z0-9-]*$`; an invalid value is refused
+before preview generation or any write. Every preview candidate carries the
+effective `service_id`. The default purpose is client-free (`MCP service
+registered as <name> in this project.`); override it when the project needs a
+more specific declaration.
+
 A remote entry requires `url` or explicit `machine_local: true`. The diff
-shows the selected connection and conservative defaults. Report conflicting URLs
-for existing services and preserve their approved entries. Never mark an entry adopted merely because its name or
+shows the selected connection and conservative defaults. A machine-local remote
+connection uses `<service-id>-endpoint` as its `local_config_ref`; adoption
+never copies a discovery report's positional `discovered-endpoint-N` key, so the
+manifest means the same thing regardless of registration order or count on a
+machine. Stdio entries keep the machine-local `MCP_COMMAND_<ID>` command
+reference. Report conflicting URLs for existing services and preserve their
+approved entries. Never mark an entry adopted merely because its name or
 redacted endpoint seems similar to a declaration. Unknown or unsupported
 inventory shapes stay pending.
+
+If two adopted registrations resolve to the same service ID — whether derived
+or through explicit `id` values — all colliding entries stay pending and neither
+is written. The pending reason names the owner's choices: adopt one registration
+and map the other client registration to that service through `--mapping`, or
+give the services distinct `id` values. Candidates the owner did not adopt are
+unaffected.
+
+Adoption recognizes services already declared under the derived ID, the raw
+registration name, or the v0.4.0 form `<client>-<derived-id>` for any supported
+client, so rerunning adoption does not append a duplicate and the existing entry
+is preserved. It does not rewrite old manifests automatically. To correct an
+entry v0.4.0 already wrote, make a reviewed consumer edit: remove the `<client>-`
+prefix from `id` and update the service-ID keys in `--mapping` and in each
+machine descriptor's `registrations` to match the new `id`. For a remote
+machine-local entry, replace `discovered-endpoint-N` in `local_config_ref` with
+`<service-id>-endpoint` and rename the matching `local_config_refs` key in each
+machine's descriptor from `discovered-endpoint-N` to `<service-id>-endpoint`.
+For a stdio entry, `command_ref` can stay as it is; if renamed to
+`MCP_COMMAND_<ID>`, rename the matching environment variable or
+machine-descriptor key (`local_config_refs` / `env`) in the same edit.
+Optionally remove the client name from `purpose`.
 
 Before confirmation, run the preview and show the owner the exact
 `manifest.json_diff` and `selections.json_diff` values:

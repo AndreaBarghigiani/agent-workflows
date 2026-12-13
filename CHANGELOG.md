@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Manifest adoption now derives portable client-free service IDs, supports a validated optional decision `id`, uses `<service-id>-endpoint` for machine-local remote references instead of discovery-report `discovered-endpoint-N` positions, keeps colliding adopted IDs pending for an owner choice, and recognizes v0.4.0 `<client>-<id>` entries without duplicating them. The preview digest changes, so review a fresh preview rather than confirming one generated before this fix. Existing v0.4.0 manifests are not rewritten automatically; hand-correct an affected entry by removing the `<client>-` prefix from `id` and updating service-ID keys in `--mapping` and each machine descriptor's `registrations`; for a remote machine-local entry, replacing `discovered-endpoint-N` in `local_config_ref` with `<service-id>-endpoint` and renaming the matching `local_config_refs` key in each machine descriptor; for a stdio entry, keeping `command_ref` unchanged or, if renaming it to `MCP_COMMAND_<ID>`, renaming the matching environment variable or machine-descriptor key (`local_config_refs` / `env`) in the same edit; and optionally removing the client name from `purpose`. See [issue #48](https://github.com/AndreaBarghigiani/agent-workflows/issues/48).
+
 ## [0.4.0] - 2026-12-13
 
 MCP discovery, portable configuration and supervised Gemini delivery.
