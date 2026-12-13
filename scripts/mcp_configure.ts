@@ -114,6 +114,7 @@ import {
   pyJsonLoads,
 } from './lib/pyloads.ts';
 import { ANTIGRAVITY_DESTINATION, ANTIGRAVITY_SETUP } from './lib/antigravity_setup.ts';
+import { OPENCODE_PROJECT_PATHS } from './lib/opencode_config.ts';
 import { detectHarnesses, formatHarnessSummary } from './harness_detect.ts';
 import {
   discoverMcpRegistrations,
@@ -1187,12 +1188,15 @@ export interface InspectEntry {
   inline_secrets: number;
   notes: string[];
   layers: string[];
+  file?: string;
+  files?: string[];
   env_values?: Map<string, unknown>;
   header_values?: Map<string, unknown>;
 }
 
 export interface OpencodeAux {
   shadowed: Set<string>;
+  file_conflicts?: Map<string, string[]>;
 }
 
 // The public block is a plain object: memory_connections indexes it with
@@ -1260,6 +1264,10 @@ function publicEntry(
     ['notes', [...entry.notes]],
   ]);
   if (entry.layers.length) block.set('layers', entry.layers);
+  if (entry.file !== undefined) block.set('file', entry.file);
+  if (entry.files !== undefined && entry.files.length > 1) {
+    block.set('files', [...entry.files]);
+  }
   if (entry.inline_secrets) {
     (block.get('notes') as string[]).push(
       `${entry.inline_secrets} literal value(s) present (redacted)`,
@@ -1961,15 +1969,215 @@ function claudeApprovals(root: string): Dict {
   return out;
 }
 
+function publicEntriesBlock(
+  client: string,
+  entries: Map<string, InspectEntry>,
+  machine: Dict | undefined,
+  declaredUrls: readonly string[],
+): Map<string, unknown> {
+  const antigravitySecrets =
+    client === 'antigravity' ? antigravitySecretValues(machine) : [];
+  const entriesBlock = new Map<string, unknown>();
+  for (const [name, entry] of entries) {
+    const pub = publicEntry(entry, declaredUrls);
+    if (client === 'antigravity') {
+      const pubUrl = dictGet(pub, 'url');
+      if (
+        (typeof entry.url === 'string' &&
+          (ANTIGRAVITY_UNEXPANDED_REF.test(entry.url) ||
+            containsAntigravitySecret(entry.url, antigravitySecrets, true))) ||
+        (typeof pubUrl === 'string' &&
+          (ANTIGRAVITY_UNEXPANDED_REF.test(pubUrl) ||
+            containsAntigravitySecret(pubUrl, antigravitySecrets, true)))
+      ) {
+        dictSet(pub, 'url', null);
+        dictSet(pub, 'endpoint', null);
+      }
+      const rawCommand = entry.command?.[0];
+      const pubCommand = dictGet(pub, 'command');
+      if (
+        (typeof rawCommand === 'string' &&
+          (ANTIGRAVITY_UNEXPANDED_REF.test(rawCommand) ||
+            containsAntigravitySecret(rawCommand, antigravitySecrets, false))) ||
+        (typeof pubCommand === 'string' &&
+          (ANTIGRAVITY_UNEXPANDED_REF.test(pubCommand) ||
+            containsAntigravitySecret(pubCommand, antigravitySecrets, false)))
+      ) {
+        dictSet(pub, 'command', null);
+      }
+    }
+    entriesBlock.set(name, pub);
+  }
+  return entriesBlock;
+}
+
+function pathEntryExists(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch (error) {
+    if (typeof (error as NodeJS.ErrnoException).code !== 'string') throw error;
+    return true;
+  }
+}
+
+function parseOpenCodeClient(
+  root: string,
+  machine: Dict | undefined,
+  declaredUrls: readonly string[],
+): ParsedClient {
+  const canonicalPath = CLIENT_PATHS['opencode'];
+  const block: Record<string, unknown> = {
+    path: canonicalPath,
+    present: false,
+    readable: true,
+    outside_checkout: false,
+    entries: new Map<string, unknown>(),
+    diagnostics: [] as string[],
+    files: [] as unknown[],
+    canonical_present: false,
+    write_file: null,
+    paste_file: null,
+  };
+  const merged = new Map<string, InspectEntry>();
+  const mergedFiles = new Map<string, string[]>();
+  const shadowed = new Set<string>();
+  const fileConflicts = new Map<string, string[]>();
+  const fileStates: Record<string, unknown>[] = [];
+  const presentFiles: string[] = [];
+
+  for (const relativePath of OPENCODE_PROJECT_PATHS) {
+    const path = join(root, ...relativePath.split('/'));
+    const boundary = inspectDestination(root, relativePath, { inGitRepo: false });
+    const outsideCheckout =
+      dictGet(boundary, 'inside_checkout') !== true ||
+      dictGet(boundary, 'symlink_loop') === true;
+    const symlinked = dictGet(boundary, 'symlink') === true;
+    const present = pathEntryExists(path);
+    let readable = !outsideCheckout && !symlinked;
+    const diagnostics: string[] = [];
+    if (outsideCheckout) {
+      diagnostics.push(
+        `${relativePath} resolves outside the project root; checkout-only ` +
+          'boundary refused inspection — no external target was read',
+      );
+    } else if (symlinked && present) {
+      diagnostics.push(
+        `${relativePath} is symlinked; inspection is refused so the ` +
+          'file never counts as absent',
+      );
+    }
+    const fileEntries = new Map<string, InspectEntry>();
+    if (present) {
+      block.present = true;
+      presentFiles.push(relativePath);
+      if (relativePath === canonicalPath) block.canonical_present = true;
+      let text: string | null = null;
+      if (readable) {
+        try {
+          text = readText(path);
+        } catch (error) {
+          if (!isOSError(error)) throw error;
+          readable = false;
+          diagnostics.push(
+            `unreadable ${relativePath}: ${errorText(pyOsError(error))}`,
+          );
+        }
+      }
+      if (text !== null) {
+        let doc: unknown = null;
+        try {
+          try {
+            doc = jsonLoads(text);
+          } catch (inner) {
+            if ((inner as Error)?.name !== 'ValueError') throw inner;
+            doc = parseJsonc(text);
+            diagnostics.push(
+              `${relativePath} is not strict JSON; inspected with` +
+                ' JSONC tolerance',
+            );
+          }
+        } catch (error) {
+          if ((error as Error)?.name !== 'ValueError') throw error;
+          readable = false;
+          diagnostics.push(`unreadable ${relativePath}: ${errorText(error)}`);
+        }
+        if (doc !== null && doc !== undefined) {
+          if (!isDict(doc)) {
+            readable = false;
+            diagnostics.push(`${relativePath} is not a JSON object`);
+          } else {
+            const [entries, problems, aux] = opencodeEntries(doc);
+            for (const name of aux.shadowed) shadowed.add(name);
+            diagnostics.push(...problems);
+            for (const [name, entry] of entries) {
+              entry.file = relativePath;
+              entry.files = [relativePath];
+              fileEntries.set(name, entry);
+            }
+          }
+        }
+      }
+    }
+    if (present && !readable) block.readable = false;
+    if (outsideCheckout) block.outside_checkout = true;
+    for (const [name, entry] of fileEntries) {
+      const files = mergedFiles.get(name) ?? [];
+      files.push(relativePath);
+      mergedFiles.set(name, files);
+      entry.files = [...files];
+      merged.set(name, entry);
+    }
+    (block.diagnostics as string[]).push(...diagnostics);
+    fileStates.push({
+      path: relativePath,
+      present,
+      readable: present ? readable : true,
+      outside_checkout: outsideCheckout,
+      symlink: symlinked,
+      diagnostics,
+    });
+  }
+
+  for (const [name, files] of mergedFiles) {
+    if (files.length > 1) fileConflicts.set(name, files);
+  }
+  for (const name of pySortedStrings([...fileConflicts.keys()])) {
+    const files = fileConflicts.get(name) as string[];
+    (block.diagnostics as string[]).push(
+      `conflict: registration ${pyStrRepr(name)} is defined in OpenCode ` +
+        `project files ${files.join(', ')}; the overlap needs explicit ` +
+        'resolution',
+    );
+  }
+  block.files = fileStates;
+  block.paste_file = presentFiles.length
+    ? presentFiles[presentFiles.length - 1]
+    : null;
+  block.write_file =
+    block.canonical_present === true || block.present === false
+      ? canonicalPath
+      : null;
+  block.entries = publicEntriesBlock('opencode', merged, machine, declaredUrls);
+  return [
+    block,
+    merged,
+    { shadowed, file_conflicts: fileConflicts },
+  ];
+}
+
 /** (public block, private entries, aux) for one client's project file. */
 function parseClient(
   root: string,
   client: string,
   machine?: Dict,
   declaredUrls?: readonly string[],
+  opencodeProjectFiles: 'all' | 'canonical' = 'all',
 ): ParsedClient {
   const effectiveDeclaredUrls =
     declaredUrls ?? declaredManifestUrls(manifestOf(root)[1]);
+  if (client === 'opencode' && opencodeProjectFiles === 'all') {
+    return parseOpenCodeClient(root, machine, effectiveDeclaredUrls);
+  }
   const relativePath = CLIENT_PATHS[client];
   const path = join(root, relativePath);
   const boundary = inspectDestination(root, relativePath, { inGitRepo: false });
@@ -2034,48 +2242,19 @@ function parseClient(
         [entries, problems] = claudeEntries(doc);
       } else if (client === 'codex') {
         [entries, problems] = codexEntries(doc);
-      } else if (client === 'antigravity') {
-        [entries, problems] = antigravityEntries(doc);
-      } else {
+      } else if (client === 'opencode') {
         [entries, problems, aux] = opencodeEntries(doc);
+      } else {
+        [entries, problems] = antigravityEntries(doc);
       }
       (dictGet(block, 'diagnostics') as string[]).push(...problems);
     }
   }
-  const antigravitySecrets =
-    client === 'antigravity' ? antigravitySecretValues(machine) : [];
-  const entriesBlock = new Map<string, unknown>();
-  for (const [name, entry] of entries) {
-    const pub = publicEntry(entry, effectiveDeclaredUrls);
-    if (client === 'antigravity') {
-      const pubUrl = dictGet(pub, 'url');
-      if (
-        (typeof entry.url === 'string' &&
-          (ANTIGRAVITY_UNEXPANDED_REF.test(entry.url) ||
-            containsAntigravitySecret(entry.url, antigravitySecrets, true))) ||
-        (typeof pubUrl === 'string' &&
-          (ANTIGRAVITY_UNEXPANDED_REF.test(pubUrl) ||
-            containsAntigravitySecret(pubUrl, antigravitySecrets, true)))
-      ) {
-        dictSet(pub, 'url', null);
-        dictSet(pub, 'endpoint', null);
-      }
-      const rawCommand = entry.command?.[0];
-      const pubCommand = dictGet(pub, 'command');
-      if (
-        (typeof rawCommand === 'string' &&
-          (ANTIGRAVITY_UNEXPANDED_REF.test(rawCommand) ||
-            containsAntigravitySecret(rawCommand, antigravitySecrets, false))) ||
-        (typeof pubCommand === 'string' &&
-          (ANTIGRAVITY_UNEXPANDED_REF.test(pubCommand) ||
-            containsAntigravitySecret(pubCommand, antigravitySecrets, false)))
-      ) {
-        dictSet(pub, 'command', null);
-      }
-    }
-    entriesBlock.set(name, pub);
-  }
-  dictSet(block, 'entries', entriesBlock);
+  dictSet(
+    block,
+    'entries',
+    publicEntriesBlock(client, entries, machine, effectiveDeclaredUrls),
+  );
   if (client === 'claude') {
     dictSet(block, 'approvals', claudeApprovals(root));
     if (
@@ -2127,7 +2306,7 @@ export function inspectClient(
   machine?: Dict,
 ): ParsedClient {
   checkClients([client]);
-  return parseClient(root, client, machine);
+  return parseClient(root, client, machine, undefined, 'canonical');
 }
 
 /** The endpoint-equivalence heuristic, shared with alignment checks. */
@@ -2359,12 +2538,20 @@ function classify(
   const shadowed = aux.shadowed ?? new Set<string>();
   if (confirmed !== null && confirmed !== undefined) {
     dictSet(result, 'registration', confirmed);
+    const confirmedFileConflict = aux.file_conflicts?.get(confirmed as string);
     if (shadowed.has(confirmed as string)) {
       dictSet(result, 'state', 'conflict');
       (dictGet(result, 'diagnostics') as string[]).push(
         `registration ${pyStrRepr(confirmed as string)} is defined under` +
           " both 'mcp' and 'mcp.servers'; the shadowing needs explicit" +
           ' resolution',
+      );
+    } else if (confirmedFileConflict !== undefined) {
+      dictSet(result, 'state', 'conflict');
+      (dictGet(result, 'diagnostics') as string[]).push(
+        `registration ${pyStrRepr(confirmed as string)} is defined in ` +
+          `OpenCode project files ${confirmedFileConflict.join(', ')}; ` +
+          'the conflict needs explicit resolution',
       );
     } else if (!entries.has(confirmed as string)) {
       dictSet(result, 'state', 'proposed');
@@ -2389,12 +2576,36 @@ function classify(
         .filter(([, entry]) => equivalentEntry(entry, service, machine))
         .map(([name]) => name),
     );
+    if (matches.length) {
+      const candidateFiles = new Map<string, string[]>();
+      for (const name of matches) {
+        const candidate = entries.get(name) as InspectEntry;
+        candidateFiles.set(
+          name,
+          candidate.files ??
+            (candidate.file === undefined ? [] : [candidate.file]),
+        );
+      }
+      dictSet(result, 'candidate_files', candidateFiles);
+    }
     if (matches.some((name) => shadowed.has(name))) {
       dictSet(result, 'state', 'conflict');
       dictSet(result, 'candidates', matches);
       (dictGet(result, 'diagnostics') as string[]).push(
         'matching registration(s) are shadowed by a duplicate' +
           ' definition; explicit resolution required',
+      );
+    } else if (matches.some((name) => aux.file_conflicts?.has(name))) {
+      dictSet(result, 'state', 'conflict');
+      dictSet(result, 'candidates', matches);
+      const conflicted = matches.find((name) =>
+        aux.file_conflicts?.has(name),
+      ) as string;
+      const files = aux.file_conflicts?.get(conflicted) as string[];
+      (dictGet(result, 'diagnostics') as string[]).push(
+        `matching registration ${pyStrRepr(conflicted)} is defined in ` +
+          `OpenCode project files ${files.join(', ')}; the conflict needs ` +
+          'explicit resolution',
       );
     } else if (matches.length > 1) {
       dictSet(result, 'state', 'conflict');
@@ -2430,8 +2641,9 @@ function classify(
       } else {
         dictSet(result, 'state', 'proposed');
         (dictGet(result, 'limitations') as string[]).push(
-          `candidate registration ${pyStrRepr(matches[0])} matches by` +
-            ' endpoint/command equivalence; it becomes the mapping' +
+          `candidate registration ${pyStrRepr(matches[0])}` +
+            (entry.file === undefined ? '' : ` in ${entry.file}`) +
+            ' matches by endpoint/command equivalence; it becomes the mapping' +
             ' only through explicit owner selection',
         );
       }
@@ -2450,6 +2662,7 @@ function applyEntry(
   block: Dict,
   machine: Dict,
 ): void {
+  dictSet(result, 'registration_file', entry.file ?? CLIENT_PATHS[client]);
   if (entry.inspection === 'unknown') {
     dictSet(result, 'state', 'unknown-inspection');
     (dictGet(result, 'diagnostics') as string[]).push(...entry.notes);
@@ -2982,6 +3195,7 @@ export const PLAN_ACTIONS = [
 export const RESOLUTION_KINDS = ['keep', 'reenable', 'replace', 'add'] as const;
 const DESTINATION_PATHS = new Set([
   ...Object.values(CLIENT_PATHS),
+  ...OPENCODE_PROJECT_PATHS,
   CLAUDE_SETTINGS,
   PERSONAL_OWNERSHIP,
 ]);
@@ -3098,7 +3312,7 @@ function sourceEntry(
       ],
     ];
   }
-  const [block, entries] = parsed.get(client) as ParsedClient;
+  const [block, entries, aux] = parsed.get(client) as ParsedClient;
   const entry = entries.get(name);
   if (entry === undefined) {
     return [
@@ -3106,6 +3320,19 @@ function sourceEntry(
       [
         `source registration ${pyStrRepr(name)} was not found in` +
           ` ${dictGet(block, 'path')}`,
+      ],
+    ];
+  }
+  const fileConflict = aux.file_conflicts?.get(name);
+  if (aux.shadowed.has(name) || fileConflict !== undefined) {
+    return [
+      null,
+      [
+        `source registration ${pyStrRepr(name)} is duplicated` +
+          (fileConflict === undefined
+            ? " under both 'mcp' and 'mcp.servers'"
+            : ` across OpenCode project files ${fileConflict.join(', ')}`) +
+          ' and is not a usable source',
       ],
     ];
   }
@@ -3122,11 +3349,17 @@ function sourceEntry(
 }
 
 /** Raw dict of the selected source entry for untranslated reporting. */
-function rawSourceFields(root: string, source: Dict | null): Dict {
+function rawSourceFields(
+  root: string,
+  source: Dict | null,
+  entry?: InspectEntry | null,
+  fileOverride?: string,
+): Dict {
   if (source === null) return new Map<string, unknown>();
   const client = dictGet(source, 'client') as string;
   const registration = dictGet(source, 'registration') as string;
-  const path = join(root, CLIENT_PATHS[client]);
+  const sourceFile = entry?.file ?? fileOverride ?? CLIENT_PATHS[client];
+  const path = join(root, ...sourceFile.split('/'));
   let raw: unknown;
   try {
     const text = readText(path);
@@ -4158,6 +4391,21 @@ function redactLocalConfigRefEntry(
   return [redacted, ref];
 }
 
+function makeSourceRef(
+  client: string,
+  registration: string,
+  entry: InspectEntry,
+): Dict {
+  const ref: Dict = new Map<string, unknown>([
+    ['client', client],
+    ['registration', registration],
+  ]);
+  if (client === 'opencode') {
+    dictSet(ref, 'file', entry.file ?? CLIENT_PATHS[client]);
+  }
+  return ref;
+}
+
 function fillTranslation(
   action: Dict,
   service: Dict,
@@ -4213,10 +4461,7 @@ function fillTranslation(
         const placeholder = sourceRefPlaceholder(srcClient, srcRegistration);
         plannedEntry = pyDeepCopy(plannedEntry) as Dict;
         dictSet(plannedEntry, endpointField(client), placeholder);
-        sourceRef = new Map<string, unknown>([
-          ['client', srcClient],
-          ['registration', srcRegistration],
-        ]);
+        sourceRef = makeSourceRef(srcClient, srcRegistration, entry);
         machineLocal = true;
         const ep = endpointReport(endpoint as string);
         if (
@@ -4245,10 +4490,7 @@ function fillTranslation(
         dictSet(plannedEntry, 'command', placeholder);
         if (dictHas(plannedEntry, 'args')) dictDel(plannedEntry, 'args');
       }
-      sourceRef = new Map<string, unknown>([
-        ['client', srcClient],
-        ['registration', srcRegistration],
-      ]);
+      sourceRef = makeSourceRef(srcClient, srcRegistration, entry);
       if (serviceLocalConfigRef(service) !== null) machineLocal = true;
     }
   }
@@ -4299,6 +4541,52 @@ function antigravityPlanRemoteAuthUnsupported(
   );
 }
 
+function opencodeManualPasteTarget(
+  client: string,
+  block: Dict,
+  existing: InspectEntry | undefined,
+): string | null {
+  if (client !== 'opencode') return null;
+  const canonical = CLIENT_PATHS['opencode'];
+  if (existing !== undefined) {
+    const file = existing.file ?? canonical;
+    return file === canonical ? null : file;
+  }
+  if (dictGet(block, 'write_file') === null) {
+    const target = dictGet(block, 'paste_file');
+    return typeof target === 'string' ? target : null;
+  }
+  return null;
+}
+
+function manualizeOpenCodeAction(
+  action: Dict,
+  target: string,
+  options: { convert?: boolean } = {},
+): void {
+  const convert = options.convert ?? true;
+  if (convert) dictSet(action, 'action', 'unsupported');
+  dictSet(action, 'file', target);
+  dictSet(
+    action,
+    'manual',
+    new Map<string, unknown>([
+      ['file', target],
+      [
+        'reason',
+        'paste the entry into this existing OpenCode project file; the helper ' +
+          'writes nothing because it never rewrites alternate OpenCode files ' +
+          'or creates opencode.json beside one',
+      ],
+    ]),
+  );
+  (dictGet(action, 'diagnostics') as string[]).push(
+    `manual OpenCode edit required: paste the entry shown in this action ` +
+      `into ${target}; the helper writes nothing so comments in the ` +
+      'existing file stay safe',
+  );
+}
+
 /** One planned action for a selected (service, client) pair. */
 function planAction(
   service: Dict,
@@ -4334,6 +4622,7 @@ function planAction(
     ['local_config_ref', null],
     ['command_ref', null],
     ['source_ref', null],
+    ['manual', null],
     ['machine_local', false],
     [
       'states',
@@ -4368,6 +4657,9 @@ function planAction(
   (dictGet(action, 'diagnostics') as string[]).push(...sourceDiags);
   const shadowed = aux.shadowed ?? new Set<string>();
   const existing = entries.get(name);
+  if (client === 'opencode' && existing?.file !== undefined) {
+    dictSet(action, 'file', existing.file);
+  }
   if (client === 'antigravity' && antigravityRemoteAuthUnsupported(service)) {
     dictSet(action, 'action', 'unsupported');
     (dictGet(action, 'diagnostics') as string[]).push(
@@ -4443,66 +4735,77 @@ function planAction(
   }
   if (existing !== undefined || shadowed.has(name)) {
     const conflicts: string[] = [];
+    const fileConflict = aux.file_conflicts?.get(name);
     if (shadowed.has(name)) {
       conflicts.push(
         `registration ${pyStrRepr(name)} is defined under both 'mcp'` +
           " and 'mcp.servers'; the shadowing needs explicit resolution",
       );
-    } else if ((existing as InspectEntry).inspection === 'unknown') {
+    }
+    if (fileConflict !== undefined) {
       conflicts.push(
-        `registration is unrecognized: ${(existing as InspectEntry).notes.join('; ')}`,
+        `registration ${pyStrRepr(name)} is defined in OpenCode ` +
+          `project files ${fileConflict.join(', ')}; the conflict needs ` +
+          'explicit resolution',
       );
-    } else if ((existing as InspectEntry).inspection === 'unsupported') {
-      conflicts.push(
-        'registration uses transport or syntax the' +
-          ` client cannot express: ${(existing as InspectEntry).notes.join('; ')}`,
-      );
-    } else {
-      const inspect = existing as InspectEntry;
-      if (inspect.enabled === false) {
+    }
+    if (!shadowed.has(name) && fileConflict === undefined) {
+      if ((existing as InspectEntry).inspection === 'unknown') {
         conflicts.push(
-          `registration ${pyStrRepr(name)} is explicitly disabled`,
+          `registration is unrecognized: ${(existing as InspectEntry).notes.join('; ')}`,
         );
-      }
-      if (client === 'claude' && disabled.has(name)) {
+      } else if ((existing as InspectEntry).inspection === 'unsupported') {
         conflicts.push(
-          `${CLAUDE_SETTINGS} records ${pyStrRepr(name)} in` +
-            ' disabledMcpjsonServers',
+          'registration uses transport or syntax the' +
+            ` client cannot express: ${(existing as InspectEntry).notes.join('; ')}`,
         );
-      }
-      if (dictGet(resolved, 'transport') !== null) {
-        if (
-          dictGet(resolved, 'endpoint') === null &&
-          dictGet(resolved, 'command') === null
-        ) {
+      } else {
+        const inspect = existing as InspectEntry;
+        if (inspect.enabled === false) {
           conflicts.push(
-            'the service connection does not resolve in the' +
-              ' machine descriptor; the existing registration' +
-              ' cannot be verified against it',
-          );
-        } else if (inspect.transport !== dictGet(resolved, 'transport')) {
-          conflicts.push(
-            `registration ${pyStrRepr(name)} is a ${inspect.transport}` +
-              ` entry; the service declares a` +
-              ` ${dictGet(resolved, 'transport')} connection`,
-          );
-        } else if (!matchesConnection(inspect, resolved)) {
-          conflicts.push(
-            `registration ${pyStrRepr(name)} points at a different` +
-              ' endpoint or command than the service declares',
+            `registration ${pyStrRepr(name)} is explicitly disabled`,
           );
         }
-      }
-      const [declared, carried] = authMaterial(inspect, service);
-      const missing = [...declared].filter((item) => !carried.has(item));
-      if (
-        missing.length &&
-        !(client === 'antigravity' && inspect.transport === 'stdio')
-      ) {
-        conflicts.push(
-          'auth mismatch: the entry does not reference declared' +
-            ` credential name(s) ${pySortedStrings(missing).join(', ')}`,
-        );
+        if (client === 'claude' && disabled.has(name)) {
+          conflicts.push(
+            `${CLAUDE_SETTINGS} records ${pyStrRepr(name)} in` +
+              ' disabledMcpjsonServers',
+          );
+        }
+        if (dictGet(resolved, 'transport') !== null) {
+          if (
+            dictGet(resolved, 'endpoint') === null &&
+            dictGet(resolved, 'command') === null
+          ) {
+            conflicts.push(
+              'the service connection does not resolve in the' +
+                ' machine descriptor; the existing registration' +
+                ' cannot be verified against it',
+            );
+          } else if (inspect.transport !== dictGet(resolved, 'transport')) {
+            conflicts.push(
+              `registration ${pyStrRepr(name)} is a ${inspect.transport}` +
+                ` entry; the service declares a` +
+                ` ${dictGet(resolved, 'transport')} connection`,
+            );
+          } else if (!matchesConnection(inspect, resolved)) {
+            conflicts.push(
+              `registration ${pyStrRepr(name)} points at a different` +
+                ' endpoint or command than the service declares',
+            );
+          }
+        }
+        const [declared, carried] = authMaterial(inspect, service);
+        const missing = [...declared].filter((item) => !carried.has(item));
+        if (
+          missing.length &&
+          !(client === 'antigravity' && inspect.transport === 'stdio')
+        ) {
+          conflicts.push(
+            'auth mismatch: the entry does not reference declared' +
+              ` credential name(s) ${pySortedStrings(missing).join(', ')}`,
+          );
+        }
       }
     }
     if (conflicts.length) {
@@ -4519,6 +4822,10 @@ function planAction(
         source,
         declaredUrls,
       );
+      const manualTarget = opencodeManualPasteTarget(client, block, existing);
+      if (manualTarget !== null && isDict(dictGet(action, 'entry'))) {
+        manualizeOpenCodeAction(action, manualTarget, { convert: false });
+      }
       if (client === 'claude' && !dictHas(allow, name)) {
         dictSet(action, 'approvals', [`${MCP_ALLOW}${name}`]);
       }
@@ -4583,6 +4890,10 @@ function planAction(
         source,
         declaredUrls,
       );
+      const manualTarget = opencodeManualPasteTarget(client, block, existing);
+      if (manualTarget !== null && isDict(dictGet(action, 'entry'))) {
+        manualizeOpenCodeAction(action, manualTarget, { convert: false });
+      }
     } else {
       fillTranslation(
         action,
@@ -4595,8 +4906,11 @@ function planAction(
         source,
         declaredUrls,
       );
+      const manualTarget = opencodeManualPasteTarget(client, block, existing);
       if (dictGet(action, 'entry') === null) {
         dictSet(action, 'action', 'unsupported');
+      } else if (manualTarget !== null) {
+        manualizeOpenCodeAction(action, manualTarget);
       } else {
         dictSet(action, 'action', 'add');
       }
@@ -4780,10 +5094,15 @@ function finalizePersonalAction(
   if (dictGet(action, 'action') === 'conflict-needs-resolution') {
     const key = `${client}/${serviceId}`;
     const recorded = ownership.get(key);
-    const raw = rawSourceFields(root, new Map<string, unknown>([
-      ['client', client],
-      ['registration', name],
-    ]));
+    const raw = rawSourceFields(
+      root,
+      new Map<string, unknown>([
+        ['client', client],
+        ['registration', name],
+      ]),
+      undefined,
+      dictGet(action, 'file') as string,
+    );
     const diagnostics = dictGet(action, 'diagnostics') as string[];
     const onlyMismatch = diagnostics.length === 1 && diagnostics[0].includes('points at a different endpoint or command');
     if (
@@ -5127,12 +5446,17 @@ export function buildPlan(
     Object.entries(options.machineSelections?.personal ?? {}),
   );
   for (const client of clients) {
-    const rel = CLIENT_PATHS[client];
-    rememberDestination(
-      plan,
-      rel,
-      inspectDestination(resolvedRoot, rel, { inGitRepo }),
-    );
+    const rels =
+      client === 'opencode'
+        ? OPENCODE_PROJECT_PATHS
+        : [CLIENT_PATHS[client]];
+    for (const rel of rels) {
+      rememberDestination(
+        plan,
+        rel,
+        inspectDestination(resolvedRoot, rel, { inGitRepo }),
+      );
+    }
   }
   if (clients.includes('claude')) {
     rememberDestination(
@@ -5175,7 +5499,9 @@ export function buildPlan(
       : spec.clients;
     const serviceMachine = isPersonal ? personalMachine(resolvedRoot, personalSpec, machine) : machine;
     const [entry, sourceDiags] = sourceEntry(parsed, spec.source);
-    const sourceRaw = rawSourceFields(resolvedRoot, spec.source);
+    const sourceRaw = spec.source !== null && entry === null
+      ? new Map<string, unknown>()
+      : rawSourceFields(resolvedRoot, spec.source, entry);
     for (const client of specClients) {
       const effectiveService = isPersonal
         ? augmentPersonalCommand(service, client, personalSpec)
@@ -5265,9 +5591,19 @@ export function buildPlan(
       (dictGet(plan, 'actions') as Dict[]).push(action);
       const files = dictGet(plan, 'files') as Map<string, unknown>;
       const digestFiles = new Set(actionFiles(action));
+      if (
+        client === 'opencode' &&
+        (dictGet(action, 'action') === 'add' ||
+          dictGet(action, 'action') === 'conflict-needs-resolution')
+      ) {
+        for (const rel of OPENCODE_PROJECT_PATHS) digestFiles.add(rel);
+      }
       const sourceRef = dictGet(action, 'source_ref');
       if (isDict(sourceRef)) {
-        digestFiles.add(CLIENT_PATHS[dictGet(sourceRef, 'client') as string]);
+        digestFiles.add(
+          (dictGet(sourceRef, 'file') as string | undefined) ??
+            CLIENT_PATHS[dictGet(sourceRef, 'client') as string],
+        );
       }
       if (outside) digestFiles.add(dictGet(action, 'file') as string);
       if (client === 'claude') {
@@ -5297,6 +5633,15 @@ export function buildPlan(
   dictSet(plan, 't3_personal', personalT3Report(options.machineSelections, selected.keys()));
   flagDuplicateRegistrations(plan);
   for (const action of dictGet(plan, 'actions') as Dict[]) {
+    if (
+      dictGet(action, 'client') === 'opencode' &&
+      dictGet(action, 'action') === 'conflict-needs-resolution'
+    ) {
+      const files = dictGet(plan, 'files') as Map<string, unknown>;
+      for (const rel of OPENCODE_PROJECT_PATHS) {
+        if (!files.has(rel)) files.set(rel, fileDigest(resolvedRoot, rel));
+      }
+    }
     refreshActionStates(action);
   }
   return plan;
@@ -5331,13 +5676,18 @@ function antigravitySourceEndpoint(root: string, id: string, source: unknown): s
   ) {
     throw new ValueError(`Invalid Antigravity source selection for ${id}`);
   }
-  const path = CLIENT_PATHS[client];
-  if (!regularProjectFile(root, path)) {
-    throw new ValueError(`Missing Antigravity source for ${id} in ${path}`);
-  }
   const parsed = parseClient(root, client);
   const [entry, problems] = sourceEntry(new Map([[client, parsed]]), source);
-  const raw = rawSourceFields(root, source);
+  const path = entry?.file ?? CLIENT_PATHS[client];
+  if (
+    (client !== 'opencode' && !regularProjectFile(root, path)) ||
+    (client === 'opencode' && dictGet(parsed[0], 'present') !== true)
+  ) {
+    throw new ValueError(`Missing Antigravity source for ${id} in ${path}`);
+  }
+  const raw = entry === null
+    ? new Map<string, unknown>()
+    : rawSourceFields(root, source, entry);
   const url = dictGet(raw, 'url');
   // Accept the plain project Streamable HTTP shapes used by the connection
   // renderer. Credential and unknown fields stay manual.
@@ -5641,8 +5991,13 @@ function validateSourceRef(action: Dict, files: Dict): void {
     }
     return;
   }
-  if (!isDict(ref) || dictKeys(ref).length !== 2) {
-    throw malformed("'source_ref' must be {client, registration}");
+  const refKeys = isDict(ref) ? pySortedStrings(dictKeys(ref)) : [];
+  const shape = refKeys.join('|');
+  if (
+    !isDict(ref) ||
+    (shape !== 'client|registration' && shape !== 'client|file|registration')
+  ) {
+    throw malformed("'source_ref' must be {client, registration} with optional file");
   }
   const srcClient = dictGet(ref, 'client');
   const srcRegistration = dictGet(ref, 'registration');
@@ -5658,7 +6013,25 @@ function validateSourceRef(action: Dict, files: Dict): void {
   ) {
     throw malformed("'source_ref' names an invalid registration");
   }
-  const sourceFile = CLIENT_PATHS[srcClient];
+  const explicitFile = dictGet(ref, 'file');
+  const sourceFile =
+    explicitFile === undefined ? CLIENT_PATHS[srcClient] : explicitFile;
+  if (typeof sourceFile !== 'string') {
+    throw malformed("'source_ref' file must be a string");
+  }
+  if (srcClient !== 'opencode' && explicitFile !== undefined) {
+    throw malformed(
+      `source_ref file ${pyStrRepr(sourceFile)} is not a project file for ${srcClient}`,
+    );
+  }
+  if (
+    srcClient === 'opencode' &&
+    !(OPENCODE_PROJECT_PATHS as readonly string[]).includes(sourceFile)
+  ) {
+    throw malformed(
+      `source_ref file ${pyStrRepr(sourceFile)} is not a project file for ${srcClient}`,
+    );
+  }
   if (!dictHas(files, sourceFile)) {
     throw malformed(
       `no source digest recorded for ${pyStrRepr(sourceFile)}`,
@@ -5831,6 +6204,27 @@ function validatePlan(plan: unknown): void {
       throw malformed(
         `no destination digest recorded for ${pyStrRepr(dictGet(action, 'file') as string)}`,
       );
+    }
+    if (
+      dictGet(action, 'client') === 'opencode' &&
+      (dictGet(action, 'action') === 'add' ||
+        dictGet(action, 'action') === 'conflict-needs-resolution')
+    ) {
+      if (
+        dictGet(action, 'action') === 'add' &&
+        dictGet(action, 'file') !== CLIENT_PATHS['opencode']
+      ) {
+        throw malformed(
+          'OpenCode write actions must target opencode.json; alternate OpenCode files are never rewritten',
+        );
+      }
+      for (const rel of OPENCODE_PROJECT_PATHS) {
+        if (!dictHas(files, rel)) {
+          throw malformed(
+            `no OpenCode precedence digest recorded for ${pyStrRepr(rel)}`,
+          );
+        }
+      }
     }
     if (
       dictGet(action, 'client') === 'claude' &&
@@ -6830,7 +7224,9 @@ function sourceRefWriteEntry(
   }
   const srcClient = dictGet(ref, 'client') as string;
   const srcRegistration = dictGet(ref, 'registration') as string;
-  const sourceFile = CLIENT_PATHS[srcClient];
+  const explicitFile = dictGet(ref, 'file');
+  const sourceFile =
+    typeof explicitFile === 'string' ? explicitFile : CLIENT_PATHS[srcClient];
   const [block, entries, aux] = parseClient(
     resolvedRoot,
     srcClient,
@@ -6840,7 +7236,8 @@ function sourceRefWriteEntry(
     dictGet(block, 'present') !== true ||
     dictGet(block, 'readable') !== true ||
     dictGet(block, 'outside_checkout') === true ||
-    aux.shadowed.has(srcRegistration)
+    aux.shadowed.has(srcRegistration) ||
+    aux.file_conflicts?.has(srcRegistration) === true
   ) {
     throw new ValueError(
       `source_ref ${pyStrRepr(`${srcClient}/${srcRegistration}`)} cannot be ` +
@@ -6848,10 +7245,15 @@ function sourceRefWriteEntry(
     );
   }
   const srcEntry = entries.get(srcRegistration);
-  if (srcEntry === undefined || srcEntry.inspection !== 'ok') {
+  const actualSourceFile = srcEntry?.file ?? CLIENT_PATHS[srcClient];
+  if (
+    srcEntry === undefined ||
+    srcEntry.inspection !== 'ok' ||
+    actualSourceFile !== sourceFile
+  ) {
     throw new ValueError(
       `source_ref ${pyStrRepr(`${srcClient}/${srcRegistration}`)} is not a ` +
-        'usable registration; rebuild the plan — no files written',
+        `usable registration in ${sourceFile}; rebuild the plan — no files written`,
     );
   }
   const entry = dictGet(action, 'entry');
@@ -7119,6 +7521,47 @@ export function apply(
     }
   }
 
+  const openCodeWriteAction = (action: Dict): boolean => {
+    const kind = effectiveKind(action);
+    return (
+      dictGet(action, 'client') === 'opencode' &&
+      (kind === 'add' || kind === 'replace' || kind === 'reenable')
+    );
+  };
+  const openCodePathExists = (rel: string): boolean =>
+    pathEntryExists(join(resolvedRoot, ...rel.split('/')));
+  for (const action of executionActions) {
+    if (!openCodeWriteAction(action)) continue;
+    if (dictGet(action, 'file') !== CLIENT_PATHS['opencode']) {
+      throw new ValueError(
+        `OpenCode write action targets ${dictGet(action, 'file')}; ` +
+          'alternate OpenCode files are never rewritten — no files written',
+      );
+    }
+    const canonicalPresent = openCodePathExists(CLIENT_PATHS['opencode']);
+    const otherFiles = OPENCODE_PROJECT_PATHS.filter(
+      (rel) => rel !== CLIENT_PATHS['opencode'] && openCodePathExists(rel),
+    );
+    if (!canonicalPresent && otherFiles.length) {
+      throw new ValueError(
+        `OpenCode project file ${otherFiles[0]} appeared or exists beside ` +
+          'an absent opencode.json; creating a second OpenCode file is ' +
+          'refused — no files written',
+      );
+    }
+    const planFiles = dictGet(planDict, 'files') as Dict;
+    const appeared = otherFiles.filter((rel) => {
+      const meta = dictGet(planFiles, rel);
+      return !isDict(meta) || dictGet(meta, 'present') !== true;
+    });
+    if (appeared.length) {
+      throw new ValueError(
+        `OpenCode project file ${appeared[0]} appeared after planning; ` +
+          'rebuild the plan — no files written',
+      );
+    }
+  }
+
   const current = new Map<string, string | null>();
   for (const [rel, meta] of dictItems(dictGet(planDict, 'files') as Dict)) {
     const path = join(resolvedRoot, rel);
@@ -7129,10 +7572,25 @@ export function apply(
           ' refusing — no files written',
       );
     }
-    const present = isFile(path);
-    const digest = present
-      ? `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`
-      : null;
+    let present = false;
+    let digest: string | null = null;
+    try {
+      present = isFile(path);
+      digest = present
+        ? `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`
+        : null;
+    } catch (error) {
+      if (
+        !isOSError(error) &&
+        typeof (error as NodeJS.ErrnoException).code !== 'string'
+      ) {
+        throw error;
+      }
+      throw new ValueError(
+        `stale plan: ${rel} exists but cannot be re-read;` +
+          ' rebuild the plan — no files written',
+      );
+    }
     if (
       digest !== dictGet(meta as Dict, 'digest') ||
       present !== dictGet(meta as Dict, 'present')
@@ -7143,6 +7601,16 @@ export function apply(
       );
     }
     current.set(rel, present ? readText(path) : null);
+  }
+  for (const action of executionActions) {
+    if (!openCodeWriteAction(action)) continue;
+    const canonicalPresent = openCodePathExists(CLIENT_PATHS['opencode']);
+    if (canonicalPresent && current.get(CLIENT_PATHS['opencode']) === null) {
+      throw new ValueError(
+        'opencode.json exists at write time but is not a regular readable ' +
+          'file; rebuilding the plan is required — no files written',
+      );
+    }
   }
   for (const action of executionActions) {
     const kind = effectiveKind(action);

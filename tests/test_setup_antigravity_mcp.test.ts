@@ -104,6 +104,26 @@ for (const client of ['claude', 'opencode'] as const) {
   });
 }
 
+for (const relativePath of ['opencode.jsonc', '.opencode/opencode.json']) {
+  test(`creates registration from an OpenCode source in ${relativePath}`, (t) => {
+    const f = fixture(t);
+    f.manifest({ type: 'remote', local_config_ref: 'Machine memory connection' });
+    f.select('opencode');
+    if (relativePath.startsWith('.opencode/')) {
+      mkdirSync(join(f.root, '.opencode'), { recursive: true });
+    }
+    const profile = { endpoint };
+    f.write(relativePath, {
+      mcp: { servers: { basic_memory_nas: opencodeEntry(profile) } },
+    });
+    const creation = f.run();
+    assert.equal(creation.status, 0, creation.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(f.path, 'utf8')), {
+      mcpServers: { basic_memory_nas: { serverUrl: endpoint } },
+    });
+  });
+}
+
 test('preserves owner registrations and refuses existing files that need changes', (t) => {
   const f = fixture(t);
   f.manifest({ type: 'remote', url: endpoint });

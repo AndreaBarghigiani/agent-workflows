@@ -11,10 +11,11 @@ configuration covers them on this machine, and — only after explicit owner
 confirmation of a reviewed plan — apply the bounded edits that align the
 selected services. Covered clients: Claude (`.mcp.json` plus the
 `.claude/settings.local.json` approval signals), Codex
-(`.codex/config.toml`), OpenCode (`opencode.json`), Antigravity
-(`.agents/mcp_config.json`, opt-in via `--clients`), and T3 Code (agent-led
-environment/project state, selected alone as `--clients t3`). The manifest contract is
-documented in [MCP service requirements](../../../docs/mcp-requirements.md);
+(`.codex/config.toml`), OpenCode (`opencode.json`, `opencode.jsonc`,
+`.opencode/opencode.json` and `.opencode/opencode.jsonc` for inspection),
+Antigravity (`.agents/mcp_config.json`, opt-in via `--clients`), and T3 Code
+(agent-led environment/project state, selected alone as `--clients t3`).
+The manifest contract is documented in [MCP service requirements](../../../docs/mcp-requirements.md);
 all work goes through the deterministic helper
 [`scripts/mcp_configure.ts`](../../../scripts/mcp_configure.ts).
 
@@ -36,7 +37,10 @@ executables present on this machine and the resolved `local_config_ref`/
 itself unless `--no-inventory` is passed; `--inventory` supplies a captured
 redacted report instead. All contain names and pointers only — never values.
 Without a mapping, matching registrations surface as unconfirmed candidates.
-When `--machine` is absent, `check` uses the inventory's embedded generated
+OpenCode candidates and matches name the project file they were read from; a
+same-name registration in two OpenCode project files is a conflict naming
+both files even though OpenCode's own precedence would select one. When
+`--machine` is absent, `check` uses the inventory's embedded generated
 machine descriptor.
 
 When no reviewed `--machine` file exists, use the read-only discovery
@@ -307,14 +311,25 @@ recorded sequence:
    registration whose endpoint is not exactly declared in the manifest, or
    whose stdio argv is not a safe executable plus simple flags, stays as a
    `<source_ref:client/registration>` placeholder with the source client
-   file's digest recorded in the plan. Hidden remote `source_ref` endpoints
-   are machine-local; when the hidden URL carries userinfo, a query string
-   or a fragment, the plan emits a redacted diagnostic naming only those URL
-   component kinds. A stdio `command_ref` remains visible
+   file's digest recorded in the plan. OpenCode source references also carry
+   the project file they were read from, so apply does not silently follow a
+   registration that moved between OpenCode files. Hidden remote `source_ref`
+   endpoints are machine-local; when the hidden URL carries userinfo, a
+   query string or a fragment, the plan emits a redacted diagnostic naming
+   only those URL component kinds. A stdio `command_ref` remains visible
    only for a safe bare executable plus simple flags; paths, URLs,
    whitespace-bearing tokens, bare hostnames or IP addresses, host arguments
    and other non-simple arguments stay as `<command_ref:...>` placeholders.
-   Neither private value appears in plan output.
+   Neither private value appears in plan output. OpenCode writes remain
+   targeted at `opencode.json`: when that file already exists it stays the
+   destination, and when no OpenCode project file exists the helper may create
+   it. When the project instead has only alternate OpenCode files
+   (`opencode.jsonc` and/or `.opencode/` files), the helper never edits them
+   and never creates `opencode.json` beside them; the action is manual,
+   writes nothing, and shows the exact redacted entry plus the
+   highest-precedence existing file to paste it into. Unreadable,
+   malformed, symlinked or outside-checkout OpenCode files never count as
+   absent.
 5. Before asking for confirmation, show every harness's selected service,
    resolved destination, tracked/ignored Git status (`tracked`, `ignored`
    plus source, `untracked` or `not-git`) and a redacted change summary.
@@ -344,8 +359,8 @@ recorded sequence:
    into the refreshed plan. For `source_ref` placeholders it re-reads the
    named registration from the source client file inside the checkout and
    resolves that placeholder only into the write payload as well. The helper
-   re-reads every destination and
-   refuses the whole plan — zero writes — on a stale digest, a missing
+   re-reads every destination and every OpenCode project-file slot needed
+   to detect a new competing file, then refuses the whole plan — zero writes — on a stale digest, a missing
    confirmation, an unresolved conflict, an unresolved or rejected external
    proposal, a malformed plan or a checkout-boundary violation. A successful
    apply refreshes the plan file's digests and applied markers, so

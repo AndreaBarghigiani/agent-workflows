@@ -39,6 +39,7 @@ import {
   type InspectEntry,
 } from './mcp_configure.ts';
 import { parseJsonc, tomlLoads } from './memory_connections.ts';
+import { OPENCODE_PROJECT_PATHS } from './lib/opencode_config.ts';
 import { pyJson } from './lib/pyjson.ts';
 import { pyJsonLoads } from './lib/pyloads.ts';
 import { readText } from './lib/pyio.ts';
@@ -51,12 +52,7 @@ export const DISCOVERY_REPORT_VERSION = 1;
 export const SIMPLE_CLI_FLAG = /^--?[A-Za-z][A-Za-z0-9-]*$/;
 
 const CLIENT_ORDER = ['claude', 'codex', 'opencode', 'antigravity'] as const;
-const OPENCODE_PROJECT_PATHS = [
-  'opencode.json',
-  'opencode.jsonc',
-  '.opencode/opencode.json',
-  '.opencode/opencode.jsonc',
-] as const;
+export { OPENCODE_PROJECT_PATHS };
 const STANDARD_BIN_DIRS = new Set([
   '/bin',
   '/sbin',

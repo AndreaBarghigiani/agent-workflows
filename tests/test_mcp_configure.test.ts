@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -23,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as mc from '../scripts/mcp_configure.ts';
-import { jsonDumps, tomlLoads } from '../scripts/memory_connections.ts';
+import { jsonDumps, parseJsonc, tomlLoads } from '../scripts/memory_connections.ts';
 import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
 import { ValueError } from '../scripts/lib/pyerrors.ts';
 import { endpointReport } from '../scripts/mcp_discover.ts';
@@ -365,6 +366,468 @@ test('test_opencode_shadowed_duplicate_is_diagnosed', () => {
   const diagnostics = (get(get(snapshot, 'opencode'), 'diagnostics') as string[]).join('\n');
   assert.ok(diagnostics.includes('shadow'));
   assert.ok(diagnostics.includes('explicit resolution'));
+});
+
+function copyApplyProjectWithOpenCodeFile(relativePath: string): {
+  temp: string;
+  root: string;
+  file: string;
+} {
+  const temp = makeTemp();
+  const root = join(temp, 'project');
+  cpSync(APPLY_PROJECT, root, { recursive: true });
+  const file = join(root, ...relativePath.split('/'));
+  mkdirSync(dirname(file), { recursive: true });
+  cpSync(join(root, 'opencode.json'), file);
+  rmSync(join(root, 'opencode.json'));
+  return { temp, root, file };
+}
+
+function markJsoncOwnerComment(file: string): void {
+  const text = readFileSync(file, 'utf8');
+  writeFileSync(
+    file,
+    text.replace('{', '{\n  // Owner note: keep this comment.\n'),
+  );
+}
+
+for (const relativePath of [
+  'opencode.jsonc',
+  '.opencode/opencode.json',
+  '.opencode/opencode.jsonc',
+]) {
+  test(`test_opencode_check_names_registration_in_${relativePath}`, () => {
+    const fixture = copyApplyProjectWithOpenCodeFile(relativePath);
+    try {
+      const snapshot = mc.inspectProject(fixture.root, ['opencode']);
+      const entry = get(get(get(snapshot, 'opencode'), 'entries'), 'mem');
+      assert.equal(get(entry, 'file'), relativePath);
+
+      const report = mc.assess(fixture.root, {
+        machine: APPLY_MACHINE as unknown as Dict,
+        mapping: { memory: { opencode: 'mem' } },
+        clients: ['opencode'],
+      });
+      const outcome = result(report, 'memory', 'opencode');
+      assert.equal(get(outcome, 'state'), 'satisfied');
+      assert.equal(get(outcome, 'registration'), 'mem');
+      assert.equal(get(outcome, 'registration_file'), relativePath);
+
+      const unconfirmed = mc.assess(fixture.root, {
+        machine: APPLY_MACHINE as unknown as Dict,
+        mapping: {},
+        clients: ['opencode'],
+      });
+      const proposed = result(unconfirmed, 'memory', 'opencode');
+      assert.equal(get(proposed, 'state'), 'proposed');
+      assert.deepEqual(get(proposed, 'candidates'), ['mem']);
+      assert.deepEqual(get(get(proposed, 'candidate_files'), 'mem'), [
+        relativePath,
+      ]);
+
+      const plan = planFor(
+        { memory: { clients: ['opencode'] } },
+        {
+          root: fixture.root,
+          mapping: { memory: { opencode: 'mem' } },
+        },
+      );
+      const planned = action(plan, 'memory', 'opencode');
+      assert.equal(get(planned, 'action'), 'reuse');
+      assert.equal(get(planned, 'file'), relativePath);
+    } finally {
+      rmSync(fixture.temp, { recursive: true, force: true });
+    }
+  });
+
+  test(`test_opencode_manual_paste_when_service_missing_from_${relativePath}`, () => {
+    const fixture = copyApplyProjectWithOpenCodeFile(relativePath);
+    try {
+      if (relativePath.endsWith('.jsonc')) markJsoncOwnerComment(fixture.file);
+      const before = readFileSync(fixture.file, 'utf8');
+      const plan = planFor(
+        { tracker: { clients: ['opencode'] } },
+        { root: fixture.root },
+      );
+      const planned = action(plan, 'tracker', 'opencode');
+      assert.equal(get(planned, 'action'), 'unsupported');
+      assert.equal(get(planned, 'file'), relativePath);
+      assert.equal(get(get(planned, 'manual'), 'file'), relativePath);
+      assert.deepEqual(toPlain(get(planned, 'entry')), {
+        type: 'remote',
+        url: 'https://tracker.example.test/mcp',
+        headers: { Authorization: 'Bearer {env:TRACKER_API_TOKEN}' },
+        oauth: false,
+      });
+      assert.deepEqual(keysOf(get(plan, 'files')), []);
+
+      const outcome = mc.apply(confirm(plan));
+      assert.deepEqual(get(outcome, 'files_written'), []);
+      assert.equal(existsSync(join(fixture.root, 'opencode.json')), false);
+      assert.equal(readFileSync(fixture.file, 'utf8'), before);
+      if (relativePath.endsWith('.jsonc')) {
+        assert.ok(readFileSync(fixture.file, 'utf8').includes('Owner note'));
+      }
+      const written = relativePath.endsWith('.jsonc')
+        ? parseJsonc(readFileSync(fixture.file, 'utf8'))
+        : readJson(fixture.file);
+      assert.equal(get(written, 'theme'), 'fixture');
+    } finally {
+      rmSync(fixture.temp, { recursive: true, force: true });
+    }
+  });
+}
+
+test('test_opencode_manual_paste_targets_highest_precedence_existing_file', () => {
+  const temp = makeTemp();
+  try {
+    const root = join(temp, 'project');
+    cpSync(APPLY_PROJECT, root, { recursive: true });
+    writeFileSync(join(root, 'opencode.jsonc'), '{"mcp":{"servers":{}}}\n');
+    mkdirSync(join(root, '.opencode'), { recursive: true });
+    writeFileSync(
+      join(root, '.opencode', 'opencode.jsonc'),
+      '{"mcp":{"servers":{}}}\n',
+    );
+    rmSync(join(root, 'opencode.json'));
+
+    const plan = planFor(
+      { tracker: { clients: ['opencode'] } },
+      { root },
+    );
+    const planned = action(plan, 'tracker', 'opencode');
+    assert.equal(get(planned, 'action'), 'unsupported');
+    assert.equal(get(planned, 'file'), '.opencode/opencode.jsonc');
+    assert.equal(
+      get(get(planned, 'manual'), 'file'),
+      '.opencode/opencode.jsonc',
+    );
+    const outcome = mc.apply(confirm(plan));
+    assert.deepEqual(get(outcome, 'files_written'), []);
+    assert.equal(existsSync(join(root, 'opencode.json')), false);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_inspect_client_stays_canonical_for_memory_alignment', () => {
+  const fixture = copyApplyProjectWithOpenCodeFile('opencode.jsonc');
+  try {
+    const project = mc.inspectProject(fixture.root, ['opencode']);
+    assert.equal(get(get(project, 'opencode'), 'present'), true);
+    assert.equal(
+      get(get(get(get(project, 'opencode'), 'entries'), 'mem'), 'file'),
+      'opencode.jsonc',
+    );
+
+    const [block, entries] = mc.inspectClient(fixture.root, 'opencode');
+    assert.equal(get(block, 'present'), false);
+    assert.equal(entries.size, 0);
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_existing_canonical_remains_write_target_when_alternate_exists', () => {
+  const temp = makeTemp();
+  try {
+    const root = join(temp, 'project');
+    cpSync(APPLY_PROJECT, root, { recursive: true });
+    cpSync(join(root, 'opencode.json'), join(root, 'opencode.jsonc'));
+    const alternateBefore = readFileSync(join(root, 'opencode.jsonc'), 'utf8');
+
+    const plan = planFor(
+      { tracker: { clients: ['opencode'] } },
+      { root },
+    );
+    const planned = action(plan, 'tracker', 'opencode');
+    assert.equal(get(planned, 'action'), 'add');
+    assert.equal(get(planned, 'file'), 'opencode.json');
+    for (const rel of [
+      'opencode.json',
+      'opencode.jsonc',
+      '.opencode/opencode.json',
+      '.opencode/opencode.jsonc',
+    ]) {
+      assert.ok(has(get(plan, 'files'), rel), `missing digest for ${rel}`);
+    }
+
+    const outcome = mc.apply(confirm(plan));
+    assert.deepEqual(get(outcome, 'files_written'), ['opencode.json']);
+    const written = readJson(join(root, 'opencode.json'));
+    assert.equal(
+      get(get(get(get(written, 'mcp'), 'servers'), 'tracker'), 'url'),
+      'https://tracker.example.test/mcp',
+    );
+    assert.equal(
+      readFileSync(join(root, 'opencode.jsonc'), 'utf8'),
+      alternateBefore,
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_manual_paste_preserves_machine_local_placeholders', () => {
+  const fixture = copyApplyProjectWithOpenCodeFile('opencode.jsonc');
+  try {
+    const doc = JSON.parse(readFileSync(fixture.file, 'utf8')) as {
+      mcp: Record<string, unknown>;
+    };
+    delete doc.mcp.mem;
+    writeFileSync(fixture.file, JSON.stringify(doc, null, 2));
+    const machine = {
+      ...APPLY_MACHINE,
+      env: [...APPLY_MACHINE.env],
+      executables: [...APPLY_MACHINE.executables],
+      local_config_refs: {
+        'machine-local memory profile': {
+          endpoint: 'https://memory.example.test/mcp',
+        },
+        LINT_MCP_COMMAND: {
+          command: [
+            '/private-tools/lint-mcp',
+            '--config=/private-path/lint.json',
+          ],
+        },
+      },
+    };
+    const plan = planFor(
+      {
+        memory: { clients: ['opencode'] },
+        lint: { clients: ['opencode'] },
+      },
+      { root: fixture.root, machine },
+    );
+
+    const memory = action(plan, 'memory', 'opencode');
+    assert.equal(get(memory, 'action'), 'unsupported');
+    assert.equal(get(get(memory, 'manual'), 'file'), 'opencode.jsonc');
+    assert.equal(
+      get(get(memory, 'entry'), 'url'),
+      '<local_config_ref:machine-local memory profile>',
+    );
+    assert.equal(get(memory, 'machine_local'), true);
+
+    const lint = action(plan, 'lint', 'opencode');
+    assert.equal(get(lint, 'action'), 'unsupported');
+    assert.equal(get(get(lint, 'manual'), 'file'), 'opencode.jsonc');
+    assert.deepEqual(toPlain(get(get(lint, 'entry'), 'command')), [
+      '<command_ref:LINT_MCP_COMMAND>',
+    ]);
+    assert.equal(get(lint, 'machine_local'), true);
+    const serialized = jsonDumps(plan);
+    assert.ok(!serialized.includes('/private-tools'));
+    assert.ok(!serialized.includes('/private-path'));
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_manual_paste_keeps_source_ref_placeholder', () => {
+  const fixture = createSourceRefFixture();
+  try {
+    cpSync(
+      join(fixture.root, 'opencode.json'),
+      join(fixture.root, 'opencode.jsonc'),
+    );
+    rmSync(join(fixture.root, 'opencode.json'));
+    const plan = mc.buildPlan(
+      fixture.root,
+      { 'declared-docs': { opencode: 'declared-target' } },
+      {
+        'declared-docs': {
+          clients: ['opencode'],
+          source: { client: 'claude', registration: 'declared-src' },
+        },
+      },
+      {
+        clients: ['claude', 'opencode'],
+        machine: fixture.machine as unknown as Dict,
+      },
+    );
+    const planned = action(plan, 'declared-docs', 'opencode');
+    assert.equal(get(planned, 'action'), 'unsupported');
+    assert.equal(get(get(planned, 'manual'), 'file'), 'opencode.jsonc');
+    assert.equal(
+      get(get(planned, 'entry'), 'url'),
+      '<source_ref:claude/declared-src>',
+    );
+    assert.deepEqual(toPlain(get(planned, 'source_ref')), {
+      client: 'claude',
+      registration: 'declared-src',
+    });
+    assertNoSourceFixtureLeaks(jsonDumps(plan));
+    assert.deepEqual(keysOf(get(plan, 'files')), ['.mcp.json']);
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+for (const relativePath of [
+  'opencode.jsonc',
+  '.opencode/opencode.json',
+  '.opencode/opencode.jsonc',
+]) {
+  test(`test_opencode_alternate_source_ref_reads_and_digests_${relativePath}`, () => {
+    const fixture = copyApplyProjectWithOpenCodeFile(relativePath);
+    try {
+      const plan = planFor(
+        {
+          'partner-api': {
+            clients: ['codex'],
+            source: { client: 'opencode', registration: 'partner' },
+          },
+        },
+        { root: fixture.root },
+      );
+      const planned = action(plan, 'partner-api', 'codex');
+      assert.equal(get(planned, 'action'), 'add');
+      assert.deepEqual(toPlain(get(planned, 'source_ref')), {
+        client: 'opencode',
+        registration: 'partner',
+        file: relativePath,
+      });
+      assert.ok(has(get(plan, 'files'), relativePath));
+      assert.ok(!has(get(plan, 'files'), 'opencode.json'));
+
+      const tampered = confirm(pyJsonLoads(jsonDumps(plan)) as Dict);
+      const wrongFile = relativePath === '.opencode/opencode.json'
+        ? 'opencode.jsonc'
+        : '.opencode/opencode.json';
+      set(
+        get(action(tampered, 'partner-api', 'codex'), 'source_ref'),
+        'file',
+        wrongFile,
+      );
+      set(get(tampered, 'files'), wrongFile, {
+        digest: null,
+        present: false,
+      });
+      throwsRegex(
+        () => mc.apply(tampered),
+        new RegExp(
+          `usable registration in ${
+            wrongFile.replaceAll('.', '\\.').replaceAll('/', '\\/')
+          }`,
+        ),
+      );
+
+      const outcome = mc.apply(confirm(plan));
+      assert.deepEqual(get(outcome, 'files_written'), ['.codex/config.toml']);
+      const codex = tomlLoads(
+        readFileSync(join(fixture.root, '.codex/config.toml'), 'utf8'),
+      );
+      assert.equal(
+        get(get(get(codex, 'mcp_servers'), 'partner'), 'url'),
+        'https://partner.example.test/mcp',
+      );
+      assert.ok(!jsonDumps(plan).includes(SENTINEL));
+    } finally {
+      rmSync(fixture.temp, { recursive: true, force: true });
+    }
+  });
+}
+
+test('test_opencode_problem_files_never_count_as_absent', () => {
+  for (const kind of [
+    'malformed',
+    'unreadable',
+    'symlink',
+    'outside',
+    'symlink-loop',
+  ]) {
+    const temp = makeTemp();
+    try {
+      const root = join(temp, 'project');
+      cpSync(APPLY_BARE, root, { recursive: true });
+      if (kind === 'malformed') {
+        writeFileSync(join(root, 'opencode.jsonc'), '{not json');
+      } else if (kind === 'unreadable') {
+        writeFileSync(join(root, 'opencode.jsonc'), '{"mcp":{}}\n');
+        chmodSync(join(root, 'opencode.jsonc'), 0o000);
+      } else if (kind === 'symlink') {
+        const outside = join(temp, 'outside.json');
+        writeFileSync(outside, '{"mcp":{}}\n');
+        symlinkSync(outside, join(root, 'opencode.jsonc'));
+      } else if (kind === 'outside') {
+        const outsideDir = join(temp, 'outside-opencode');
+        mkdirSync(outsideDir);
+        writeFileSync(join(outsideDir, 'opencode.json'), '{"mcp":{}}\n');
+        symlinkSync(outsideDir, join(root, '.opencode'));
+      } else {
+        symlinkSync('.opencode', join(root, '.opencode'));
+      }
+
+      const plan = planFor(
+        { tracker: { clients: ['opencode'] } },
+        { root },
+      );
+      const planned = action(plan, 'tracker', 'opencode');
+      assert.notEqual(get(planned, 'action'), 'add', kind);
+      assert.equal(get(planned, 'action'), 'unsupported', kind);
+      const outcome = mc.apply(confirm(plan));
+      assert.deepEqual(get(outcome, 'files_written'), [], kind);
+      assert.equal(existsSync(join(root, 'opencode.json')), false, kind);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('test_opencode_same_name_in_two_project_files_is_a_named_conflict', () => {
+  const temp = makeTemp();
+  try {
+    const root = join(temp, 'project');
+    cpSync(APPLY_PROJECT, root, { recursive: true });
+    cpSync(join(root, 'opencode.json'), join(root, 'opencode.jsonc'));
+
+    const snapshot = mc.inspectProject(root, ['opencode']);
+    const entry = get(get(get(snapshot, 'opencode'), 'entries'), 'mem');
+    assert.deepEqual(get(entry, 'files'), ['opencode.json', 'opencode.jsonc']);
+    const inspectionDiagnostics = (
+      get(get(snapshot, 'opencode'), 'diagnostics') as string[]
+    ).join('\n');
+    assert.ok(inspectionDiagnostics.includes('opencode.json'));
+    assert.ok(inspectionDiagnostics.includes('opencode.jsonc'));
+    assert.ok(inspectionDiagnostics.includes('conflict'));
+
+    const report = mc.assess(root, {
+      machine: APPLY_MACHINE as unknown as Dict,
+      mapping: { memory: { opencode: 'mem' } },
+      clients: ['opencode'],
+    });
+    const outcome = result(report, 'memory', 'opencode');
+    assert.equal(get(outcome, 'state'), 'conflict');
+    const checkDiagnostics = (get(outcome, 'diagnostics') as string[]).join('\n');
+    assert.ok(checkDiagnostics.includes('opencode.json'));
+    assert.ok(checkDiagnostics.includes('opencode.jsonc'));
+
+    const plan = planFor(
+      { memory: { clients: ['opencode'] } },
+      { root, mapping: { memory: { opencode: 'mem' } } },
+    );
+    const planned = action(plan, 'memory', 'opencode');
+    assert.equal(get(planned, 'action'), 'conflict-needs-resolution');
+    assert.equal(get(planned, 'file'), 'opencode.jsonc');
+    assert.equal(get(get(planned, 'manual'), 'file'), 'opencode.jsonc');
+    const planDiagnostics = (get(planned, 'diagnostics') as string[]).join('\n');
+    assert.ok(planDiagnostics.includes('opencode.json'));
+    assert.ok(planDiagnostics.includes('opencode.jsonc'));
+
+    const before = texts(root);
+    const alternateBefore = readFileSync(join(root, 'opencode.jsonc'), 'utf8');
+    confirm(plan, { 'memory opencode': { kind: 'replace' } });
+    const caught = throwsRegex(() => mc.apply(plan));
+    assert.ok(caught.message.includes('alternate OpenCode files'));
+    assert.deepEqual(texts(root), before);
+    assert.equal(
+      readFileSync(join(root, 'opencode.jsonc'), 'utf8'),
+      alternateBefore,
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test('test_claude_approvals_and_broad_grant_flag', () => {
@@ -807,6 +1270,7 @@ test('test_untranslatable_source_fields_are_reported_not_copied', () => {
   assert.deepEqual(toPlain(get(entry, 'source_ref')), {
     client: 'opencode',
     registration: 'partner',
+    file: 'opencode.json',
   });
   const reported = (get(entry, 'untranslated') as string[]).join('\n');
   assert.ok(reported.includes('X-Partner-Key'));
@@ -868,12 +1332,23 @@ test('test_digest_records_cover_write_destinations', () => {
       '.claude/settings.local.json',
       '.codex/config.toml',
       'opencode.json',
+      'opencode.jsonc',
+      '.opencode/opencode.json',
+      '.opencode/opencode.jsonc',
     ]),
   );
   for (const rel of keysOf(get(plan, 'files'))) {
     const meta = get(get(plan, 'files'), rel);
-    assert.equal(get(meta, 'present'), true);
-    assert.ok((get(meta, 'digest') as string).startsWith('sha256:'));
+    if (
+      ['opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc']
+        .includes(rel)
+    ) {
+      assert.equal(get(meta, 'present'), false);
+      assert.equal(get(meta, 'digest'), null);
+    } else {
+      assert.equal(get(meta, 'present'), true);
+      assert.ok((get(meta, 'digest') as string).startsWith('sha256:'));
+    }
   }
   const reuse = planFor(['memory']);
   assert.ok(!has(get(reuse, 'files'), '.mcp.json'));
@@ -1065,6 +1540,94 @@ test('test_absent_destination_appearing_is_stale', () => {
       readFileSync(join(bare, 'opencode.json'), 'utf8'),
       '{"mcp": {}}',
     );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_alternate_file_appearing_after_planning_is_refused', () => {
+  const temp = makeTemp();
+  try {
+    const root = join(temp, 'bare');
+    cpSync(APPLY_BARE, root, { recursive: true });
+    const plan = confirm(rootPlan(
+      { tracker: { clients: ['opencode'] } },
+      { root },
+    ));
+    writeFileSync(join(root, 'opencode.jsonc'), '{"mcp":{}}\n');
+    const caught = throwsRegex(() => mc.apply(plan));
+    assert.ok(caught.message.includes('opencode.jsonc'));
+    assert.equal(existsSync(join(root, 'opencode.json')), false);
+    assert.equal(
+      readFileSync(join(root, 'opencode.jsonc'), 'utf8'),
+      '{"mcp":{}}\n',
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_alternate_becoming_unreadable_is_refused', () => {
+  const temp = makeTemp();
+  try {
+    const root = join(temp, 'project');
+    cpSync(APPLY_PROJECT, root, { recursive: true });
+    const alternate = join(root, 'opencode.jsonc');
+    writeFileSync(alternate, '{"mcp":{}}\n');
+    const plan = confirm(rootPlan(
+      { tracker: { clients: ['opencode'] } },
+      { root },
+    ));
+    const before = readFileSync(join(root, 'opencode.json'), 'utf8');
+    chmodSync(alternate, 0o000);
+    const caught = throwsRegex(() => mc.apply(plan));
+    assert.ok(caught.message.includes('opencode.jsonc'));
+    assert.ok(caught.message.includes('cannot be re-read'));
+    assert.equal(readFileSync(join(root, 'opencode.json'), 'utf8'), before);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_dangling_alternate_symlink_appearing_is_refused', () => {
+  const temp = makeTemp();
+  try {
+    const root = join(temp, 'bare');
+    cpSync(APPLY_BARE, root, { recursive: true });
+    const plan = confirm(rootPlan(
+      { tracker: { clients: ['opencode'] } },
+      { root },
+    ));
+    symlinkSync(
+      join(root, 'missing-target.json'),
+      join(root, 'opencode.jsonc'),
+    );
+    const caught = throwsRegex(() => mc.apply(plan));
+    assert.ok(caught.message.includes('opencode.jsonc'));
+    assert.equal(existsSync(join(root, 'opencode.json')), false);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_dangling_alternate_symlink_beside_canonical_is_refused', () => {
+  const temp = makeTemp();
+  try {
+    const root = join(temp, 'project');
+    cpSync(APPLY_PROJECT, root, { recursive: true });
+    const plan = confirm(rootPlan(
+      { tracker: { clients: ['opencode'] } },
+      { root },
+    ));
+    const before = readFileSync(join(root, 'opencode.json'), 'utf8');
+    symlinkSync(
+      join(root, 'missing-target.json'),
+      join(root, 'opencode.jsonc'),
+    );
+    const caught = throwsRegex(() => mc.apply(plan));
+    assert.ok(caught.message.includes('opencode.jsonc'));
+    assert.ok(caught.message.includes('appeared after planning'));
+    assert.equal(readFileSync(join(root, 'opencode.json'), 'utf8'), before);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

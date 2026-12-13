@@ -102,6 +102,26 @@ reported as an explicit "unverified" diagnostic rather than silently
 skipped. See
 [project-scope client connections](memory/connections.md).
 
+`configure-mcp check`, `plan` and `apply` inspect the same four project files
+as discovery: `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`
+and `.opencode/opencode.jsonc`. Reports name the file carrying a candidate
+or confirmed registration. Although OpenCode precedence would let a higher
+layer replace a lower same-name entry, the helper treats a name in two
+project files as a conflict naming both files rather than guessing which
+object the owner intended.
+
+The helper's automated OpenCode destination remains `opencode.json`: an
+existing canonical file stays the destination, and the file may be created
+when the project has no OpenCode file. If the project has only alternate
+OpenCode files (`opencode.jsonc` and/or `.opencode/` files), the
+helper never rewrites them and never creates a second OpenCode file beside
+them. A missing service is planned as a manual edit that writes nothing and
+shows the exact redacted entry and the highest-precedence existing file to
+paste it into, preserving comments and unrelated settings. Unreadable,
+malformed, symlinked or outside-checkout OpenCode files never count as
+absent, and `apply` re-checks all four project-file slots immediately
+before writing.
+
 In OpenCode 2.2.0, `opencode debug config --standalone` can normalize a
 legacy `mcp.<server>` entry to `mcp.servers.<server>`. If the active
 mapping matches the reviewed endpoint, reuse it and verify a scoped read
