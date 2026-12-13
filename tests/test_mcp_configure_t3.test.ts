@@ -483,7 +483,7 @@ test('test_malformed_antigravity_file_blocks_and_names_client_and_redacted_path'
   assert.equal(get(actionFor(plan, 'basic-memory'), 'action'), 'conflict-needs-resolution');
   const inventoryMetadata = get(get(plan, 't3'), 'inventory');
   assert.deepEqual(get(inventoryMetadata, 'diagnostics'), [
-    'inventory antigravity source at ~/.gemini/antigravity/mcp_config.json ' +
+    'inventory antigravity user source at ~/.gemini/antigravity/mcp_config.json ' +
       'is unreadable or unknown-inspection',
   ]);
 });

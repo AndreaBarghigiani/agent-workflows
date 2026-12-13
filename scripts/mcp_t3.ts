@@ -79,6 +79,7 @@ const ENV_VAR = /^[A-Z][A-Z0-9_]*$/;
 const ENV_REFERENCE = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
 const INVENTORY_CLIENTS = new Set(['claude', 'codex', 'opencode', 'antigravity']);
 const CHECKOUT_SCOPES = new Set(['project', 'checkout-local']);
+const INVENTORY_SCOPES = new Set([...CHECKOUT_SCOPES, 'user']);
 const WRITE_RESOLUTIONS = new Set(['add', 'replace', 'reenable']);
 const ALL_RESOLUTIONS = new Set(['keep', ...WRITE_RESOLUTIONS]);
 
@@ -319,6 +320,11 @@ function inventorySourceLabel(rawSource: Dict, index: number): string {
       ? rawId
       : `source at index ${index}`;
   if (client === null) return fallback;
+  const rawScope = dictGet(rawSource, 'scope');
+  const owner =
+    nonEmptyString(rawScope) && INVENTORY_SCOPES.has(rawScope)
+      ? `${client} ${rawScope}`
+      : client;
   const rawPath = dictGet(rawSource, 'path');
   const redacted =
     nonEmptyString(rawPath) &&
@@ -329,8 +335,8 @@ function inventorySourceLabel(rawSource: Dict, index: number): string {
       ? rawPath
       : null;
   return redacted === null
-    ? `${client} source with a missing or untrusted path`
-    : `${client} source at ${redacted}`;
+    ? `${owner} source with a missing or untrusted path`
+    : `${owner} source at ${redacted}`;
 }
 
 function errorPrefix(what: string): string {

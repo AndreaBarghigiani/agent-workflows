@@ -35,6 +35,7 @@ import {
   type McpDiscoveryReport,
   type RegistrationReport,
 } from '../scripts/mcp_discover.ts';
+import { validateT3Inventory } from '../scripts/mcp_t3.ts';
 
 const TESTS = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(TESTS);
@@ -688,7 +689,7 @@ test('a BOM alone or a comments-only JSONC file is not treated as empty', () => 
   assert.equal(commentsSource?.inspection, 'unknown-inspection');
 });
 
-test('unreadable filesystem objects and truncated JSON stay unknown-inspection', () => {
+test('unreadable files and truncated JSON stay unknown-inspection', () => {
   const cases: {
     name: string;
     create: (path: string) => void;
@@ -699,20 +700,6 @@ test('unreadable filesystem objects and truncated JSON stay unknown-inspection',
       create: (path) => {
         writeText(path, '{}');
         chmodSync(path, 0);
-      },
-      diagnostic: 'configuration could not be read',
-    },
-    {
-      name: 'broken-symlink',
-      create: (path) => {
-        symlinkSync(join(dirname(path), 'missing-target'), path);
-      },
-      diagnostic: 'configuration could not be read',
-    },
-    {
-      name: 'directory',
-      create: (path) => {
-        mkdirSync(path, { recursive: true });
       },
       diagnostic: 'configuration could not be read',
     },
@@ -760,6 +747,97 @@ test('unreadable filesystem objects and truncated JSON stay unknown-inspection',
       `${testCase.name}: ${source.diagnostics.join(', ')}`,
     );
     assert.equal(report.registrations.length, 0, testCase.name);
+  }
+});
+
+test('dangling symlinks and directories at configuration paths are not sources', () => {
+  for (const create of [
+    (path: string) => symlinkSync(join(dirname(path), 'missing-target'), path),
+    (path: string) => mkdirSync(path, { recursive: true }),
+  ]) {
+    const fixture = makeFixture();
+    writeExecutable(join(fixture.pathDir, 'claude'));
+    create(join(fixture.root, '.mcp.json'));
+    const report = discover(fixture);
+    validateReport(report);
+    assert.deepEqual(report.sources, []);
+    assert.deepEqual(validateT3Inventory(report).unreliable, []);
+  }
+});
+
+test('T3 inventory diagnostics name every path discovery can emit', () => {
+  // A path missing from the T3 allowlist would degrade to "untrusted path".
+  const projectFiles = [
+    '.mcp.json',
+    '.codex/config.toml',
+    'opencode.json',
+    'opencode.jsonc',
+    '.opencode/opencode.json',
+    '.opencode/opencode.jsonc',
+    '.agents/mcp_config.json',
+  ];
+  const antigravityInstance = (name: string) =>
+    `.t3/userdata/providers/antigravity/${name}/config/mcp_config.json`;
+  const homeFiles = [
+    '.claude.json',
+    '.codex/config.toml',
+    '.config/opencode/opencode.json',
+    '.config/opencode/opencode.jsonc',
+    '.gemini/antigravity/mcp_config.json',
+    antigravityInstance('one'),
+    antigravityInstance('two'),
+  ];
+  const overrideFiles = [
+    '.claude.json',
+    'config.toml',
+    'opencode/opencode.json',
+    'opencode/opencode.jsonc',
+    'custom.json',
+  ];
+  const seen = new Set<string>();
+  for (const overrides of [false, true]) {
+    const fixture = makeFixture();
+    delete fixture.env.XDG_CONFIG_HOME;
+    for (const path of projectFiles) writeText(join(fixture.root, path), '{bad');
+    for (const path of homeFiles) writeText(join(fixture.home, path), '{bad');
+    if (overrides) {
+      const custom = join(fixture.base, 'custom');
+      for (const path of overrideFiles) writeText(join(custom, path), '{bad');
+      Object.assign(fixture.env, {
+        CLAUDE_CONFIG_DIR: custom,
+        CODEX_HOME: custom,
+        XDG_CONFIG_HOME: custom,
+        OPENCODE_CONFIG: join(custom, 'custom.json'),
+      });
+    }
+    const report = discover(fixture);
+    validateReport(report);
+    assert.deepEqual(
+      validateT3Inventory(report).unreliable,
+      report.sources.map(
+        (source) =>
+          `inventory ${source.client} ${source.scope} source at ${source.path} ` +
+          'is unreadable or unknown-inspection',
+      ),
+    );
+    for (const source of report.sources) seen.add(source.path);
+  }
+  for (const path of [
+    ...projectFiles,
+    '~/.claude.json',
+    '$CLAUDE_CONFIG_DIR/.claude.json',
+    '~/.codex/config.toml',
+    '$CODEX_HOME/config.toml',
+    '~/.config/opencode/opencode.json',
+    '~/.config/opencode/opencode.jsonc',
+    '$XDG_CONFIG_HOME/opencode/opencode.json',
+    '$XDG_CONFIG_HOME/opencode/opencode.jsonc',
+    '$OPENCODE_CONFIG',
+    '~/.gemini/antigravity/mcp_config.json',
+    '~/.t3/userdata/providers/antigravity/<instance-1>/config/mcp_config.json',
+    '~/.t3/userdata/providers/antigravity/<instance-2>/config/mcp_config.json',
+  ]) {
+    assert.ok(seen.has(path), `fixture did not cover ${path}`);
   }
 });
 

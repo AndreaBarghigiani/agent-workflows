@@ -15,7 +15,6 @@
 import {
   accessSync,
   constants,
-  lstatSync,
   readdirSync,
   realpathSync,
   statSync,
@@ -237,15 +236,6 @@ function isFile(path: string): boolean {
   }
 }
 
-function isPresent(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function xdgBase(context: Context): { display: string; actual: string } {
   const configured = context.env.XDG_CONFIG_HOME;
   if (nonEmpty(configured)) {
@@ -260,7 +250,7 @@ function projectSpec(
   path: string,
 ): SourceSpec | null {
   const actual = join(context.root, ...path.split('/'));
-  if (!isPresent(actual)) return null;
+  if (!isFile(actual)) return null;
   return {
     client,
     scope: 'project',
@@ -297,7 +287,7 @@ function fileSpec(
   section: string | null,
   projectKey?: string,
 ): SourceSpec | null {
-  if (!isPresent(actualPath)) return null;
+  if (!isFile(actualPath)) return null;
   return {
     client,
     scope,

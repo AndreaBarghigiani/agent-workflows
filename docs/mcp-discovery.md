@@ -82,9 +82,10 @@ Antigravity JSON/JSONC locations in both project and user scope. Empty Codex
 TOML already parses as an empty table. The JSON rule is deliberately narrow: a
 byte-order mark alone is not JSON whitespace, and a JSONC file containing only
 comments still contains comments, so both remain `unknown-inspection` parse
-failures. Permission-denied, dangling-symlink, directory, undecodable and
-truncated configuration paths also remain `unknown-inspection` when the client
-is otherwise detected, and continue to block exact T3 duplicate analysis.
+failures. Files that cannot be opened, decoded or parsed also remain
+`unknown-inspection` and continue to block exact T3 duplicate analysis.
+Discovery lists regular files only, so a dangling symlink or a directory at a
+configuration path is not a source.
 
 ## Inventory metadata and shadowing
 
