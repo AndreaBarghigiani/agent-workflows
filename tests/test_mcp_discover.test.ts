@@ -14,6 +14,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -514,6 +515,252 @@ test('unparseable configuration is unknown-inspection, never missing', () => {
     false,
   );
   assert.ok(formatDiscoverySummary(report).includes('unknown-inspection'));
+});
+
+test('empty or whitespace-only JSON client files inspect as zero registrations', () => {
+  const cases: {
+    client: string;
+    scope: string;
+    path: (fixture: Fixture) => string;
+    display: string;
+  }[] = [
+    {
+      client: 'claude',
+      scope: 'project',
+      path: (fixture) => join(fixture.root, '.mcp.json'),
+      display: '.mcp.json',
+    },
+    {
+      client: 'claude',
+      scope: 'user',
+      path: (fixture) => join(fixture.home, '.claude.json'),
+      display: '~/.claude.json',
+    },
+    {
+      client: 'opencode',
+      scope: 'project',
+      path: (fixture) => join(fixture.root, 'opencode.json'),
+      display: 'opencode.json',
+    },
+    {
+      client: 'opencode',
+      scope: 'project',
+      path: (fixture) => join(fixture.root, 'opencode.jsonc'),
+      display: 'opencode.jsonc',
+    },
+    {
+      client: 'opencode',
+      scope: 'project',
+      path: (fixture) => join(fixture.root, '.opencode', 'opencode.json'),
+      display: '.opencode/opencode.json',
+    },
+    {
+      client: 'opencode',
+      scope: 'project',
+      path: (fixture) => join(fixture.root, '.opencode', 'opencode.jsonc'),
+      display: '.opencode/opencode.jsonc',
+    },
+    {
+      client: 'opencode',
+      scope: 'user',
+      path: (fixture) => join(fixture.xdg, 'opencode', 'opencode.json'),
+      display: '$XDG_CONFIG_HOME/opencode/opencode.json',
+    },
+    {
+      client: 'opencode',
+      scope: 'user',
+      path: (fixture) => join(fixture.xdg, 'opencode', 'opencode.jsonc'),
+      display: '$XDG_CONFIG_HOME/opencode/opencode.jsonc',
+    },
+    {
+      client: 'antigravity',
+      scope: 'project',
+      path: (fixture) => join(fixture.root, '.agents', 'mcp_config.json'),
+      display: '.agents/mcp_config.json',
+    },
+    {
+      client: 'antigravity',
+      scope: 'user',
+      path: (fixture) => join(
+        fixture.home,
+        '.gemini',
+        'antigravity',
+        'mcp_config.json',
+      ),
+      display: '~/.gemini/antigravity/mcp_config.json',
+    },
+    {
+      client: 'antigravity',
+      scope: 'user',
+      path: (fixture) => join(
+        fixture.home,
+        '.t3',
+        'userdata',
+        'providers',
+        'antigravity',
+        'instancehash',
+        'config',
+        'mcp_config.json',
+      ),
+      display:
+        '~/.t3/userdata/providers/antigravity/<instance>/config/mcp_config.json',
+    },
+  ];
+  for (const testCase of cases) {
+    const fixture = makeFixture();
+    writeText(testCase.path(fixture), ' \t\n');
+    const report = discover(fixture);
+    validateReport(report);
+    const source = report.sources.find(
+      (candidate) =>
+        candidate.client === testCase.client &&
+        candidate.scope === testCase.scope &&
+        candidate.path === testCase.display,
+    );
+    assert.ok(source, `missing ${testCase.client}/${testCase.display}`);
+    assert.equal(source.inspection, 'ok');
+    assert.ok(
+      source.diagnostics.includes(
+        'configuration file is empty; treating it as zero registrations',
+      ),
+    );
+    assert.equal(
+      report.registrations.some((entry) => entry.client === testCase.client),
+      false,
+      `${testCase.client}/${testCase.display} produced a registration`,
+    );
+  }
+});
+
+test('empty Codex TOML project and user files keep inspecting as zero registrations', () => {
+  for (const testCase of [
+    {
+      scope: 'project',
+      path: (fixture: Fixture) => join(fixture.root, '.codex', 'config.toml'),
+      display: '.codex/config.toml',
+    },
+    {
+      scope: 'user',
+      path: (fixture: Fixture) => join(fixture.home, '.codex', 'config.toml'),
+      display: '~/.codex/config.toml',
+    },
+  ]) {
+    const fixture = makeFixture();
+    writeText(testCase.path(fixture), '');
+    const report = discover(fixture);
+    validateReport(report);
+    const source = report.sources.find(
+      (candidate) =>
+        candidate.client === 'codex' &&
+        candidate.scope === testCase.scope &&
+        candidate.path === testCase.display,
+    );
+    assert.ok(source, `missing codex/${testCase.display}`);
+    assert.equal(source.inspection, 'ok');
+    assert.deepEqual(source.diagnostics, []);
+    assert.equal(
+      report.registrations.some((entry) => entry.client === 'codex'),
+      false,
+    );
+  }
+});
+
+test('a BOM alone or a comments-only JSONC file is not treated as empty', () => {
+  const bomFixture = makeFixture();
+  writeText(join(bomFixture.root, '.mcp.json'), '\ufeff');
+  const bomReport = discover(bomFixture);
+  validateReport(bomReport);
+  const bomSource = bomReport.sources.find(
+    (source) => source.client === 'claude' && source.scope === 'project',
+  );
+  assert.equal(bomSource?.inspection, 'unknown-inspection');
+
+  const commentsFixture = makeFixture();
+  writeText(
+    join(commentsFixture.root, 'opencode.jsonc'),
+    '// only a comment\n/* and a block comment */\n',
+  );
+  const commentsReport = discover(commentsFixture);
+  validateReport(commentsReport);
+  const commentsSource = commentsReport.sources.find(
+    (source) => source.client === 'opencode' && source.scope === 'project',
+  );
+  assert.equal(commentsSource?.inspection, 'unknown-inspection');
+});
+
+test('unreadable filesystem objects and truncated JSON stay unknown-inspection', () => {
+  const cases: {
+    name: string;
+    create: (path: string) => void;
+    diagnostic: string;
+  }[] = [
+    {
+      name: 'permission-denied',
+      create: (path) => {
+        writeText(path, '{}');
+        chmodSync(path, 0);
+      },
+      diagnostic: 'configuration could not be read',
+    },
+    {
+      name: 'broken-symlink',
+      create: (path) => {
+        symlinkSync(join(dirname(path), 'missing-target'), path);
+      },
+      diagnostic: 'configuration could not be read',
+    },
+    {
+      name: 'directory',
+      create: (path) => {
+        mkdirSync(path, { recursive: true });
+      },
+      diagnostic: 'configuration could not be read',
+    },
+    {
+      name: 'undecodable',
+      create: (path) => {
+        writeFileSync(path, Buffer.from([0xff]));
+      },
+      diagnostic: 'configuration could not be read',
+    },
+    {
+      name: 'truncated',
+      create: (path) => {
+        writeText(path, '{"mcpServers":');
+      },
+      diagnostic: 'configuration could not be parsed',
+    },
+  ];
+  for (const testCase of cases) {
+    if (
+      testCase.name === 'permission-denied' &&
+      typeof process.geteuid === 'function' &&
+      process.geteuid() === 0
+    ) {
+      continue;
+    }
+    const fixture = makeFixture();
+    writeExecutable(join(fixture.pathDir, 'claude'));
+    const config = join(fixture.root, '.mcp.json');
+    testCase.create(config);
+    const report = discover(fixture);
+    validateReport(report);
+    const source = report.sources.find(
+      (candidate) =>
+        candidate.client === 'claude' &&
+        candidate.scope === 'project' &&
+        candidate.path === '.mcp.json',
+    );
+    assert.ok(source, `missing source for ${testCase.name}`);
+    assert.equal(source.inspection, 'unknown-inspection', testCase.name);
+    assert.ok(
+      source.diagnostics.some((diagnostic) =>
+        diagnostic.startsWith(testCase.diagnostic),
+      ),
+      `${testCase.name}: ${source.diagnostics.join(', ')}`,
+    );
+    assert.equal(report.registrations.length, 0, testCase.name);
+  }
 });
 
 test('discovery changes no files in fixture project or fake home', () => {

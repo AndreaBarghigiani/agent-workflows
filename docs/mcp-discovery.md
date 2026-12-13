@@ -74,6 +74,18 @@ failure. Individual registrations whose shape cannot be classified also use
 `unknown-inspection`. Tolerant JSONC parsing mirrors the existing project
 parsers.
 
+A JSON or JSONC file whose text is empty, or contains only JSON whitespace
+(space, tab, carriage return or line feed), is inspected successfully as zero
+registrations and carries the diagnostic "configuration file is empty;
+treating it as zero registrations". This applies to the Claude, OpenCode and
+Antigravity JSON/JSONC locations in both project and user scope. Empty Codex
+TOML already parses as an empty table. The JSON rule is deliberately narrow: a
+byte-order mark alone is not JSON whitespace, and a JSONC file containing only
+comments still contains comments, so both remain `unknown-inspection` parse
+failures. Permission-denied, dangling-symlink, directory, undecodable and
+truncated configuration paths also remain `unknown-inspection` when the client
+is otherwise detected, and continue to block exact T3 duplicate analysis.
+
 ## Inventory metadata and shadowing
 
 Each registration reports name, client, scope, source, transport, disabled

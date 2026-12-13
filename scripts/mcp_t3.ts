@@ -277,6 +277,62 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+const REDACTED_SOURCE_PATHS = new Map<string, Set<string>>([
+  ['claude', new Set([
+    '.mcp.json',
+    '~/.claude.json',
+    '$CLAUDE_CONFIG_DIR/.claude.json',
+  ])],
+  ['codex', new Set([
+    '.codex/config.toml',
+    '~/.codex/config.toml',
+    '$CODEX_HOME/config.toml',
+  ])],
+  ['opencode', new Set([
+    'opencode.json',
+    'opencode.jsonc',
+    '.opencode/opencode.json',
+    '.opencode/opencode.jsonc',
+    '~/.config/opencode/opencode.json',
+    '~/.config/opencode/opencode.jsonc',
+    '$XDG_CONFIG_HOME/opencode/opencode.json',
+    '$XDG_CONFIG_HOME/opencode/opencode.jsonc',
+    '$OPENCODE_CONFIG',
+  ])],
+  ['antigravity', new Set([
+    '.agents/mcp_config.json',
+    '~/.gemini/antigravity/mcp_config.json',
+  ])],
+]);
+const T3_ANTIGRAVITY_SOURCE =
+  /^~\/\.t3\/userdata\/providers\/antigravity\/<instance(?:-[0-9]+)?>\/config\/mcp_config\.json$/;
+
+function inventorySourceLabel(rawSource: Dict, index: number): string {
+  const rawClient = dictGet(rawSource, 'client');
+  const client =
+    nonEmptyString(rawClient) && INVENTORY_CLIENTS.has(rawClient)
+      ? rawClient
+      : null;
+  const rawId = dictGet(rawSource, 'id');
+  const fallback =
+    nonEmptyString(rawId) && /^source-[0-9]+$/.test(rawId)
+      ? rawId
+      : `source at index ${index}`;
+  if (client === null) return fallback;
+  const rawPath = dictGet(rawSource, 'path');
+  const redacted =
+    nonEmptyString(rawPath) &&
+    (
+      REDACTED_SOURCE_PATHS.get(client)?.has(rawPath) === true ||
+      (client === 'antigravity' && T3_ANTIGRAVITY_SOURCE.test(rawPath))
+    )
+      ? rawPath
+      : null;
+  return redacted === null
+    ? `${client} source with a missing or untrusted path`
+    : `${client} source at ${redacted}`;
+}
+
 function errorPrefix(what: string): string {
   return `invalid ${what}`;
 }
@@ -430,7 +486,7 @@ export function validateT3Inventory(raw: unknown): InventoryAssessment {
       }
       if (dictGet(rawSource, 'inspection') !== 'ok') {
         unreliable.push(
-          `inventory source ${pyRepr(dictGetOr(rawSource, 'id', index))} ` +
+          `inventory ${inventorySourceLabel(rawSource, index)} ` +
             'is unreadable or unknown-inspection',
         );
       }

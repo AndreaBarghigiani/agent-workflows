@@ -15,6 +15,7 @@
 import {
   accessSync,
   constants,
+  lstatSync,
   readdirSync,
   realpathSync,
   statSync,
@@ -236,6 +237,15 @@ function isFile(path: string): boolean {
   }
 }
 
+function isPresent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function xdgBase(context: Context): { display: string; actual: string } {
   const configured = context.env.XDG_CONFIG_HOME;
   if (nonEmpty(configured)) {
@@ -250,7 +260,7 @@ function projectSpec(
   path: string,
 ): SourceSpec | null {
   const actual = join(context.root, ...path.split('/'));
-  if (!isFile(actual)) return null;
+  if (!isPresent(actual)) return null;
   return {
     client,
     scope: 'project',
@@ -287,7 +297,7 @@ function fileSpec(
   section: string | null,
   projectKey?: string,
 ): SourceSpec | null {
-  if (!isFile(actualPath)) return null;
+  if (!isPresent(actualPath)) return null;
   return {
     client,
     scope,
@@ -482,6 +492,14 @@ function parseDocument(
 ): { doc: unknown; diagnostics: string[] } {
   if (client === 'codex') {
     return { doc: tomlLoads(text), diagnostics: [] };
+  }
+  if (/^[ \t\r\n]*$/.test(text)) {
+    return {
+      doc: {},
+      diagnostics: [
+        'configuration file is empty; treating it as zero registrations',
+      ],
+    };
   }
   let strictError: unknown = null;
   try {
