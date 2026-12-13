@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -25,6 +26,7 @@ import * as mc from '../scripts/mcp_configure.ts';
 import { jsonDumps, tomlLoads } from '../scripts/memory_connections.ts';
 import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
 import { ValueError } from '../scripts/lib/pyerrors.ts';
+import { endpointReport } from '../scripts/mcp_discover.ts';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(ROOT);
@@ -282,8 +284,52 @@ test('test_entries_emit_allowlisted_data_only', () => {
   assert.deepEqual(get(tracker, 'header_names'), ['Authorization']);
   assert.deepEqual(get(tracker, 'env_refs'), ['TRACKER_API_TOKEN']);
   assert.equal(get(tracker, 'url'), 'https://tracker.example.test');
+  assert.equal(get(get(tracker, 'endpoint'), 'host'), 'tracker.example.test');
+  assert.equal(get(get(tracker, 'endpoint'), 'host_redacted'), false);
   const codex = get(get(get(snapshot, 'codex'), 'entries'), 'tracker');
   assert.deepEqual(get(codex, 'credential_names'), ['TRACKER_API_TOKEN']);
+});
+
+test('test_url_like_stdio_command_token_is_redacted', () => {
+  const temp = makeTemp();
+  try {
+    writeJsonFile(join(temp, '.mcp.json'), {
+      mcpServers: {
+        remote_launcher: {
+          command: 'https://launcher-private.local/bin/run',
+          args: ['--stdio'],
+        },
+        ftp_remote: {
+          type: 'http',
+          url: 'ftp://ftp-private.local/mcp',
+        },
+        websocket_remote: {
+          type: 'http',
+          url: 'wss://socket-private.local:9444/mcp',
+        },
+      },
+    });
+    const snapshot = mc.inspectProject(temp, ['claude']);
+    const text = jsonDumps(snapshot);
+    for (const host of [
+      'launcher-private.local',
+      'ftp-private.local',
+      'socket-private.local',
+    ]) {
+      assert.ok(!text.includes(host));
+    }
+    const entries = get(get(snapshot, 'claude'), 'entries');
+    const entry = get(entries, 'remote_launcher');
+    assert.equal(get(entry, 'command'), '<redacted-command>');
+    assert.equal(get(entry, 'args'), 1);
+    assert.equal(get(get(entries, 'ftp_remote'), 'url'), '<redacted-url>');
+    assert.equal(
+      get(get(entries, 'websocket_remote'), 'url'),
+      'wss://<redacted-host>:9444',
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test('test_unknown_and_unsupported_shapes_are_named', () => {
@@ -2056,6 +2102,549 @@ test('test_single_underscore_names_remain_valid', () => {
   assert.ok(mc.registrationNameProblem('victim__read') !== null);
 });
 
+
+// --- Endpoint-host redaction regression fixtures ----------------------------
+
+const CHECKOUT_CLIENTS = ['claude', 'codex', 'opencode', 'antigravity'];
+
+interface EndpointFixture {
+  temp: string;
+  root: string;
+  machine: Record<string, unknown>;
+  mapping: Record<string, unknown>;
+  machineSelections: Record<string, unknown>;
+  inventory: Record<string, unknown>;
+  t3State: Record<string, unknown>;
+  manifestIds: string[];
+  forbiddenHosts: string[];
+  machineFile: string;
+  mappingFile: string;
+  selectionsFile: string;
+  inventoryFile: string;
+  t3StateFile: string;
+}
+
+function endpointFixtureService(
+  id: string,
+  connection: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    id,
+    purpose: 'Endpoint redaction fixture service.',
+    required: true,
+    workflows: ['*'],
+    guidance: ['docs/guide.md'],
+    connection,
+    verification: {
+      description: 'One read-only fixture check.',
+      read_only: true,
+    },
+  };
+}
+
+function redactedEndpointFixture(url: string): Record<string, unknown> {
+  const endpoint = endpointReport(url);
+  assert.notEqual(endpoint, null);
+  return endpoint as unknown as Record<string, unknown>;
+}
+
+function writeJsonFile(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function createEndpointRedactionFixture(): EndpointFixture {
+  const temp = realpathSync(
+    mkdtempSync(join(tmpdir(), 'aw-mcp-endpoint-redaction-')),
+  );
+  const root = join(temp, 'project');
+  const home = join(temp, 'home');
+  const xdg = join(temp, 'xdg');
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  mkdirSync(join(root, '.codex'), { recursive: true });
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(xdg, 'agent-workflows'), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(root, 'docs', 'guide.md'), '# fixture guidance\n');
+
+  const localServices = [
+    {
+      id: 'memory-private',
+      ref: 'memory private profile',
+      endpoint: 'https://memory-private.local:8443/mcp',
+      registration: 'memory_private',
+    },
+    {
+      id: 'memory-loopback',
+      ref: 'memory loopback profile',
+      endpoint: 'http://127.0.0.1:8765/mcp',
+      registration: 'memory_loopback',
+    },
+    {
+      id: 'memory-public',
+      ref: 'memory public profile',
+      endpoint: 'https://memory.example.test/mcp',
+      registration: 'memory_public',
+    },
+    {
+      id: 'memory-mismatch',
+      ref: 'memory mismatch profile',
+      endpoint: 'https://memory-expected.local/mcp',
+      registration: 'memory_mismatch',
+      registered: 'https://memory-actual.local/mcp',
+    },
+  ];
+  const declaredServices = [
+    {
+      id: 'declared-docs',
+      url: 'https://docs.example.test/mcp',
+      registration: 'declared_docs',
+    },
+    {
+      id: 'declared-mismatch',
+      url: 'https://declared-expected.example.test/mcp',
+      registration: 'declared_mismatch',
+      registered: 'https://declared-actual.local/mcp',
+    },
+  ];
+  const undeclaredUrl = 'https://undeclared-private.local:9443/mcp';
+  const personalUrl = 'https://personal-private.local/mcp';
+
+  const services = [
+    ...localServices.map((service) =>
+      endpointFixtureService(service.id, {
+        type: 'remote',
+        local_config_ref: service.ref,
+      }),
+    ),
+    ...declaredServices.map((service) =>
+      endpointFixtureService(service.id, {
+        type: 'remote',
+        url: service.url,
+      }),
+    ),
+  ];
+  writeJsonFile(join(root, '.agents', 'mcp-requirements.json'), {
+    version: 1,
+    services,
+  });
+
+  const registrations: Record<string, string> = {};
+  for (const service of localServices) {
+    registrations[service.registration] = service.registered ?? service.endpoint;
+  }
+  for (const service of declaredServices) {
+    registrations[service.registration] = service.registered ?? service.url;
+  }
+  registrations.undeclared_private = undeclaredUrl;
+  registrations.personal_remote = personalUrl;
+
+  writeJsonFile(join(root, '.mcp.json'), {
+    mcpServers: Object.fromEntries(
+      Object.entries(registrations).map(([name, url]) => [
+        name,
+        { type: 'http', url },
+      ]),
+    ),
+  });
+  writeFileSync(
+    join(root, '.codex', 'config.toml'),
+    Object.entries(registrations)
+      .map(
+        ([name, url]) =>
+          `[mcp_servers.${name}]\nurl = ${JSON.stringify(url)}\n`,
+      )
+      .join('\n'),
+  );
+  writeJsonFile(join(root, 'opencode.json'), {
+    mcp: Object.fromEntries(
+      Object.entries(registrations).map(([name, url]) => [
+        name,
+        { type: 'remote', url, enabled: true },
+      ]),
+    ),
+  });
+  writeJsonFile(join(root, '.agents', 'mcp_config.json'), {
+    mcpServers: Object.fromEntries(
+      Object.entries(registrations).map(([name, url]) => [
+        name,
+        { serverUrl: url },
+      ]),
+    ),
+  });
+
+  const machine = {
+    name: 'fixture-machine',
+    env: [],
+    executables: [],
+    local_config_refs: Object.fromEntries(
+      localServices.map((service) => [
+        service.ref,
+        { endpoint: service.endpoint },
+      ]),
+    ),
+  };
+  const mapping = Object.fromEntries(
+    [...localServices, ...declaredServices].map((service) => [
+      service.id,
+      Object.fromEntries(
+        [...CHECKOUT_CLIENTS, 't3'].map((client) => [client, service.registration]),
+      ),
+    ]),
+  ) as Record<string, unknown>;
+  mapping['personal-remote'] = Object.fromEntries(
+    CHECKOUT_CLIENTS.map((client) => [client, 'personal_remote']),
+  );
+  const machineSelections = {
+    version: 3,
+    declined: {},
+    personal: {
+      'personal-remote': {
+        type: 'remote',
+        url: personalUrl,
+        clients: Object.fromEntries(
+          CHECKOUT_CLIENTS.map((client) => [client, { args: [] }]),
+        ),
+      },
+    },
+    catalog: {},
+  };
+  writeJsonFile(
+    join(xdg, 'agent-workflows', 'mcp-selections.json'),
+    machineSelections,
+  );
+
+  const inventory = {
+    kind: 'mcp-discovery',
+    version: 1,
+    registrations: CHECKOUT_CLIENTS.map((client) => ({
+      name: 'undeclared_private',
+      client,
+      scope: 'project',
+      source: 'fixture',
+      transport: 'remote',
+      disabled: false,
+      inspection: 'ok',
+      endpoint: redactedEndpointFixture(undeclaredUrl),
+      command: null,
+      env_refs: [],
+      credential_names: [],
+      shadowed: false,
+      shadowing: {},
+      notes: [],
+    })),
+    machine,
+  };
+  const t3Servers = Object.fromEntries(
+    Object.entries(registrations).map(([name, url]) => [
+      name,
+      { enabled: true, url },
+    ]),
+  );
+  const t3State = {
+    kind: 't3-mcp-state',
+    version: 1,
+    identity: {
+      environment_id: 'fixture-environment',
+      environment_name: 'fixture-machine',
+      project_id: 'fixture-project',
+      checkout: root,
+      environment_verified: true,
+      project_registered: true,
+    },
+    access: {
+      link: 'full-access',
+      expires: '2099-01-01T00:00:00Z',
+      caller: 'eligible',
+    },
+    scopes: {
+      project: { servers: t3Servers },
+      environment: { servers: {} },
+    },
+  };
+
+  const files = {
+    machineFile: join(temp, 'machine.json'),
+    mappingFile: join(temp, 'mapping.json'),
+    selectionsFile: join(temp, 'selections.json'),
+    inventoryFile: join(temp, 'inventory.json'),
+    t3StateFile: join(temp, 't3-state.json'),
+  };
+  const manifestIds = services.map((service) => service.id as string);
+  writeJsonFile(files.machineFile, machine);
+  writeJsonFile(files.mappingFile, mapping);
+  writeJsonFile(files.selectionsFile, manifestIds);
+  writeJsonFile(files.inventoryFile, inventory);
+  writeJsonFile(files.t3StateFile, t3State);
+
+  return {
+    temp,
+    root,
+    machine,
+    mapping,
+    machineSelections,
+    inventory,
+    t3State,
+    manifestIds,
+    forbiddenHosts: [
+      'memory-private.local',
+      'memory-expected.local',
+      'memory-actual.local',
+      'memory.example.test',
+      '127.0.0.1',
+      'undeclared-private.local',
+      'personal-private.local',
+      'declared-actual.local',
+    ],
+    ...files,
+  };
+}
+
+function assertNoFixtureHosts(value: unknown, fixture: EndpointFixture): string {
+  const text = jsonDumps(value);
+  for (const host of fixture.forbiddenHosts) {
+    assert.ok(
+      !text.includes(host),
+      `fixture host ${host} leaked in output`,
+    );
+  }
+  return text;
+}
+
+function runCliProcess(
+  fixture: EndpointFixture,
+  argv: string[],
+): [number, string, string] {
+  const proc = spawnSync(process.execPath, [SCRIPT, ...argv], {
+    cwd: REPO,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      HOME: join(fixture.temp, 'home'),
+      XDG_CONFIG_HOME: join(fixture.temp, 'xdg'),
+    },
+  });
+  return [proc.status ?? 1, proc.stdout, proc.stderr];
+}
+
+function endpointOf(entry: unknown): unknown {
+  return get(entry, 'endpoint');
+}
+
+test('test_endpoint_hosts_are_redacted_for_every_checkout_client_in_check_and_plan', () => {
+  const fixture = createEndpointRedactionFixture();
+  try {
+    for (const client of CHECKOUT_CLIENTS) {
+      for (const withInventory of [false, true]) {
+        const report = mc.assess(fixture.root, {
+          machine: structuredClone(fixture.machine) as Dict,
+          mapping: fixture.mapping,
+          clients: [client],
+          machineSelections: structuredClone(fixture.machineSelections) as never,
+          inventory: withInventory ? fixture.inventory : undefined,
+        });
+        assertNoFixtureHosts(report, fixture);
+        const entries = get(get(get(report, 'clients'), client), 'entries');
+
+        const privateEntry = get(entries, 'memory_private');
+        assert.equal(get(privateEntry, 'url'), 'https://<redacted-host>:8443');
+        assert.equal(get(endpointOf(privateEntry), 'scheme'), 'https');
+        assert.equal(get(endpointOf(privateEntry), 'host'), null);
+        assert.equal(get(endpointOf(privateEntry), 'host_class'), 'private');
+        assert.equal(get(endpointOf(privateEntry), 'port'), 8443);
+        assert.equal(get(endpointOf(privateEntry), 'host_redacted'), true);
+
+        const loopbackEntry = get(entries, 'memory_loopback');
+        assert.equal(get(loopbackEntry, 'url'), 'http://<redacted-host>:8765');
+        assert.equal(get(endpointOf(loopbackEntry), 'scheme'), 'http');
+        assert.equal(get(endpointOf(loopbackEntry), 'host_class'), 'loopback');
+        assert.equal(get(endpointOf(loopbackEntry), 'port'), 8765);
+
+        const publicEntry = get(entries, 'memory_public');
+        assert.equal(get(publicEntry, 'url'), 'https://<redacted-host>');
+        assert.equal(get(endpointOf(publicEntry), 'host_class'), 'public');
+        assert.equal(get(endpointOf(publicEntry), 'host'), null);
+
+        const declaredEntry = get(entries, 'declared_docs');
+        assert.equal(get(declaredEntry, 'url'), 'https://docs.example.test');
+        assert.equal(get(endpointOf(declaredEntry), 'host'), 'docs.example.test');
+        assert.equal(get(endpointOf(declaredEntry), 'host_redacted'), false);
+
+        const undeclaredEntry = get(entries, 'undeclared_private');
+        assert.equal(
+          get(undeclaredEntry, 'url'),
+          'https://<redacted-host>:9443',
+        );
+        assert.equal(get(endpointOf(undeclaredEntry), 'host'), null);
+
+        const personalEntry = get(entries, 'personal_remote');
+        assert.equal(get(personalEntry, 'url'), 'https://<redacted-host>');
+        assert.equal(get(endpointOf(personalEntry), 'host'), null);
+
+        const localMismatch = result(report, 'memory-mismatch', client);
+        assert.equal(get(localMismatch, 'state'), 'conflict');
+        assert.ok(
+          (get(localMismatch, 'diagnostics') as string[]).some((diagnostic) =>
+            diagnostic.includes('different endpoint or command'),
+          ),
+        );
+        const declaredMismatch = result(report, 'declared-mismatch', client);
+        assert.equal(get(declaredMismatch, 'state'), 'conflict');
+        assert.ok(
+          (get(declaredMismatch, 'diagnostics') as string[]).some((diagnostic) =>
+            diagnostic.includes('different endpoint or command'),
+          ),
+        );
+        const personalResult = result(report, 'personal-remote', client);
+        assert.equal(get(personalResult, 'state'), 'satisfied');
+
+        const undeclared = get(report, 'undeclared') as unknown[];
+        if (withInventory) {
+          assert.equal(undeclared.length, 1);
+          assert.equal(get(undeclared[0], 'name'), 'undeclared_private');
+          assert.ok(!has(undeclared[0], 'url'));
+          assert.ok(!has(undeclared[0], 'endpoint'));
+        } else {
+          assert.deepEqual(undeclared, []);
+        }
+      }
+
+      const plan = mc.buildPlan(
+        fixture.root,
+        fixture.mapping,
+        [...fixture.manifestIds, 'personal-remote'],
+        {
+          machine: structuredClone(fixture.machine) as Dict,
+          clients: [client],
+          machineSelections: structuredClone(fixture.machineSelections) as never,
+        },
+      );
+      assertNoFixtureHosts(plan, fixture);
+      const mismatchAction = action(plan, 'memory-mismatch', client);
+      const endpointField = client === 'antigravity' ? 'serverUrl' : 'url';
+      assert.equal(
+        get(get(mismatchAction, 'entry'), endpointField),
+        '<local_config_ref:memory mismatch profile>',
+      );
+    }
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_endpoint_hosts_are_redacted_for_t3_check_and_plan', () => {
+  const fixture = createEndpointRedactionFixture();
+  try {
+    const report = mc.assess(fixture.root, {
+      machine: structuredClone(fixture.machine) as Dict,
+      mapping: fixture.mapping,
+      clients: ['t3'],
+      t3State: fixture.t3State,
+      t3Inventory: fixture.inventory,
+    });
+    assertNoFixtureHosts(report, fixture);
+    const localMismatch = result(report, 'memory-mismatch', 't3');
+    assert.equal(get(localMismatch, 'state'), 'conflict');
+    assert.ok(
+      (get(localMismatch, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes('cannot be proven exactly equal'),
+      ),
+    );
+    const existing = get(localMismatch, 'existing');
+    assert.equal(get(existing, 'url'), 'https://<redacted-host>');
+    assert.equal(get(endpointOf(existing), 'host'), null);
+    assert.equal(get(endpointOf(existing), 'host_class'), 'private');
+
+    const plan = mc.buildPlan(fixture.root, fixture.mapping, fixture.manifestIds, {
+      machine: structuredClone(fixture.machine) as Dict,
+      clients: ['t3'],
+      t3State: fixture.t3State,
+      t3Inventory: fixture.inventory,
+    });
+    assertNoFixtureHosts(plan, fixture);
+    const mismatchAction = action(plan, 'memory-mismatch', 't3');
+    assert.equal(
+      get(get(mismatchAction, 'entry'), 'url'),
+      '<local_config_ref:memory mismatch profile>',
+    );
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
+test('test_cli_check_and_plan_stdout_stderr_never_echo_fixture_hosts', () => {
+  const fixture = createEndpointRedactionFixture();
+  try {
+    for (const client of CHECKOUT_CLIENTS) {
+      const shared = [
+        '--root',
+        fixture.root,
+        '--clients',
+        client,
+        '--mapping',
+        fixture.mappingFile,
+        '--machine',
+        fixture.machineFile,
+      ];
+      for (const inventoryArgs of [
+        ['--inventory', fixture.inventoryFile],
+        ['--no-inventory'],
+      ]) {
+        const [code, out, err] = runCliProcess(fixture, [
+          'check',
+          ...shared,
+          ...inventoryArgs,
+        ]);
+        assert.equal(code, 0, err);
+        assertNoFixtureHosts({ out, err }, fixture);
+        JSON.parse(out) as Record<string, unknown>;
+      }
+      const [planCode, planOut, planErr] = runCliProcess(fixture, [
+        'plan',
+        ...shared,
+        '--selections',
+        fixture.selectionsFile,
+      ]);
+      assert.equal(planCode, 0, planErr);
+      assertNoFixtureHosts({ out: planOut, err: planErr }, fixture);
+      JSON.parse(planOut) as Record<string, unknown>;
+    }
+
+    const t3Shared = [
+      '--root',
+      fixture.root,
+      '--clients',
+      't3',
+      '--mapping',
+      fixture.mappingFile,
+      '--machine',
+      fixture.machineFile,
+      '--t3-state',
+      fixture.t3StateFile,
+      '--inventory',
+      fixture.inventoryFile,
+    ];
+    const [checkCode, checkOut, checkErr] = runCliProcess(fixture, [
+      'check',
+      ...t3Shared,
+    ]);
+    assert.equal(checkCode, 0, checkErr);
+    assertNoFixtureHosts({ out: checkOut, err: checkErr }, fixture);
+    JSON.parse(checkOut) as Record<string, unknown>;
+    const [planCode, planOut, planErr] = runCliProcess(fixture, [
+      'plan',
+      ...t3Shared,
+      '--selections',
+      fixture.selectionsFile,
+    ]);
+    assert.equal(planCode, 0, planErr);
+    assertNoFixtureHosts({ out: planOut, err: planErr }, fixture);
+    JSON.parse(planOut) as Record<string, unknown>;
+  } finally {
+    rmSync(fixture.temp, { recursive: true, force: true });
+  }
+});
+
 // --- AntigravityTests -------------------------------------------------------
 
 test('test_antigravity_inspection_covers_shapes_redaction_and_notes', () => {
@@ -2071,7 +2660,12 @@ test('test_antigravity_inspection_covers_shapes_redaction_and_notes', () => {
   const memory = get(entries, 'memory');
   assert.equal(get(memory, 'transport'), 'remote');
   assert.equal(get(memory, 'inspection'), 'ok');
-  assert.equal(get(memory, 'url'), 'https://memory.example.test');
+  assert.equal(get(memory, 'url'), 'https://<redacted-host>');
+  assert.equal(get(get(memory, 'endpoint'), 'host'), null);
+  assert.equal(get(get(memory, 'endpoint'), 'host_redacted'), true);
+  assert.equal(get(get(memory, 'endpoint'), 'scheme'), 'https');
+  assert.equal(get(get(memory, 'endpoint'), 'host_class'), 'public');
+  assert.equal(get(get(memory, 'endpoint'), 'port'), null);
   assert.deepEqual(get(memory, 'notes'), []);
 
   // Remote url alias
@@ -2079,12 +2673,16 @@ test('test_antigravity_inspection_covers_shapes_redaction_and_notes', () => {
   assert.equal(get(alias, 'transport'), 'remote');
   assert.equal(get(alias, 'inspection'), 'ok');
   assert.equal(get(alias, 'url'), 'https://docs.example.test');
+  assert.equal(get(get(alias, 'endpoint'), 'host'), 'docs.example.test');
+  assert.equal(get(get(alias, 'endpoint'), 'host_redacted'), false);
 
   // Both serverUrl and url: serverUrl wins with a note
   const both = get(entries, 'both_urls');
   assert.equal(get(both, 'transport'), 'remote');
   assert.equal(get(both, 'inspection'), 'ok');
-  assert.equal(get(both, 'url'), 'https://primary.example.test');
+  assert.equal(get(both, 'url'), 'https://<redacted-host>');
+  assert.equal(get(get(both, 'endpoint'), 'host'), null);
+  assert.equal(get(get(both, 'endpoint'), 'host_redacted'), true);
   assert.ok(
     (get(both, 'notes') as string[]).some(
       (n) => n.includes('serverUrl') && n.includes('url'),

@@ -26,7 +26,9 @@ import {
   DISCOVERY_REPORT_KIND,
   DISCOVERY_REPORT_VERSION,
   discoverMcpRegistrations,
+  endpointReport,
   formatDiscoverySummary,
+  redactedEndpointUrl,
   type McpDiscoveryReport,
   type RegistrationReport,
 } from '../scripts/mcp_discover.ts';
@@ -381,6 +383,24 @@ test('secret values and private endpoint material never appear in JSON or summar
   assert.equal(publicEntry.endpoint?.host_class, 'public');
   assert.ok(summary.includes('<redacted-host>'));
   assert.ok(summary.includes('literal env/header values'));
+});
+
+test('endpointReport and redactedEndpointUrl expose the shared rendering contract', () => {
+  assert.equal(redactedEndpointUrl(null), null);
+  assert.equal(
+    redactedEndpointUrl(endpointReport('https://secret-nas.local:8443/mcp')),
+    'https://<redacted-host>:8443',
+  );
+  assert.equal(
+    redactedEndpointUrl(endpointReport('ftp://secret-nas.local/mcp')),
+    '<redacted-url>',
+  );
+  const named = endpointReport('https://docs.example.test/mcp');
+  if (named === null) assert.fail('expected a valid endpoint report');
+  assert.equal(
+    redactedEndpointUrl({ ...named, host: 'docs.example.test', host_redacted: false }),
+    'https://docs.example.test',
+  );
 });
 
 test('launch strings, absolute command directories and special IPs are redacted', () => {

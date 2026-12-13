@@ -45,11 +45,13 @@
  * inputs are JSON files holding names and pointers only.
  *
  * Emission contract: reports and snapshots contain allowlisted data only —
- * server names, file scopes, transport, enabled state, sanitized endpoint
- * origins (no userinfo, path, query or fragment), the executable token
- * (never its arguments), credential environment-variable NAMES and header
- * NAMES. No environment value, header value, command argument or other
- * secret-bearing string appears in any emitted structure.
+ * server names, file scopes, transport, enabled state, endpoint scheme,
+ * optional port and host classification, endpoint hosts only when an equivalent
+ * URL is declared in the tracked manifest (otherwise `<redacted-host>`;
+ * never userinfo, path, query or fragment), the executable token (never its
+ * arguments), credential environment-variable NAMES and header NAMES. No
+ * environment value, header value, command argument, private endpoint host
+ * or other secret-bearing string appears in any emitted structure.
  *
  * States per (service, client): `satisfied`, `proposed` (actionable but
  * unapplied), `conflict` (same-name clash, auth mismatch, duplicate or
@@ -115,7 +117,10 @@ import { ANTIGRAVITY_DESTINATION, ANTIGRAVITY_SETUP } from './lib/antigravity_se
 import { detectHarnesses, formatHarnessSummary } from './harness_detect.ts';
 import {
   discoverMcpRegistrations,
+  endpointReport,
   formatDiscoverySummary,
+  redactedEndpointUrl,
+  type EndpointReport,
 } from './mcp_discover.ts';
 import {
   applyManifestAdoption,
@@ -1141,6 +1146,22 @@ function manifestOf(root: string): [Dict, Dict[]] {
   return [info, services];
 }
 
+/** Remote endpoint URLs the tracked manifest explicitly makes portable. */
+function declaredManifestUrls(services: readonly Dict[]): string[] {
+  const urls: string[] = [];
+  for (const service of services) {
+    const connection = dictGetOr(service, 'connection', null);
+    if (
+      isDict(connection) &&
+      dictGet(connection, 'type') === 'remote' &&
+      typeof dictGet(connection, 'url') === 'string'
+    ) {
+      urls.push(dictGet(connection, 'url') as string);
+    }
+  }
+  return urls;
+}
+
 // --- Client file parsing -----------------------------------------------------
 
 export interface InspectEntry {
@@ -1195,13 +1216,37 @@ function inspectEntry(name: string, shape: string): InspectEntry {
 }
 
 /** Allowlisted, redacted view of one registration entry. */
-function publicEntry(entry: InspectEntry): Dict {
+function publicEntry(
+  entry: InspectEntry,
+  declaredUrls: readonly string[] = [],
+): Dict {
+  const rawEndpoint = endpointReport(entry.url);
+  const isDeclared =
+    rawEndpoint !== null &&
+    declaredUrls.some((declared) => equivalentUrl(entry.url, declared));
+  let endpoint: EndpointReport | null = rawEndpoint;
+  if (rawEndpoint !== null && isDeclared) {
+    endpoint = {
+      ...rawEndpoint,
+      host: pyUrlsplit(entry.url as string).hostname,
+      host_redacted: false,
+    };
+  }
+  const command =
+    entry.command !== null &&
+      entry.command.length > 0 &&
+      entry.command[0].includes('://')
+      ? '<redacted-command>'
+      : entry.command
+        ? entry.command[0]
+        : null;
   const block = new Map<string, unknown>([
     ['transport', entry.transport],
     ['inspection', entry.inspection],
     ['shape', entry.shape],
-    ['url', originOf(entry.url)],
-    ['command', entry.command ? entry.command[0] : null],
+    ['url', redactedEndpointUrl(endpoint)],
+    ['endpoint', endpoint],
+    ['command', command],
     ['args', entry.command ? entry.command.length - 1 : 0],
     ['enabled', entry.enabled],
     ['env_names', pySortedStrings(entry.env_names)],
@@ -1217,26 +1262,6 @@ function publicEntry(entry: InspectEntry): Dict {
     );
   }
   return block;
-}
-
-/** Scheme + authority only; never userinfo, path, query or fragment. */
-function originOf(url: unknown): string | null {
-  if (typeof url !== 'string') return null;
-  let parts;
-  let host: string | null;
-  let port: number | null;
-  try {
-    parts = pyUrlsplit(url);
-    host = parts.hostname;
-    port = parts.port;
-  } catch (error) {
-    if ((error as Error)?.name !== 'ValueError') throw error;
-    return null;
-  }
-  if (!parts.scheme || !host) return null;
-  let origin = `${parts.scheme}://${host}`;
-  if (port !== null) origin += `:${port}`;
-  return origin;
 }
 
 /**
@@ -1937,7 +1962,10 @@ function parseClient(
   root: string,
   client: string,
   machine?: Dict,
+  declaredUrls?: readonly string[],
 ): ParsedClient {
+  const effectiveDeclaredUrls =
+    declaredUrls ?? declaredManifestUrls(manifestOf(root)[1]);
   const relativePath = CLIENT_PATHS[client];
   const path = join(root, relativePath);
   const boundary = inspectDestination(root, relativePath, { inGitRepo: false });
@@ -2014,7 +2042,7 @@ function parseClient(
     client === 'antigravity' ? antigravitySecretValues(machine) : [];
   const entriesBlock = new Map<string, unknown>();
   for (const [name, entry] of entries) {
-    const pub = publicEntry(entry);
+    const pub = publicEntry(entry, effectiveDeclaredUrls);
     if (client === 'antigravity') {
       const pubUrl = dictGet(pub, 'url');
       if (
@@ -2026,6 +2054,7 @@ function parseClient(
             containsAntigravitySecret(pubUrl, antigravitySecrets, true)))
       ) {
         dictSet(pub, 'url', null);
+        dictSet(pub, 'endpoint', null);
       }
       const pubCommand = dictGet(pub, 'command');
       if (
@@ -2068,8 +2097,9 @@ export function inspectProject(
   machine?: Dict,
 ): Dict {
   const snapshot = new Map<string, unknown>();
+  const declaredUrls = declaredManifestUrls(manifestOf(root)[1]);
   for (const client of checkClients(clients)) {
-    snapshot.set(client, parseClient(root, client, machine)[0]);
+    snapshot.set(client, parseClient(root, client, machine, declaredUrls)[0]);
   }
   return snapshot;
 }
@@ -2857,11 +2887,12 @@ export function assess(
     (dictGetOr(machine, 'name', null) as string | null) ??
     'this machine';
   const selectedClients = checkClients(options.clients ?? CLIENTS);
+  const [manifestInfo, services] = manifestOf(root);
+  const declaredUrls = declaredManifestUrls(services);
   const parsed = new Map<string, ParsedClient>();
   for (const client of selectedClients) {
-    parsed.set(client, parseClient(root, client, machine));
+    parsed.set(client, parseClient(root, client, machine, declaredUrls));
   }
-  const [manifestInfo, services] = manifestOf(root);
   const results: Dict[] = [];
   const personal = personalEntriesForClients(options.machineSelections, selectedClients);
   for (const service of [...services, ...personal.map(([, service]) => service)]) {

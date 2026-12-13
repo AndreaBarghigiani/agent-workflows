@@ -100,7 +100,10 @@ command arguments or URL userinfo, paths, query strings or fragments. Remote
 endpoints are reduced to scheme, optional port and host classification.
 JSON uses `null` for the host and the summary shows `<redacted-host>`.
 This also protects private DNS names under public suffixes, which cannot
-be identified reliably from local configuration alone.
+be identified reliably from local configuration alone. `check` renders
+inspected registration endpoints through the same boundary: scheme, optional
+port and host class remain available, while the host is `<redacted-host>`
+unless the exact URL is already declared in the tracked manifest.
 
 Executable paths follow harness detection's redaction: standard OS binary
 directories literally, `<project>/.../<command>` inside the checkout, allowlisted home

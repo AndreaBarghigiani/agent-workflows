@@ -105,7 +105,12 @@ records its evidence and status (`proposed`, `unverified`,
 translating outside-helper clients. Any unverified or rejected external
 proposal refuses `apply`.
 
-Both private machine-local endpoints declared through `local_config_ref`
+In `check` output, inspected remote registration endpoints keep only safe
+facts — scheme, optional port and host classification — with the host rendered
+as `<redacted-host>`. A host may be named only when the exact URL is declared
+in the tracked `.agents/mcp-requirements.json`; endpoint mismatches are still
+reported without printing the private registered host. Both private
+machine-local endpoints declared through `local_config_ref`
 (redacted as `<local_config_ref:...>`) and path-bearing or URL-bearing
 stdio commands declared through `command_ref` (redacted as
 `<command_ref:...>`) stay out of plan output; resolved `command_ref`

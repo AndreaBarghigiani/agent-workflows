@@ -589,7 +589,7 @@ function hostClass(hostname: string): EndpointReport['host_class'] {
   return 'public';
 }
 
-function endpointReport(url: string | null): EndpointReport | null {
+export function endpointReport(url: string | null): EndpointReport | null {
   if (typeof url !== 'string' || url === '') return null;
   try {
     const parts = pyUrlsplit(url);
@@ -612,6 +612,17 @@ function endpointReport(url: string | null): EndpointReport | null {
   } catch {
     return null;
   }
+}
+
+/** Scheme + redacted or explicitly safe host rendering of an endpoint report. */
+export function redactedEndpointUrl(
+  endpoint: EndpointReport | null,
+): string | null {
+  if (endpoint === null) return null;
+  if (endpoint.scheme === null) return '<redacted-url>';
+  return `${endpoint.scheme}://${endpoint.host ?? '<redacted-host>'}${
+    endpoint.port === null ? '' : `:${endpoint.port}`
+  }`;
 }
 
 function redactExecutablePath(

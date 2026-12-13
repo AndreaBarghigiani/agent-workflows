@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import * as mcpRequirements from './mcp_requirements.ts';
+import { endpointReport, redactedEndpointUrl } from './mcp_discover.ts';
 import { jsonDumpsSorted } from './memory_connections.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { pyRepr, pyStrRepr } from './lib/pyrepr.ts';
@@ -904,16 +905,14 @@ function referenceNames(value: unknown): string[] {
 
 function redactUrl(value: unknown): string | null {
   if (typeof value !== 'string' || !value) return null;
-  try {
-    const parts = pyUrlsplit(value);
-    if (parts.scheme !== 'http' && parts.scheme !== 'https') {
-      return '<redacted-url>';
-    }
-    if (parts.hostname === null || parts.hostname === '') return '<redacted-url>';
-    return `${parts.scheme}://<redacted-host>${parts.port === null ? '' : `:${parts.port}`}`;
-  } catch {
+  const endpoint = endpointReport(value);
+  if (
+    endpoint === null ||
+    (endpoint.scheme !== 'http' && endpoint.scheme !== 'https')
+  ) {
     return '<redacted-url>';
   }
+  return redactedEndpointUrl(endpoint);
 }
 
 function redactCommand(value: unknown): string | null {
@@ -982,6 +981,14 @@ export function redactedT3Entry(raw: unknown): Dict {
     ['inspection', remote || stdio ? 'ok' : 'unknown-inspection'],
     ['enabled', typeof dictGet(entry, 'enabled') === 'boolean' ? dictGet(entry, 'enabled') : null],
     ['url', redactUrl(dictGet(entry, 'url'))],
+    [
+      'endpoint',
+      endpointReport(
+        typeof dictGet(entry, 'url') === 'string'
+          ? (dictGet(entry, 'url') as string)
+          : null,
+      ),
+    ],
     ['command', redactCommand(dictGet(entry, 'command'))],
     ['args', Array.isArray(dictGet(entry, 'args')) ? (dictGet(entry, 'args') as unknown[]).length : 0],
     ['header_names', headerInfo.names],

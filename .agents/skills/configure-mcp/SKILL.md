@@ -59,9 +59,11 @@ node bin/agent-workflows.ts mcp_configure discover --root . --format json
 node bin/agent-workflows.ts mcp_configure discover --root . --format summary
 ```
 
-Discovery is read-only and never launches clients or MCP servers. It checks
-referenced environment variables by name only and redacts env/header values,
-URL userinfo/query material and private endpoint hostnames. Machine-local
+Discovery and `check` are read-only and never launch clients or MCP servers.
+They check referenced environment variables by name only and redact env/header
+values, URL userinfo/query material and endpoint hostnames. `check` keeps safe
+endpoint facts (scheme, optional port and host class) and may name a host only
+when the exact URL is declared in the tracked manifest. Machine-local
 `local_config_ref` details that cannot be represented as names or references
 still need an owner-reviewed descriptor file.
 

@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Fixed
+
+- `mcp_configure check` now redacts registration endpoint hosts while keeping safe scheme, port and host-class facts; only URLs already declared in the tracked manifest remain nameable. Endpoint mismatch reporting and redacted `plan` placeholders are covered by regression tests for all supported clients.
+
 ## [0.4.0] - 2026-12-13
 
 MCP discovery, portable configuration and supervised Gemini delivery.
