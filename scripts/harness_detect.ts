@@ -405,6 +405,57 @@ function devinUserLocations(context: ProbeContext): ConfigLocation[] {
   const locations = [
     homeLocation(context, '~/.devin', '.devin', 'directory'),
     xdgLocation(context, 'devin', 'directory'),
+    xdgLocation(context, 'devin/config.json', 'file'),
+    xdgLocation(context, 'devin/mcp_config.json', 'file'),
+    homeLocation(context, '~/.claude.json', '.claude.json', 'file'),
+    homeLocation(
+      context,
+      '~/.claude/settings.json',
+      join('.claude', 'settings.json'),
+      'file',
+    ),
+    homeLocation(
+      context,
+      '~/.claude/settings.local.json',
+      join('.claude', 'settings.local.json'),
+      'file',
+    ),
+    homeLocation(
+      context,
+      '~/.claude/mcp_servers.json',
+      join('.claude', 'mcp_servers.json'),
+      'file',
+    ),
+    homeLocation(
+      context,
+      '~/.codeium/windsurf/mcp_config.json',
+      join('.codeium', 'windsurf', 'mcp_config.json'),
+      'file',
+    ),
+    homeLocation(
+      context,
+      '~/.codeium/windsurf-next/mcp_config.json',
+      join('.codeium', 'windsurf-next', 'mcp_config.json'),
+      'file',
+    ),
+    homeLocation(
+      context,
+      '~/.codeium/windsurf-insiders/mcp_config.json',
+      join('.codeium', 'windsurf-insiders', 'mcp_config.json'),
+      'file',
+    ),
+    homeLocation(
+      context,
+      '~/.config/opencode/opencode.json',
+      join('.config', 'opencode', 'opencode.json'),
+      'file',
+    ),
+    homeLocation(
+      context,
+      '~/.config/zed/settings.json',
+      join('.config', 'zed', 'settings.json'),
+      'file',
+    ),
     homeLocation(
       context,
       '~/.windsurf/acp/registry.json',
@@ -575,8 +626,19 @@ const UNSUPPORTED_DEFINITIONS: Record<string, HarnessDefinition> = {
     executableCandidates: ['devin'],
     mcpTranslator: 'unsupported',
     checkoutConfigVerified: false,
-    note: 'No supported MCP translator or verified checkout MCP configuration path in this toolkit.',
-    projectLocations: () => [],
+    note: 'No supported MCP translator in this toolkit. Project locations include observed Devin files and observed import paths; OpenCode import was observed only for the legacy shape. User MCP locations are documented, not tested. Shared files are not Devin installation evidence.',
+    projectLocations: (context) => [
+      projectLocation(context, '.devin/mcp_config.json', 'file'),
+      projectLocation(context, '.devin/mcp_config.local.json', 'file'),
+      projectLocation(context, '.devin/config.json', 'file'),
+      projectLocation(context, '.devin/config.local.json', 'file'),
+      projectLocation(context, '.mcp.json', 'file'),
+      projectLocation(context, '.cursor/mcp.json', 'file'),
+      projectLocation(context, '.claude/settings.json', 'file'),
+      projectLocation(context, '.claude/settings.local.json', 'file'),
+      projectLocation(context, 'opencode.json', 'file'),
+      projectLocation(context, '.zed/settings.json', 'file'),
+    ],
     userLocations: devinUserLocations,
   },
   grok: {
@@ -628,11 +690,52 @@ const UNSUPPORTED_DEFINITIONS: Record<string, HarnessDefinition> = {
   },
 };
 
+function devinInstallationEvidence(
+  entry: ConfigLocation,
+  scope: 'project' | 'user',
+): boolean {
+  if (!entry.exists) return false;
+  if (scope === 'project') {
+    return (
+      entry.path === '.devin/mcp_config.json' ||
+      entry.path === '.devin/mcp_config.local.json' ||
+      entry.path === '.devin/config.json' ||
+      entry.path === '.devin/config.local.json'
+    );
+  }
+  return (
+    entry.path === '~/.devin' ||
+    entry.path === '~/.config/devin' ||
+    entry.path === '$XDG_CONFIG_HOME/devin' ||
+    entry.path === '~/.config/devin/config.json' ||
+    entry.path === '$XDG_CONFIG_HOME/devin/config.json' ||
+    entry.path === '~/.config/devin/mcp_config.json' ||
+    entry.path === '$XDG_CONFIG_HOME/devin/mcp_config.json' ||
+    entry.path === '~/.windsurf/acp/registry.json' ||
+    entry.path === '~/.windsurf-next/acp/registry.json' ||
+    entry.path === '~/.t3/userdata/providers/acpRegistry_devin' ||
+    entry.path === '~/Library/Application Support/Devin'
+  );
+}
+
+function installationEvidence(
+  harnessId: string,
+  entry: ConfigLocation,
+  scope: 'project' | 'user',
+): boolean {
+  if (harnessId === 'devin') return devinInstallationEvidence(entry, scope);
+  return entry.exists;
+}
+
 function detected(report: HarnessReport): boolean {
   return (
     report.executable.found === true ||
-    report.config_locations.project.some((entry) => entry.exists) ||
-    report.config_locations.user.some((entry) => entry.exists)
+    report.config_locations.project.some((entry) =>
+      installationEvidence(report.id, entry, 'project')
+    ) ||
+    report.config_locations.user.some((entry) =>
+      installationEvidence(report.id, entry, 'user')
+    )
   );
 }
 

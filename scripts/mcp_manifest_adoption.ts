@@ -31,6 +31,7 @@ const CLIENT_GUIDANCE: Record<string, string> = {
 };
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 const WORKFLOW_NAME = /^(?:\*|[a-z][a-z0-9-]*)$/;
+const SERVICE_ID = /^[a-z][a-z0-9-]*$/;
 const ISSUE_GUIDANCE =
   'leave adoption pending and report the missing shipped setup guidance at ' +
   'https://github.com/AndreaBarghigiani/agent-workflows/issues';
@@ -58,11 +59,11 @@ export interface DiscoveryInventory {
   kind: string;
   version: number;
   registrations: InventoryRegistration[];
-  machine: JsonObject;
 }
 
 export interface AdoptionOverride {
   key: string;
+  id?: string;
   url?: string;
   machine_local?: boolean;
   auth?: JsonObject;
@@ -173,7 +174,6 @@ export function parseInventory(value: unknown): DiscoveryInventory {
     kind: 'mcp-discovery',
     version: 1,
     registrations,
-    machine: objectOrNull(root.machine) ?? {},
   };
 }
 
@@ -281,12 +281,18 @@ export function parseAdoptionDecisions(value: unknown): AdoptionDecisions {
     const decision = objectValue(entry, where);
     exactFields(
       decision,
-      ['key', 'purpose', 'required', 'workflows', 'verification', 'url', 'machine_local', 'auth'],
+      ['key', 'id', 'purpose', 'required', 'workflows', 'verification', 'url', 'machine_local', 'auth'],
       where,
     );
     const out: AdoptionOverride = {
       key: stringValue(decision.key, `${where}.key`),
     };
+    if (decision.id !== undefined) {
+      if (typeof decision.id !== 'string' || !SERVICE_ID.test(decision.id)) {
+        throw new ValueError(`${where}.id must match ^[a-z][a-z0-9-]*$`);
+      }
+      out.id = decision.id;
+    }
     if (decision.url !== undefined) {
       out.url = nonEmptyText(decision.url, `${where}.url`);
     }
@@ -365,7 +371,7 @@ function shippedGuidance(root: string, client: string): string | null {
   return null;
 }
 
-function serviceIdFor(registration: InventoryRegistration, used: Set<string>): string {
+function serviceIdFor(registration: InventoryRegistration): string {
   let normalized = registration.name
     .toLowerCase()
     .replace(/_/g, '-')
@@ -374,41 +380,32 @@ function serviceIdFor(registration: InventoryRegistration, used: Set<string>): s
     .replace(/^-|-$/g, '');
   if (normalized.length === 0) normalized = 'service';
   if (!/^[a-z]/.test(normalized)) normalized = `mcp-${normalized}`;
-  const base = `${registration.client}-${normalized}`.replace(/-+/g, '-');
-  let candidate = base;
-  if (used.has(candidate)) candidate = `${base}-${registration.scope}`;
-  let suffix = 2;
-  while (used.has(candidate)) {
-    candidate = `${base}-${suffix}`;
-    suffix += 1;
-  }
-  used.add(candidate);
-  return candidate;
-}
-
-function remoteReference(
-  inventory: DiscoveryInventory,
-  registration: InventoryRegistration,
-  serviceId: string,
-): string {
-  const refs = inventory.machine.local_config_refs;
-  if (isObject(refs)) {
-    for (const [key, value] of Object.entries(refs)) {
-      if (!isObject(value)) continue;
-      if (
-        value.client === registration.client &&
-        value.registration === registration.name &&
-        value.source === registration.source
-      ) {
-        return key;
-      }
-    }
-  }
-  return `discovered-endpoint-${serviceId}`;
+  return normalized;
 }
 
 function commandReference(serviceId: string): string {
   return `MCP_COMMAND_${serviceId.toUpperCase().replace(/-/g, '_')}`;
+}
+
+function matchingExistingService(
+  existingServices: JsonObject[],
+  derivedId: string,
+  rawName: string,
+  client: string,
+  explicitId: string | undefined,
+): JsonObject | undefined {
+  if (explicitId !== undefined) {
+    return existingServices.find(({ id }) => id === explicitId);
+  }
+  const forms = [derivedId, rawName, `${client}-${derivedId}`];
+  for (const supportedClient of CLIENT_ORDER) {
+    forms.push(`${supportedClient}-${derivedId}`);
+  }
+  for (const form of new Set(forms)) {
+    const existing = existingServices.find(({ id }) => id === form);
+    if (existing !== undefined) return existing;
+  }
+  return undefined;
 }
 
 function credentialReferences(registration: InventoryRegistration): string[] {
@@ -453,7 +450,6 @@ function evidenceOf(registration: InventoryRegistration): JsonObject {
 
 function candidateService(
   registration: InventoryRegistration,
-  inventory: DiscoveryInventory,
   serviceId: string,
   guidance: string,
   override: AdoptionOverride | undefined,
@@ -463,7 +459,7 @@ function candidateService(
       ? {
           type: 'remote',
           ...(override?.url === undefined
-            ? { local_config_ref: remoteReference(inventory, registration, serviceId) }
+            ? { local_config_ref: `${serviceId}-endpoint` }
             : { url: override.url }),
           ...(override?.auth === undefined ? {} : { auth: override.auth }),
         }
@@ -475,7 +471,7 @@ function candidateService(
     id: serviceId,
     purpose:
       override?.purpose ??
-      `MCP service registered as ${registration.name} for ${registration.client} project workflows.`,
+      `MCP service registered as ${registration.name} in this project.`,
     required: override?.required ?? false,
     workflows: override?.workflows ?? ['*'],
     guidance: [guidance],
@@ -514,7 +510,6 @@ function candidateBases(
     group.push(registration);
     groups.set(identity, group);
   }
-  const used = new Set<string>();
   const proposed: CandidateBase[] = [];
   const suppressed: JsonObject[] = [];
   for (const group of groups.values()) {
@@ -557,7 +552,7 @@ function candidateBases(
     proposed.push({
       key,
       registration,
-      serviceId: serviceIdFor(registration, used),
+      serviceId: serviceIdFor(registration),
       guidance,
       pendingReasons,
     });
@@ -652,12 +647,29 @@ export function buildManifestAdoption(options: {
     }
   }
   const adoptByKey = new Map(decisions.adopt.map((decision) => [decision.key, decision]));
+  const adoptedIdCounts = new Map<string, number>();
+  for (const candidate of proposed) {
+    const override = adoptByKey.get(candidate.key);
+    if (override === undefined) continue;
+    const effectiveId = override.id ?? candidate.serviceId;
+    adoptedIdCounts.set(effectiveId, (adoptedIdCounts.get(effectiveId) ?? 0) + 1);
+  }
   const candidates = proposed.map((candidate) => {
     const override = adoptByKey.get(candidate.key);
-    const existing = existingServices.find(({ id }) =>
-      id === candidate.serviceId || id === candidate.registration.name ||
-      id === candidate.serviceId.slice(candidate.registration.client.length + 1));
+    const effectiveId = override?.id ?? candidate.serviceId;
+    const existing = matchingExistingService(
+      existingServices,
+      candidate.serviceId,
+      candidate.registration.name,
+      candidate.registration.client,
+      override?.id,
+    );
     const pendingReasons = [...candidate.pendingReasons];
+    if (override !== undefined && (adoptedIdCounts.get(effectiveId) ?? 0) > 1) {
+      pendingReasons.push(
+        `multiple adopted registrations resolve to service id ${effectiveId}; adopt one and map the other through --mapping, or give them distinct id values`,
+      );
+    }
     const remote = candidate.registration.transport === 'remote';
     if (override && remote && override.url === undefined && override.machine_local !== true) {
       pendingReasons.push('provide an approved shared HTTPS URL or explicitly select machine_local');
@@ -680,14 +692,14 @@ export function buildManifestAdoption(options: {
       override !== undefined && adoptable && candidate.guidance !== null
         ? candidateService(
             candidate.registration,
-            inventory,
-            candidate.serviceId,
+            effectiveId,
             candidate.guidance,
             override,
           )
         : null;
     return {
       key: candidate.key,
+      service_id: effectiveId,
       state: conflict ? 'conflict' : 'undeclared',
       adoption:
         override !== undefined

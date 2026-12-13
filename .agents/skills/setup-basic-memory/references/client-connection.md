@@ -18,9 +18,11 @@ shadowing detection below automatically for Claude `.mcp.json`, Codex
 `.codex/config.toml` and OpenCode `opencode.json`; it never touches
 home-folder configuration. The manual procedure in this reference still
 applies to non-opted consumers, other scopes (an owner-approved shared user
-entry), other clients and harnesses (Devin inherits the T3 servers; Grok
-follows the generic steps until integrated), and troubleshooting the shadowing
-the check reports.
+entry), other clients and harnesses, and troubleshooting the shadowing the
+check reports. For Devin, T3 ACP exposure is only one possible MCP source;
+when T3 has no registration, report the Devin-side connection as unknown
+rather than missing unless the effective configuration was inspected. Grok
+follows the generic steps until integrated.
 
 ## Inputs
 

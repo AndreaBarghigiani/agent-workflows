@@ -211,7 +211,7 @@ Per-harness details live in the client guides:
 | Claude Code | [docs/claude.md](../claude.md): scopes and `claude mcp` commands under "Review the connection scope"; fresh-session reload under "Fresh-session read evidence" |
 | Codex | [docs/codex.md](../codex.md): layered `config.toml` under "Inspect the effective configuration"; new-session reload under "Reload and verify" |
 | OpenCode | [docs/opencode.md](../opencode.md): `mcp.servers` entries, precedence and `opencode reload` under "Register the connection" and "Reload and verify in T3 Code" |
-| Devin | [docs/devin.md](../devin.md): the connection comes from the harness's MCP configuration, not Devin config; `devin mcp` manages CLI-side entries |
+| Devin | [docs/devin.md](../devin.md): T3 ACP exposure is one possible MCP source alongside Devin-owned and imported configuration, so report the connection as unknown when T3 has no registration; `devin mcp` manages CLI-side entries |
 | Grok | [docs/grok.md](../grok.md): the probes found no Basic Memory tools; no working connection procedure was verified, and other configurations remain untested |
 
 Verification records keep the names actually used: historical notes, stage

@@ -120,7 +120,9 @@ The descriptor has the shape `mcp_configure check --machine` accepts:
 - `executables`: launch commands from inventoried registrations that resolve
   on this machine;
 - `local_config_refs`: each discovered remote registration has a report-local
-  reference with its client, registration name and source identifier.
+  `discovered-endpoint-N` reference with its client, registration name and
+  source identifier. The number is only this report's position for that remote
+  registration; it is not a stable cross-machine service identity.
 - `registrations`: empty, pending explicit service-to-registration bindings.
 
 The generated descriptor supplies the same check inputs as a hand-written
@@ -148,6 +150,10 @@ owner-supplied `--mapping` data.
 The same full inventory is the evidence input to the confirmed
 manifest adoption flow documented in
 [`mcp-requirements.md`](mcp-requirements.md#inventory-comparison-and-manifest-adoption).
+Adoption never copies `discovered-endpoint-N` keys into
+`.agents/mcp-requirements.json`: a machine-local manifest reference is derived
+from the effective service ID as `<service-id>-endpoint` instead. The report-local
+keys remain valid only inside the one inventory that generated them.
 
 ## Non-goals
 
