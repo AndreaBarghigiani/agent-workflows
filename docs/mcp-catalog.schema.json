@@ -1,0 +1,485 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Known MCP service catalog",
+  "description": "Library-shipped catalog of known MCP services offered by configure-mcp. Recipes are consumer-independent identities, connection templates, per-client argument state, executable detection hints, and vendor links. They carry no machine-specific resolved paths, credential values, OAuth state, or consumer identity; additionalProperties is false throughout.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "recipes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/recipe"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "recipes"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "recipe": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$(?![\\s\\S])"
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "[^\\t-\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+        },
+        "default_layer": {
+          "enum": [
+            "project",
+            "personal"
+          ]
+        },
+        "connection": {
+          "$ref": "#/$defs/connection"
+        },
+        "clients": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "claude",
+              "codex",
+              "opencode",
+              "antigravity",
+              "t3"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/client"
+          }
+        },
+        "detection": {
+          "$ref": "#/$defs/detection"
+        },
+        "alternate_activations": {
+          "$ref": "#/$defs/alternateActivations"
+        },
+        "install_url": {
+          "type": "string",
+          "pattern": "^https://[^\\s?#]+$(?![\\s\\S])"
+        },
+        "guidance_url": {
+          "type": "string",
+          "pattern": "^https://[^\\s?#]+$(?![\\s\\S])"
+        },
+        "project": {
+          "$ref": "#/$defs/projectActivation"
+        },
+        "vendor_evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "id",
+        "purpose",
+        "default_layer",
+        "connection",
+        "clients",
+        "detection",
+        "install_url",
+        "guidance_url"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "default_layer": {
+                "const": "project"
+              }
+            },
+            "required": [
+              "default_layer"
+            ]
+          },
+          "then": {
+            "required": [
+              "project"
+            ],
+            "not": {
+              "required": [
+                "alternate_activations"
+              ]
+            },
+            "properties": {
+              "clients": {
+                "not": {
+                  "required": [
+                    "t3"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "project"
+              ]
+            },
+            "properties": {
+              "connection": {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "remote"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                "then": {
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              "alternate_activations": {
+                "additionalProperties": {
+                  "properties": {
+                    "connection": {
+                      "if": {
+                        "properties": {
+                          "type": {
+                            "const": "remote"
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      "then": {
+                        "required": [
+                          "url"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "object"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "activationSpec": {
+      "type": "object",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/connection"
+        },
+        "clients": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "claude",
+              "codex",
+              "opencode",
+              "antigravity",
+              "t3"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/client"
+          }
+        },
+        "detection": {
+          "$ref": "#/$defs/detection"
+        }
+      },
+      "required": [
+        "connection",
+        "clients",
+        "detection"
+      ],
+      "additionalProperties": false
+    },
+    "alternateActivations": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "allOf": [
+          {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$(?![\\s\\S])"
+          },
+          {
+            "not": {
+              "const": "default"
+            }
+          }
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/activationSpec"
+      }
+    },
+    "connection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "remote"
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^https://[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)*(?::[0-9]*)?(/[^#?]*)?$(?![\\s\\S])"
+            },
+            "local_config_ref": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?![~/])(?![\\s\\S]*[\\x00-\\x1f\\\\])(?![\\s\\S]*[A-Za-z]:[/\\\\])[\\s\\S]+(?![\\s\\S])"
+            },
+            "auth": {
+              "$ref": "#/$defs/auth"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": [
+                "url"
+              ]
+            },
+            {
+              "required": [
+                "local_config_ref"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "stdio"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "type",
+            "args"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "auth": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mechanism": {
+              "const": "oauth"
+            }
+          },
+          "required": [
+            "mechanism"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mechanism": {
+              "const": "api-key"
+            },
+            "credential_ref": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]*$(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "mechanism",
+            "credential_ref"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "client": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "ready"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "status",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "pending"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "argument_template": {
+              "type": "string",
+              "minLength": 1
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "detection": {
+      "type": "object",
+      "properties": {
+        "required": {
+          "type": "boolean"
+        },
+        "executables": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "install_paths": {
+          "type": "object",
+          "properties": {
+            "linux": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "macos": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "windows": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "linux",
+            "macos",
+            "windows"
+          ],
+          "additionalProperties": false
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "required",
+        "executables",
+        "install_paths"
+      ],
+      "additionalProperties": false
+    },
+    "projectActivation": {
+      "type": "object",
+      "properties": {
+        "required": {
+          "type": "boolean"
+        },
+        "workflows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*|[a-z][a-z0-9-]*)$(?![\\s\\S])"
+          }
+        },
+        "guidance": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!/)(?![\\s\\S]*[\\x00-\\x1f\\\\])(?![\\s\\S]*[A-Za-z]:[/\\\\])[\\s\\S]+(?![\\s\\S])"
+          }
+        },
+        "verification": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "required",
+        "workflows",
+        "guidance",
+        "verification"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

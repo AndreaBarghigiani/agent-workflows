@@ -128,6 +128,20 @@ Claude Code reads project skills only from `.claude/skills`. With the opt-in
 `--claude-skills` flag the helper mirrors the same installed links there; the
 toolkit set does not change. See [Claude Code setup](claude.md).
 
+### Linked reference resolution
+
+Installed links are discovery entry points, not copies. When an agent reaches a
+skill through `.agents/skills` or an adapter link such as `.claude/skills`, it
+resolves the skill directory to its physical target before following a relative
+Markdown reference. Every relative reference, including one inside a nested
+reference file, resolves from the physical directory of the Markdown file that
+contains it — never from the lexical consumer path used for discovery. For
+toolkit links this keeps parent references such as `../../../docs/...` inside
+the pinned library while leaving direct library reads and intra-skill
+references unchanged. If the resolved reference is missing, report the broken
+reference with its resolved path; never satisfy it from the lexical consumer
+path or a same-named global copy.
+
 When the project is the library repository itself (resolved source equals
 resolved project), each real `.agents/skills/<name>` source directory is
 already its own managed destination. Install and `--check` report it as

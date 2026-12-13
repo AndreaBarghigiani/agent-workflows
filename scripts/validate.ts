@@ -16,6 +16,7 @@ import { parseDocument, YAMLParseError } from 'yaml';
 import { third_party_skills } from './install.ts';
 import { pyResolve } from './install.ts';
 import { pyTruthy, tomlLoads } from './memory_connections.ts';
+import { loadCatalog } from './mcp_catalog.ts';
 import { load as loadManifestFile, MANIFEST } from './mcp_requirements.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { readText } from './lib/pyio.ts';
@@ -189,6 +190,9 @@ function run(): number {
       }
     }
   }
+  const catalog = loadCatalog();
+  console.log(`Validated ${catalog.recipes.length} MCP catalog recipes`);
+
   // The manifest is optional and consumer-owned; absence changes nothing.
   const manifest = join(root, MANIFEST);
   if (isFile(manifest)) {

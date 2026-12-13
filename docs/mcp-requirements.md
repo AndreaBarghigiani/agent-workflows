@@ -40,10 +40,18 @@ These are distinct states; the manifest covers only the first.
 ## Ownership
 
 The file is consumer-authored and consumer-owned. Install and update runs
-preserve it byte-for-byte — valid, customized or invalid; the helpers never
-create, populate, repair or delete it, and never populate it from the tools
-available in a session. The owner chooses whether to track it like any other
-consumer file.
+preserve it byte-for-byte — valid, customized or invalid; they never create,
+populate, repair or delete it. `configure-mcp` may create or append to a manifest through
+its explicit adoption flow: inventory evidence comes from
+checkout-affecting registrations, never from the tools a session happens to
+expose; the owner confirms each entry, reviews the exact JSON diff, and only
+then does the helper write the confirmed entries. Separately, the known-service
+catalog flow in [`mcp-catalog.md`](mcp-catalog.md) may create or amend a
+manifest only for explicitly accepted catalog recipes after the same exact-diff
+review. Entries or recipes the owner declines are recorded in the machine-local
+[`mcp-selections.json`](mcp-selections.md) file outside every checkout rather
+than in the manifest. The owner chooses whether to track the manifest like any
+other consumer file.
 
 ## Fields
 
@@ -119,6 +127,58 @@ workflows it applies to — all of them when it declares `["*"]`. An
 unavailable optional service is reported as degraded and blocks nothing.
 One unchanged manifest therefore works on machines whose local paths,
 credential names and endpoints differ.
+
+## Inventory comparison and manifest adoption
+
+`configure-mcp check` compares the declaration with the redacted
+[`mcp-discover`](mcp-discovery.md) inventory in both directions. Declared
+services keep the existing per-client readiness states. Checkout-affecting
+registrations — project files and Claude checkout-specific entries — with no
+confirmed mapping to a manifest service are reported with state `undeclared`.
+Broad user-scope registrations are treated as personal machine state and are
+never reported as `undeclared`.
+
+The comparison uses only facts discovery can emit safely. Because the default
+inventory redacts endpoint hosts, paths, queries, command arguments and
+environment or header values, an unconfirmed similarity is never treated as a
+declaration-to-registration match. Unknown or unsupported registration shapes
+remain unknown and cannot be adopted silently.
+
+For a missing or existing manifest, `configure-mcp` can propose new services
+from confirmed checkout registration identities. An owner-approved shareable
+HTTPS endpoint goes into `connection.url` so the next checkout can use it
+directly. A remote entry with no approved URL stays pending unless the owner
+explicitly selects a machine-local reference. Stdio registrations use a
+machine-local `command_ref` name. Authentication methods and credential
+environment-variable names can be recorded separately from credential values.
+Requiredness,
+purpose, workflow applicability and verification text are owner-reviewed
+manifest declarations; conservative defaults are shown in the diff and may be
+overridden in the per-entry decision input.
+
+A generated `guidance` reference uses the client setup documentation shipped
+with the toolkit, preferring `.agent-workflows/docs/<client>.md` in an installed
+consumer and falling back to `docs/<client>.md` in the library checkout itself.
+If neither accessible repo-relative file exists, adoption of that entry stays
+pending; report the missing shipped guidance as an agent-workflows issue rather
+than relaxing the schema.
+
+Adoption is bounded:
+
+1. The skill asks the owner which candidates to adopt and which to decline,
+   using the harness question UI. Nothing is preselected.
+2. `mcp_configure adopt-manifest` prints the exact JSON Patch-style diff for
+   the manifest and machine-local selections outcomes. Without `--confirm` it
+   writes nothing.
+3. Only after the owner reviews that diff and explicitly confirms does the
+   harness rerun the same command with `--confirm --preview-digest DIGEST`,
+   using the digest printed by the reviewed preview. Changed previews require
+   a new review. Confirmed entries are
+   added to `.agents/mcp-requirements.json`; declined entries update
+   only `mcp-selections.json` outside the checkout.
+
+Adoption only appends services. A differing URL for an existing service is
+reported as a conflict and the approved entry is preserved.
 
 ## Precedence and conflicts
 

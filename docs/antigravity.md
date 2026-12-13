@@ -1,5 +1,10 @@
 # Antigravity through T3 ACP
 
+**Supported for supervised single-issue implementation and independent
+review through T3 Code.** Use a signed-in official ACP runtime and verify
+the selected model in the target environment. Basic Memory is optional
+and needs a working registration in the session.
+
 This document is setup guidance for agents running Antigravity/Gemini
 through T3 Code's Agent Client Protocol (ACP) integration. It is not a
 consumer instruction file. Follow the shared
@@ -12,7 +17,29 @@ Codex-specific and do not apply to Antigravity.
 Scope is supervised single-issue implementation and review through T3
 `delegate_task`. Native Antigravity orchestration, nested milestone
 delivery, standalone `agy` CLI use, and automatic sign-in are out of scope.
-Facts below are labeled `runtime-verified`, `documented`, or `unverified`.
+Runtime verification refers to live sessions. Fixture verification covers
+disposable local consumers. Example verification covers a manually mapped
+launch. Documented and unverified paths have no live confirmation.
+
+## Before launching a supervised task
+
+1. Select the T3 environment that owns the checkout. Follow the
+   [T3 provider setup](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-antigravity.md)
+   to enable the official Antigravity ACP runtime there. For a personal
+   subscription, sign in through the runtime’s native Google flow. See
+   [Google’s clarification](https://discuss.ai.google.dev/t/conflicting-guidance-on-using-t3-code-with-personal-google-ai-subscriptions/197131/3).
+   Keep API key and cloud billing routes separate.
+2. Query `orchestrator_capabilities` in that environment. Match the exact
+   provider instance, child-task permissions, model and option values.
+   If a short listing omits a model, search the catalog before ruling it
+   out. Ask the owner to resolve multiple matching instances, a disabled
+   provider, or an unavailable model or effort before launching.
+3. For the example below, pass `implement.provider` as
+   `target.providerInstanceId`, `implement.model` as `target.model`, and
+   `implement.reasoning` as `target.options.thought_level` when advertised.
+   For review, resolve the review role independently. Confirm the returned
+   model and option, then check the child’s checkout and tool results
+   before recording live support.
 
 ## How T3 runs Antigravity
 
@@ -41,7 +68,7 @@ Facts below are labeled `runtime-verified`, `documented`, or `unverified`.
   `gemini-pro-orchestrator-neon` (Orchestrator (Neon)) and
   `gpt-oss-120b-medium` (GPT-OSS 120B (Medium)) with no advertised options
   (runtime-verified). Only `gemini-4-neon` was launched; `thought_level`
-  `low` and `medium` were accepted (one child self-reported "Gemini 4 Neon
+  `low`, `medium` and `high` were accepted (one child self-reported "Gemini 4 Neon
   (Low)") (runtime-verified), while internal effect is unverified.
 - **Delivery profiles (documented):** Profile `reasoning` maps to T3's
   `thought_level` option at launch. Use the owner-directed
@@ -67,7 +94,8 @@ Facts below are labeled `runtime-verified`, `documented`, or `unverified`.
   (runtime-verified). Child permission mode inherits from the parent by
   default — omit `runtimeMode` or pass `"inherit"`; see
   [deliver-issue](../.agents/skills/deliver-issue/SKILL.md) (documented).
-  Only inherited `full-access` ran (other modes unverified).
+  The November run used inherited `full-access`. The December probe
+  explicitly requested `approval-required`.
 
 ## Workflow discovery (runtime-verified)
 
@@ -85,8 +113,7 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
   (`distribution: reference-only`), plus `gh auth status` and
   `gh issue view 4`, succeeded. No discovery adapter was needed. Because
   this repo is the library itself, `.agents/skills` holds real directories;
-  symlinked consumer layouts and adopted/vendor-installed third-party
-  skills are unverified.
+  the separate consumer exercise below covers links and adopted skills.
 - **Worktree (`isolation: "worktree"`, `thought_level: medium`):** T3
   created `~/.t3/worktrees/agent-workflows/t3-<id>` on a new branch at the
   parent commit with a clean tree and kept lifecycle ownership. Root
@@ -120,10 +147,15 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
 
 ## Shared MCP
 
-- **Session server (runtime-verified):** Every child received T3's `t3-code`
+- **November 2026 (runtime-verified):** Every child received T3's `t3-code`
   server (`mcp_t3-code_*`) as an eager ACP session MCP server (log:
   `"Preloading 1 MCP servers of the session"`). No other user MCP server was
   configured in T3 or `config/mcp_config.json`.
+- **December 2026 (startup only):** Gemini listed both `t3-code` and a
+  T3-registered authenticated remote as lazy servers. The checkout had no
+  project MCP file and the instance MCP file was empty. This suggests T3
+  shared the registration. No remote tool was called, so authentication
+  and effective access remain unverified.
 - **Project `.agents/mcp_config.json` (runtime-verified):** A disposable
   stdio fixture (`aw-fixture`, read-only `fixture_ping`, no credentials)
   logged `server/discover`, `initialize`, `notifications/initialized`, and
@@ -171,53 +203,103 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
 
 Client MCP configuration and project routing stay separate:
 
-- No Basic Memory server was available to Antigravity children or the
-  coordinator on this host, so routing, live schemas, reads, and writes are
-  unverified and blocked on a configured server.
+- The November probe found no Basic Memory server. On December 12 the
+  coordinator could reach Basic Memory, but the project lookup for
+  `agent-workflows` returned `Project not found`. Coordinator access does
+  not establish Gemini access. Verify the consumer’s intended project
+  and live tool schemas in the child before a bounded read. Capture and
+  resume require separate write approval in a disposable project.
 - Like Devin and Grok, `antigravity` is not a valid `clients` selection for
   [project-scope connection generation](memory/connections.md) (documented).
 - A memory-declined consumer needs no Antigravity-side memory configuration
-  by construction (no MCP access needed), unexercised with a fixture
-  (unverified).
+  or live MCP access for installation, as exercised by the
+  [consumer integration tests](../tests/test_consumer_integration.test.ts).
 
 ## Capability coverage
 
 | Capability | Status | Observed result / notes |
 | --- | --- | --- |
-| T3 `delegate_task` (`gemini-4-neon`) | Runtime-verified | Launch & `thought_level` `low`/`medium` accepted; effect unverified. |
-| Delivery profiles (`reasoning` map) | Documented | `reasoning` maps to `thought_level`; edit via `configure-delivery-profiles`. |
-| Root `AGENTS.md` & project skills | Runtime-verified | Auto-discovered (16 real dirs); consumer symlinks & adopted skills unverified. |
+| T3 `delegate_task` (`gemini-4-neon`) | Runtime-verified | Launch accepted `low`, `medium` and `high`. Internal effort remains unverified. |
+| Delivery profiles (`reasoning` map) | Example verified | Manually mapped the example to a live task. Consumer profile selection remains unverified. |
+| Root `AGENTS.md` & project skills | Runtime-verified | Discovered 17 library skills and, separately, linked and adopted skills in a consumer. |
 | Reference-only skill pointers | Runtime-verified | Explicit read of `tailscale-web-dev` frontmatter succeeded. |
 | Harness worktree (`isolation: "worktree"`) | Runtime-verified | T3 owns lifecycle; discovery & validation suite ran. |
-| T3 checkout-readiness consumer action | Unverified | Library check exited 1 deterministically; consumer worktree untested. |
+| T3 checkout-readiness consumer action | Partial | Readiness passed in a consumer and a fresh T3 worktree had the expected pin and routing. Direct bootstrap tested in fixtures. Automatic action execution was not traced. |
 | GitHub CLI (`gh`) reads | Runtime-verified | `gh auth status` and `gh issue view 4` succeeded. |
 | Local stdio `.agents/mcp_config.json` | Runtime-verified | Inherited env verified; lazy via `call_mcp_tool`; reached in 5 of 7 sessions, one only after ~40 s (ACP `1.5.18` timing limit). |
-| Remote/auth MCP & `configure-mcp` | Runtime-verified / partial | Streamable HTTP `serverUrl` verified on `127.0.0.1` (no env expansion, literal headers); `configure-mcp --clients antigravity` aligns stdio, no-auth remote, and OAuth remote, and reports API-key/bearer remote `unsupported`; same-name conflicts & isolation untested. |
-| Basic Memory (routing, reads, writes) | Unverified | Blocked on configured server; not a valid `clients` selection. |
+| Remote/auth MCP & `configure-mcp` | Runtime-verified / partial | Streamable HTTP `serverUrl` verified on `127.0.0.1` (no env expansion, literal headers); `configure-mcp --clients antigravity` aligns stdio, no-auth remote, and OAuth remote, and reports API-key/bearer remote `unsupported`; conflict and isolation checks passed in fixtures only. |
+| Basic Memory | Runtime-verified read | An approved temporary registration enabled a bounded search. Persistence and writes remain unverified. |
+| Consumer refresh | Runtime and fixture verified | Advancing the submodule pin added a skill and profile while preserving owner profiles, adapters, adopted skills, memory choices and MCP configuration. |
 | Supervised implement & review delivery | Runtime-verified | Issue #4: Gemini implemented this guide (Codex-reviewed) and reviewed a separate README change. |
 
 ## Untested
 
-- Consumer symlinked `.agents/skills`, adopted/vendor-installed third-party
-  skills, and same-name skill shadowing precedence.
+- Same-name skill shadowing precedence and launch from a consumer profile.
 - Generated T3 checkout-readiness action on a real consumer worktree.
-- Authenticated remote MCP with credential references (blocked by no env
+- Project-file remote MCP with credential references (blocked by no env
   expansion), live OAuth login, same-name registration conflicts, and
   instance isolation.
-- Basic Memory routing, schemas, reads, writes, and a memory-declined
-  fixture.
+- Persistent Basic Memory registration across worktrees, capture and resume.
 - `gemini-pro-orchestrator-neon`, `gpt-oss-120b-medium`, and internal
   effect of `thought_level` values.
 - `oauth-business`, `gemini-api-key`, `agent-platform`, and standalone
   `agy` CLI sign-in carrying into T3.
-- `approval-required`, `auto-accept-edits`, `auto`, plan interaction mode,
+- `auto-accept-edits`, `auto`, plan interaction mode,
   and Antigravity as parent thread.
 - Windows/macOS, T3 builds other than the T3 build used for issue #4
-  validation, and Antigravity-specific refresh preservation (provider-agnostic
-  installer was not re-run).
+  validation.
 
 ## Evidence
 
+### Consumer validation at toolkit revision `719e34f`
+
+A real consumer refreshed the pin and installed managed skills. Hashes of
+delivery profiles, adoption lock, MCP registrations, capability choices and
+T3 settings stayed unchanged. A second refresh produced no tracked changes.
+That revision missed some changes in the preview. With the
+[updated planner](https://github.com/AndreaBarghigiani/agent-workflows/pull/46),
+rerun the plan after adopting the pin and before refreshing to resolve
+any preview marked incomplete because the target generators changed.
+
+In a fresh T3 worktree, Gemini loaded the root rules before the Gemini
+pointer and discovered the linked triage skill and adopted memory skill.
+Gemini implemented a temporary checkout check and Claude independently
+verified it. This confirms the resulting state, not which action produced it.
+
+The four memory skills matched the owner-confirmed Basic Memory package
+release `v1.0.0`. After an approved temporary checkout registration, the
+startup list still omitted Basic Memory. Gemini inspected the cached
+`bm_search` schema and successfully requested one result in the intended
+project. Verify access with an authorized bounded read before diagnosing
+a missing server ([#43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43)).
+The registration and temporary ignore rule were removed after the test.
+
+### Linked references after refreshing from v0.3.0
+
+Resolve each relative link from the physical directory of the Markdown
+file containing it. For nested references, use the directory of the
+reference file itself. If a target is missing, report its resolved path.
+In a [separate upgrade test](https://github.com/AndreaBarghigiani/agent-workflows/issues/41#issuecomment-7669052364),
+Gemini followed both project and Claude adapter links to the pinned
+consumer checks and the nested Codex guide despite same-named files
+in the consumer.
+
+### Library probes
+
+- 2026-12-12, Linux, T3-created library worktree at `e98be3d`. The
+  coordinator parsed the example above and passed `thought_level: high`
+  to the `antigravity` instance. T3 reported `gemini-4-neon-high` for the
+  requested `gemini-4-neon`. The local `agy --version` was 1.5.29. The
+  running ACP server version was not independently established.
+  The child saw the root rules and all 17 project skills at startup,
+  read `implement-issue` and its consumer checks reference, and ran
+  `gh issue view 4 -R AndreaBarghigiani/agent-workflows --json title,state`
+  successfully. The worktree remained clean. This exercised library files
+  directly, without a consumer pin or generated readiness action.
+- In that session, Basic Memory was absent from the startup server list.
+  `t3-code.tool_search` returned no matches. The runtime rejected
+  `bm_read` as disabled before and after a 40-second wait. Cached schemas did not establish
+  access. No memory content was read.
 - 2026-11-26, Linux, the T3 build used for issue #4 validation, Antigravity
   ACP Server `1.5.18` (`agy --version` `1.5.18` via `mise`).
 - `orchestrator_capabilities` recorded `antigravity` / `antigravity`,
@@ -245,7 +327,7 @@ Client MCP configuration and project routing stay separate:
 ## Gaps
 
 - Authenticated remote services requiring credential references remain
-  unsupported for Antigravity (`configure-mcp --clients antigravity` reports
+  unsupported in the generated project file (`configure-mcp --clients antigravity` reports
   them `unsupported`) because `.agents/mcp_config.json` does not expand
   `${VAR}`, `$VAR`, or `{env:VAR}` (verified `1.5.18`); conflicts with
   existing same-name registrations and instance isolation are not
@@ -258,8 +340,7 @@ Client MCP configuration and project routing stay separate:
   server is missing.
 - ACP startup logs a plugin-MCP "not logged into Antigravity" warning
   despite working T3 OAuth calls; plugin MCP impact is unknown.
-- Basic Memory is unverified (no server on host) and `antigravity` is not a
+- For Basic Memory, `antigravity` is not a
   valid `clients` selection for connection generation.
-- Consumer symlinked skills, adopted third-party skills, same-name
-  precedence, and real consumer worktree readiness remain unverified.
+- Same-name precedence and automatic readiness action execution remain unverified.
 - T3's OAuth sign-in does not carry over to standalone `agy`.

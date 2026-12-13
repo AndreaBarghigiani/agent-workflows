@@ -166,6 +166,15 @@ with `claude mcp get <server-name>` before assuming a shared entry is used. Clau
 Desktop, Codex and other harness connections do not prove that the Claude Code CLI
 has the same connection.
 
+Agent-led setup must stay inside the checkout. Although `--scope local` is
+the CLI default, it writes a checkout-specific entry to `~/.claude.json`
+outside the checkout; `--scope user` also writes there. `configure-mcp`
+therefore uses only project-scope `.mcp.json` and verifies the resolved
+destination independently of Claude's scope label. Never run
+`claude mcp add --scope local` or edit `~/.claude.json` as part of agent-led
+setup. A manual owner-authorized home edit is a separate operation, outside
+this checkout boundary.
+
 For an opted-in consumer (routing `[connection] clients` includes `claude`),
 the helpers generate the project-scope entry instead: a git-ignored root
 `.mcp.json` with an `mcpServers.<name>` HTTP entry rendered from the machine
@@ -205,9 +214,14 @@ with the placeholder and keep the argument in single quotes so the shell does no
 expand it:
 
 ```bash
-claude mcp add --transport http --scope local <server-name> "<reviewed-endpoint>" \
+claude mcp add --transport http --scope project <server-name> "<reviewed-endpoint>" \
   -H 'Authorization: Bearer ${BASIC_MEMORY_API_TOKEN}'
 ```
+
+The project scope writes `.mcp.json` inside the checkout. Using `--scope
+local` instead writes `~/.claude.json` outside the checkout and is not part
+of agent-led setup; only a separately owner-authorized manual home edit may
+use that scope.
 
 Claude Code stores the literal placeholder and expands it when it connects
 (official MCP reference). Verified in a temporary `HOME` against a loopback listener
@@ -316,7 +330,9 @@ with observed values filled in; keep unresolved inputs explicit:
 > `<read scopes>` using server mapping `<name>` and service/launch reference
 > `<non-secret reference or unresolved input>`. Local setup/check evidence is
 > `<command and outcome>`; skill discovery is `<evidence or unverified>`.
-> Proposed connection scope is `<local/project/user with reason>`; the exact
+> Proposed connection scope is `<local/project/user with reason>`; the actual
+> resolved destination file and its tracked/ignored status — verified
+> independently of the scope label — are `<destination and status>`. The exact
 > configuration change `<reviewable command or unresolved requirement>` needs
 > authorization before execution. Then start a fresh Claude session here and
 > perform only a native project-scoped read, recording its result separately.
