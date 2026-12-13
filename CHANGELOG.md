@@ -9,6 +9,23 @@ numbering restarts here.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
+MCP discovery, portable configuration and supervised Gemini delivery.
+
+### Added
+
+- Use `mcp_configure harnesses` to identify installed MCP clients and their configuration locations without changing them. See [harness detection](docs/harness-detection.md) and [PR #26](https://github.com/AndreaBarghigiani/agent-workflows/pull/26).
+- Inventory existing MCP registrations, compare them with project requirements and adopt reviewed shared endpoints into a portable manifest. Keep personal selections local to the machine, choose from the [service catalog](docs/mcp-catalog.md) and preview T3 changes offline before approving them. See [PR #36](https://github.com/AndreaBarghigiani/agent-workflows/pull/36).
+
+### Fixed
+
+- T3 verification now accepts empty environment and header maps returned for registrations that omitted them. Basic Memory registrations without a token are also supported. See [PR #37](https://github.com/AndreaBarghigiani/agent-workflows/pull/37), [PR #38](https://github.com/AndreaBarghigiani/agent-workflows/pull/38) and [PR #39](https://github.com/AndreaBarghigiani/agent-workflows/pull/39).
+
+### Verified
+
+- The [Antigravity guide](docs/antigravity.md) documents supervised Gemini implementation and independent review in T3 Code. A consumer refresh preserved owner settings, and a fresh worktree exposed linked and adopted skills. A bounded Basic Memory read succeeded with an explicitly approved temporary registration. Persistent access requires separate setup. See [PR #40](https://github.com/AndreaBarghigiani/agent-workflows/pull/40) and [PR #44](https://github.com/AndreaBarghigiani/agent-workflows/pull/44).
+
 ## [0.3.0] - 2026-11-30
 
 Claude memory controls and issue triage.
