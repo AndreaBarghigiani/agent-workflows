@@ -1102,6 +1102,7 @@ describe('UpdatePlanTests', () => {
     const document = plan();
     assert.equal(document.status, 'stop');
     assert.equal(document.library.state, 'nested-submodules');
+    assert.ok(document.notes.some((note) => note.includes('managed link preview')));
     assert.equal(document.library.dirty, null);
     assert.deepEqual(stopCodes(document), ['nested-submodules']);
     assert.ok(
@@ -2667,6 +2668,34 @@ describe('FollowUpTests', () => {
         ),
         JSON.stringify(document.install.edits),
       );
+    } finally {
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
+    }
+  });
+
+  test('preview ownership cleanup when a generated connection becomes tracked', () => {
+    const xdg = join(ctx.tmp, 'xdg');
+    writeText(
+      join(xdg, 'agent-workflows', 'memory-connection.toml'),
+      'schema_version = 1\nendpoint = "https://memory.example.invalid"\n',
+    );
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = xdg;
+    try {
+      enableMemory('current', ['opencode']);
+      setupMemory.setup(ctx.source, ctx.project);
+      gitOk(ctx.project, 'add', '-f', 'opencode.json');
+      const path = '.agents/memory/connections.json';
+      const ownership = join(ctx.project, path);
+      const before = readFileSync(ownership, 'utf8');
+      const preview = plan();
+      assert.equal(preview.status, 'ready');
+      assert.equal(readFileSync(ownership, 'utf8'), before);
+      assert.ok(preview.install.edits.some((edit) => edit.path === path));
+      setupMemory.setup(ctx.source, ctx.project);
+      assert.notEqual(readFileSync(ownership, 'utf8'), before);
+      assert.ok(!plan().install.edits.some((edit) => edit.path === path));
     } finally {
       if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
       else process.env.XDG_CONFIG_HOME = previousXdg;

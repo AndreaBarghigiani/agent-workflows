@@ -66,6 +66,7 @@ import {
   connectionClients,
   defaultProfilePath,
   jsonDumps,
+  pruneCleanedOwnership,
 } from './memory_connections.ts';
 import {
   expected_instructions,
@@ -1626,6 +1627,9 @@ function phaseToolkit(state: PlanState): void {
       }
     }
   }
+  if (state.destinationToolkit === null) {
+    markPreviewScope(state, 'managed link preview unavailable without a readable destination toolkit');
+  }
 }
 
 /**
@@ -2452,8 +2456,17 @@ function addMemoryEdits(
       }
     }
   }
+  // Setup also drops stale ownership when no connection file needs writing.
+  const cleaned = pruneCleanedOwnership(
+    memoryPre.root,
+    memoryPre.connection?.[0] ?? [],
+    memoryPre.connState,
+    false,
+  );
+  let writesOwnership =
+    jsonDumps(dictGet(cleaned, 'entries')) !==
+    jsonDumps(dictGet(memoryPre.connState, 'entries') ?? {});
   if (memoryPre.connection !== null) {
-    let writesOwnership = false;
     for (const connectionPlan of memoryPre.connection[3]) {
       if (
         connectionPlan.state === 'current' ||
@@ -2470,9 +2483,9 @@ function addMemoryEdits(
       );
       writesOwnership = true;
     }
-    if (writesOwnership) {
-      addPlanEdit(state, CONNECTION_STATE, 'update memory connection ownership');
-    }
+  }
+  if (writesOwnership) {
+    addPlanEdit(state, CONNECTION_STATE, 'update memory connection ownership');
   }
   if (
     memoryPre.autoMemoryPlan !== null &&
