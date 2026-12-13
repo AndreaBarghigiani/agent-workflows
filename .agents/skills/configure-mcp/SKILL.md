@@ -320,16 +320,36 @@ recorded sequence:
    only for a safe bare executable plus simple flags; paths, URLs,
    whitespace-bearing tokens, bare hostnames or IP addresses, host arguments
    and other non-simple arguments stay as `<command_ref:...>` placeholders.
-   Neither private value appears in plan output. OpenCode writes remain
+   Neither private value appears in plan output. OpenCode inspection reports
+   `files` (per-file presence/readability/symlink/boundary state),
+   `canonical_present`, `write_file`, `paste_file`, result-level
+   `registration_file` and `candidate_files`, and action-level `manual`.
+   The manual object names `key_path` (`mcp.servers.<name>` for v2, or
+   `mcp.<name>` for a v1-only target), `key_form`, `form_note`, a redacted
+   `snippet`, per-placeholder `placeholders` and `private_value_boundary`;
+   placeholder details say what the value stands for and whether the owner
+   finds it in a machine descriptor key, a command reference, the source
+   client file/registration or the machine-local personal selection, never
+   the private value itself. The project-file inspection order is
+   `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`, then
+   `.opencode/opencode.jsonc` (`opencode.json` before `opencode.jsonc`
+   inside `.opencode/`); this order follows `scripts/memory_connections.ts`
+   and is not confirmed against a live OpenCode client. OpenCode writes remain
    targeted at `opencode.json`: when that file already exists it stays the
    destination, and when no OpenCode project file exists the helper may create
    it. When the project instead has only alternate OpenCode files
    (`opencode.jsonc` and/or `.opencode/` files), the helper never edits them
    and never creates `opencode.json` beside them; the action is manual,
    writes nothing, and shows the exact redacted entry plus the
-   highest-precedence existing file to paste it into. Unreadable,
-   malformed, symlinked or outside-checkout OpenCode files never count as
-   absent.
+   highest-precedence existing file to paste it into. If the entry resolves
+   to private or machine-local values inside a Git worktree, the instructions
+   first require the repository `.gitignore` boundary enforced by `apply`.
+   Unreadable, malformed, non-regular, symlink-looping or outside-checkout
+   OpenCode files never count as absent; a symlink whose regular-file target
+   stays inside the checkout is inspected like the target. For an entry in an
+   alternate file, the only working plan resolution is `keep`; changing it
+   requires a manual edit and a new plan because `add`, `replace` and
+   `reenable` make apply refuse everything.
 5. Before asking for confirmation, show every harness's selected service,
    resolved destination, tracked/ignored Git status (`tracked`, `ignored`
    plus source, `untracked` or `not-git`) and a redacted change summary.

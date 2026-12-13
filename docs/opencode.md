@@ -104,11 +104,37 @@ skipped. See
 
 `configure-mcp check`, `plan` and `apply` inspect the same four project files
 as discovery: `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`
-and `.opencode/opencode.jsonc`. Reports name the file carrying a candidate
-or confirmed registration. Although OpenCode precedence would let a higher
-layer replace a lower same-name entry, the helper treats a name in two
-project files as a conflict naming both files rather than guessing which
-object the owner intended.
+and `.opencode/opencode.jsonc`. The OpenCode client block reports these
+fields:
+
+- `files`: per-file state objects in inspection order, each naming `path`,
+  `present`, `readable`, `outside_checkout`, `symlink` and a redacted
+  diagnostic when the file cannot be inspected. Only regular files are read;
+  symlinks are followed only while the resolved target stays inside the
+  checkout.
+- `canonical_present`: whether `opencode.json` itself exists.
+- `write_file`: the automated write destination (`opencode.json`) or `null`
+  when writing would create a competing OpenCode file.
+- `paste_file`: the highest-precedence existing alternate file offered for a
+  manual edit, or `null`.
+- `registration_file` on a service result: the file carrying a confirmed or
+  reused registration.
+- `candidate_files` on a service result: each heuristic candidate name mapped
+  to every project file defining that name.
+- `manual` on a plan action: the manual-edit target plus `key_path`,
+  `key_form`, `form_note`, a redacted `snippet`, per-placeholder
+  `placeholders` (what each placeholder stands for and where the owner finds
+  the value), `private_value_boundary` and `reason`. Private values are never
+  printed.
+
+The inspection order is `opencode.json`, `opencode.jsonc`,
+`.opencode/opencode.json`, then `.opencode/opencode.jsonc`; within
+`.opencode/` this means `opencode.json` before `opencode.jsonc`, matching the
+layer order used by `scripts/memory_connections.ts`. This project-file order
+is not confirmed against a live OpenCode client. Although OpenCode precedence
+would let a higher layer replace a lower same-name entry, the helper treats a
+name in two project files as a conflict naming both files rather than
+guessing which object the owner intended.
 
 The helper's automated OpenCode destination remains `opencode.json`: an
 existing canonical file stays the destination, and the file may be created
@@ -117,10 +143,14 @@ OpenCode files (`opencode.jsonc` and/or `.opencode/` files), the
 helper never rewrites them and never creates a second OpenCode file beside
 them. A missing service is planned as a manual edit that writes nothing and
 shows the exact redacted entry and the highest-precedence existing file to
-paste it into, preserving comments and unrelated settings. Unreadable,
-malformed, symlinked or outside-checkout OpenCode files never count as
-absent, and `apply` re-checks all four project-file slots immediately
-before writing.
+paste it into, preserving comments and unrelated settings. When the redacted
+entry resolves to private or machine-local values and the target is inside a
+Git worktree, the manual instruction first requires the same repository
+`.gitignore` boundary that `apply` enforces. Unreadable, malformed,
+non-regular, symlink-looping or outside-checkout OpenCode files never count
+as absent; a symlink whose regular-file target stays inside the checkout is
+inspected like the target. `apply` re-checks all four project-file slots
+immediately before writing.
 
 In OpenCode 2.2.0, `opencode debug config --standalone` can normalize a
 legacy `mcp.<server>` entry to `mcp.servers.<server>`. If the active

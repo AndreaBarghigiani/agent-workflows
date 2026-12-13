@@ -52,7 +52,6 @@ export const DISCOVERY_REPORT_VERSION = 1;
 export const SIMPLE_CLI_FLAG = /^--?[A-Za-z][A-Za-z0-9-]*$/;
 
 const CLIENT_ORDER = ['claude', 'codex', 'opencode', 'antigravity'] as const;
-export { OPENCODE_PROJECT_PATHS };
 const STANDARD_BIN_DIRS = new Set([
   '/bin',
   '/sbin',
