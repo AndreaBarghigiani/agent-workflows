@@ -17,7 +17,7 @@ export interface GitAdvisoryInput {
 export interface GitAdvisory {
   /** `incomplete` when something below could not be checked. */
   state: 'checked' | 'incomplete';
-  /** Things the owner can act on. */
+  /** Things to review, including what could not be checked. */
   finding_count: number;
   branch: {
     state: 'behind' | 'up-to-date' | 'not-applicable' | 'unknown';
@@ -108,7 +108,8 @@ export function buildGitAdvisory(input: GitAdvisoryInput): GitAdvisory {
     state: notes.length > 0 ? 'incomplete' : 'checked',
     finding_count:
       Number(branch.state === 'behind') +
-      Number(pins.state === 'separate-histories'),
+      Number(pins.state === 'separate-histories') +
+      notes.length,
     branch,
     pins,
     notes,
@@ -132,8 +133,8 @@ export function renderGitAdvisoryLines(git: GitAdvisory): string[] {
         " version number isn't a downgrade; the library's CHANGELOG.md" +
         ' explains the new numbering' +
         (git.pins.old_pin_referenced === false
-          ? '. No local remote branch or tag contains the old pin, so the' +
-            ' remote may no longer have it'
+          ? '. No remote-tracking branch or tag in this clone contains the' +
+            ' old pin, so the remote may no longer have it'
           : ''),
     );
   }

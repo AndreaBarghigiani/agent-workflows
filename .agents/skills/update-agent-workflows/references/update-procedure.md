@@ -65,9 +65,11 @@ reports:
 - `notes`: facts to carry into the handoff.
 
 Present the Git findings to the owner with the plan review, even when there
-are none. The plan compares local refs that may be old. If the branch is
-behind, let the owner decide whether to update it first; don't fetch or switch
-branches for them.
+are none, and include the notes about what could not be checked. The plan
+compares local refs that may be old. If the branch is behind, let the owner
+decide whether to update it first; don't fetch or switch branches for them.
+Separate histories are not a downgrade, even when the version number is lower;
+the library's `CHANGELOG.md` explains the new numbering.
 
 Present the MCP findings to the owner with the plan review: both counts, the
 manifest notice, unreadable files, and each harness with its reason. Say that

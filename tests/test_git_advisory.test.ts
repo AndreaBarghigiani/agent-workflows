@@ -114,7 +114,7 @@ describe('GitAdvisoryTests', () => {
     assert.equal(advisory.branch.state, 'unknown');
     assert.equal(advisory.pins.state, 'unknown');
     assert.equal(advisory.state, 'incomplete');
-    assert.equal(advisory.finding_count, 0);
+    assert.equal(advisory.finding_count, 2);
     assert.match(text(advisory), /note: The branch could not be compared/);
     assert.match(text(advisory), /note: The old and new pins could not be/);
   });
