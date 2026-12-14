@@ -1,57 +1,136 @@
 ---
 name: inventory-delivery-capabilities
-description: List the providers, launchable models, and supported options visible to the current harness session. Use when comparing available delivery models or preparing to edit delivery profiles; read-only and does not change subscriptions or files.
+description: List the providers, launchable models, and supported options visible to the current harness session, plus read-only model evidence from installed harness CLIs. Use when comparing available delivery models or preparing to edit delivery profiles; read-only and does not change subscriptions or files.
 ---
 
 # Inventory delivery capabilities
 
-Produce a current, read-only inventory of provider and model choices visible to
-the harnesses connected to this session. This is a snapshot for the owner to use
-when editing `.agents/delivery-profiles.json` — for the `implement`, `review`
-and optional `orchestrator` roles; it does not edit that file or any
-other file, and it cannot activate subscriptions or connect providers.
+Produce a current, read-only inventory for the owner when editing
+`.agents/delivery-profiles.json` or comparing delivery models. Keep three
+answers separate:
 
-## Discover once
+1. **What this session can launch** — provider instances, models, options and
+   child-task availability reported by the session's own capability surfaces.
+   This is the only source of truth for launchable delivery profiles.
+2. **What is installed on this machine** — harness CLI evidence from the
+   machine-local harness report, plus any read-only model lists those CLIs
+   expose.
+3. **What could not be checked** — unknown platforms, missing helpers,
+   unconfirmed listing commands, failed or sign-in-bound listings, and partial
+   model catalogs.
 
-Query each capability surface available in the current client. Use the surface's
-own provider IDs, launchable model IDs, and option vocabulary; never infer IDs
-from examples or translate them silently.
+Never promote an installed CLI into a launchable provider. Never infer models
+or options from an executable, repository examples, or another harness.
 
-- T3 Code: call `orchestrator_capabilities` once per thread and use its
-  `providerInstanceId`, launchable model IDs, child-task availability, and
-  supported option values. Prefer an unfiltered result for the inventory; if
-  the result is too large, use the tool's search filter and label the report as
-  partial.
+## Read the machine-local harness report
+
+From a consumer checkout, run:
+
+```bash
+node .agent-workflows/bin/agent-workflows.ts mcp_configure harnesses --root . --format json
+```
+
+From a library checkout, run:
+
+```bash
+node bin/agent-workflows.ts mcp_configure harnesses --root . --format json
+```
+
+Adjust only the library path when the consumer uses a different pinned path.
+Use the JSON document, not the summary. Before interpreting it, verify
+`kind: "harness-detection"` and `version: 1`; treat any other shape as an
+unusable report. State the exact command, the selected root, the report
+`version`, the platform id/status, and that this part of the inventory
+describes **this machine only**, even when the session can launch work on
+linked environments.
+
+If an older pin lacks the command, the helper is missing, or the command fails
+before producing a usable report, say that the machine-local harness inventory
+is unavailable and continue with session capability discovery. Do not probe
+ad-hoc paths to replace it.
+
+Interpret only the documented
+[version-1 harness-report shape](../../../docs/harness-detection.md):
+
+- `presence: "detected"` is installation evidence on this machine.
+- `presence: "absent"` means no evidence was detected on a known platform; do
+  not run that harness's listing command.
+- `presence: "unknown-inspection"` means the platform could not be inspected;
+  it is not installation evidence and does not permit a listing command.
+- `support` and `mcp_translator` describe toolkit MCP translation support, not
+  whether a harness has models.
+
+For each `detected` harness whose executable probe has `found: true` and a
+`command`, run only the explicit read-only listing command mapped in
+[the capability inventory reference](references/capability-inventory.md).
+When detection came only from configuration evidence, report that the harness
+is installed here but its CLI executable was not found on the reported `PATH`;
+do not search elsewhere or guess a path. A harness with no confirmed command
+still appears as installed when detected, but its model list belongs in
+"could not be checked"; neither state makes it launchable. Never run a
+command that signs in, starts a session, sends a prompt, or changes settings.
+If a listing command fails, asks for sign-in, or cannot be completed
+read-only, record that machine-local listing as unverified and continue.
+
+## Discover session capability surfaces
+
+Use each capability surface available in the current client, using its own
+provider IDs, launchable model IDs, child-task availability, and option
+vocabulary without translation.
+
+- T3 Code: call `orchestrator_capabilities` unfiltered first. Treat that reply
+  as a short catalog page, not as proof of a complete list. Follow the search
+  procedure in [the capability inventory
+  reference](references/capability-inventory.md#t3-short-catalog-searches)
+  until each provider's omitted visible models are covered, or report how many
+  remain missing for that provider.
 - OpenCode-native sessions: use the structured model listing available to the
   session.
-- CLI harnesses: use their model-listing commands, such as `devin models`, when
-  shell access and that client are available.
+- Other harness-native sessions: use the structured capability or model
+  listing exposed inside that session when one exists. A shell CLI list is
+  machine-local evidence, not session launchability, unless the session itself
+  exposes it as such.
 
-Report which discovery surfaces you checked. A model list only describes what
-the current client exposes; it does not establish account billing, subscription
-entitlements outside that client, or future availability. Mark a provider or
-model as unavailable or unverifiable when the source cannot confirm it. Do not
-substitute a nearby model.
+A configured or requested model that is absent from these lists is
+**"not listed: may be hidden, omitted or withdrawn"**. Never call it withdrawn
+on that evidence alone; use "withdrawn" only when the provider itself supplies
+withdrawal evidence. Do not substitute a nearby model.
 
 ## Present the inventory
 
-Group results by provider and show a Markdown table with:
+Use separate sections with these headings:
 
-- the exact provider ID to use as `provider`;
-- each exact launchable model ID to use as `model`;
-- child-task or equivalent launch availability when the source reports it;
-- supported option names and values, including effort levels when present.
+1. `Session-launchable providers` — exact provider IDs, launchable model IDs,
+   child-task availability, constraints, and supported option names/values.
+   Note which discovery surface supplied each group. Child-task availability
+   matters for the optional `orchestrator` role: `deliver-milestone` launches
+   per-issue coordinators with it, so mark choices the harness cannot delegate
+   to as unusable for that role.
+2. `Installed on this machine` — every harness the report marks `detected`,
+   the listing command run or why none was run, and the listing result. Split
+   or label entries by visibility: session-visible machine harnesses stay
+   distinct from the session-launchable provider table, and when no session
+   surface names the same harness say
+   **"installed here, not visible to this session in the surfaces checked"**.
+   If identity matching is ambiguous, say visibility is unresolved rather
+   than inventing a mapping.
+3. `Not checked or partial` — missing or unavailable harness reports,
+   `unknown-inspection` entries, unconfirmed commands, sign-in or command
+   failures, and per-provider counts of omitted models still not covered. An
+   `absent` result is a completed machine-local negative check, not an
+   unchecked harness and not installation evidence.
 
-Child-task availability matters for the optional `orchestrator` role:
-`deliver-milestone` launches per-issue coordinators with it, so mark choices
-the harness cannot delegate to as unusable for that role.
+A session model list does not establish billing, subscription entitlements
+outside that client, or future availability. A CLI model list does not
+establish that this session can launch those models. Report the client and
+machine boundaries explicitly. When useful, provide copy-ready JSON fragments
+for individual session-launchable choices; keep JSON valid, with no comments,
+guessed values, or catalog dumps inside the consumer's profile file. The owner
+decides what to retain there.
 
-Include any query limitation and make clear the inventory was observed in this
-session. When useful, provide copy-ready JSON fragments for individual choices.
-Keep JSON valid: no comments, guessed values, or catalog dumps inside the
-consumer's profile file. The owner decides what to retain in that file.
+Do not edit profile files, subscriptions, credentials, provider settings, or
+harness configuration. Do not ask the owner to choose roles as part of this
+read-only inventory task.
 
-Do not ask the owner to choose roles as part of this read-only inventory task.
-Do not modify profile files, subscriptions, credentials, or provider settings.
 The owner may invoke this skill again after changing subscriptions, connecting
 a harness, or when new models become available.

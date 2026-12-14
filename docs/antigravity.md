@@ -33,7 +33,9 @@ launch. Documented and unverified paths have no live confirmation.
    provider instance, child-task permissions, model and option values.
    If a short listing omits a model, search the catalog before ruling it
    out. Ask the owner to resolve multiple matching instances, a disabled
-   provider, or an unavailable model or effort before launching.
+   provider, a model that remains not listed or cannot launch, or an
+   unsupported effort; absence from the list is not withdrawal evidence by
+   itself.
 3. For the example below, pass `implement.provider` as
    `target.providerInstanceId`, `implement.model` as `target.model`, and
    `implement.reasoning` as `target.options.thought_level` when advertised.

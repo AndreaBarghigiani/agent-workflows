@@ -131,9 +131,10 @@ for `deliver-issue` delegation and the optional `orchestrator` for
 applies the
 shipped agent defaults, and that install and update runs preserve it
 byte-for-byte. Link [delivery profiles](../../../docs/delivery-profiles.md) for
-the documented example, schema and resolution rules. When a chosen model turns
-out unavailable at launch, the coordinator blocks with a question rather than
-substituting silently. The same disclosure rule governs this flow: with
-explicit owner consent, owner-supplied exact IDs may be saved while recorded
-as unverifiable — never written silently, and the file never hides which
-values lack live verification.
+the documented example, schema and resolution rules. When a chosen model is
+not listed or cannot launch at delivery time, the coordinator blocks with a
+question rather than substituting silently; it does not call absence from the
+list withdrawal without provider evidence. The same disclosure rule governs
+this flow: with explicit owner consent, owner-supplied exact IDs may be saved
+while recorded as unverifiable — never written silently, and the file never
+hides which values lack live verification.

@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Added
+
+- `inventory-delivery-capabilities` now reads the machine-local harness report, separates session-launchable providers from installed harness CLIs and unchecked cases, covers truncated T3 model catalogs with targeted searches or explicit partial counts, and avoids treating an unlisted model as withdrawn without provider evidence. See [issue #13](https://github.com/AndreaBarghigiani/agent-workflows/issues/13).
+
 ### Fixed
 
 - `mcp_configure check`, `plan` and `apply` now recognize registrations in every OpenCode project file discovery reads (`opencode.json`, `opencode.jsonc`, `.opencode/opencode.json` and `.opencode/opencode.jsonc`); automated writes still target only `opencode.json`, while projects using only an alternate file get a no-write manual paste action and same-name overlaps are reported as file-naming conflicts. See [issue #49](https://github.com/AndreaBarghigiani/agent-workflows/issues/49).
