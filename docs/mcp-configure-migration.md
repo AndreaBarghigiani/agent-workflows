@@ -77,7 +77,7 @@ correctly, not that a given client version honors the entries it
 contains. Operational approval behavior for tracked settings remains
 unverified until a live qualification on an authorized machine — verify
 that the deployed Claude Code version honors the written
-`permissions.allow`/`disabledMcpjsonServers` entries, and record the
+`enabledMcpjsonServers`/`disabledMcpjsonServers` entries, and record the
 client version plus evidence separately, per this issue's live-check
 deferral.
 

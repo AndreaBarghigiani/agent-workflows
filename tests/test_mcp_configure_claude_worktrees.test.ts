@@ -169,6 +169,24 @@ function mainSettingsPath(fixture: LinkedFixture): string {
   return join(fixture.main, LOCAL_SETTINGS);
 }
 
+
+function ordinaryFixture(
+  t: TestContext,
+  registered: boolean,
+  label: string,
+): { temp: string; root: string } {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-claude-ordinary-')));
+  const home = join(temp, 'home');
+  const xdg = join(temp, 'xdg');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(xdg, { recursive: true });
+  useThrowawayHome(t, home, xdg);
+  const root = join(temp, label);
+  initMcpRepo(root, registered);
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  return { temp, root };
+}
+
 function machine(): Dict {
   return { name: 'test-machine' };
 }
@@ -177,21 +195,29 @@ function mapping(): unknown {
   return { [SERVICE]: { [CLIENT]: SERVICE } };
 }
 
-function assess(fixture: LinkedFixture): Dict {
-  return mc.assess(fixture.linked, {
+function assessRoot(root: string): Dict {
+  return mc.assess(root, {
     machine: machine(),
     mapping: mapping(),
     clients: [CLIENT],
   });
 }
 
-function buildPlan(fixture: LinkedFixture): Dict {
+function assess(fixture: LinkedFixture): Dict {
+  return assessRoot(fixture.linked);
+}
+
+function buildPlanRoot(root: string): Dict {
   return mc.buildPlan(
-    fixture.linked,
+    root,
     mapping(),
     { [SERVICE]: { clients: [CLIENT] } },
     { machine: machine(), clients: [CLIENT] },
   );
+}
+
+function buildPlan(fixture: LinkedFixture): Dict {
+  return buildPlanRoot(fixture.linked);
 }
 
 function onlyResult(report: Dict): Dict {
@@ -236,14 +262,22 @@ test('check and plan use approval evidence from the main checkout', (t) => {
 
   const result = onlyResult(assess(fixture));
   assert.equal(get(result, 'state'), 'satisfied');
+  const limitations = (get(result, 'limitations') as string[]).join('\n');
   assert.ok(
-    (get(result, 'limitations') as string[]).includes(
-      'recorded approval evidence: permissions.allow server grant;' +
-        ' enabledMcpjsonServers; broad enableAllProjectMcpServers grant' +
-        ' (flagged; never introduced by this tooling)' +
-        ` (including ${MAIN_SETTINGS})`,
+    limitations.includes(
+      'recorded approval: enabledMcpjsonServers; broad' +
+        ' enableAllProjectMcpServers grant (flagged; never introduced by' +
+        ` this tooling) (including ${MAIN_SETTINGS}); it counts once the` +
+        ' workspace is trusted',
     ),
-    (get(result, 'limitations') as string[]).join('\n'),
+    limitations,
+  );
+  assert.ok(
+    limitations.includes(
+      'permission rule for tool calls: permissions.allow server grant' +
+        ` (including ${MAIN_SETTINGS}); it doesn't approve the server`,
+    ),
+    limitations,
   );
 
   const inspected = claudeApprovals(fixture.linked);
@@ -262,7 +296,7 @@ test('check and plan use approval evidence from the main checkout', (t) => {
   assert.equal(readFileSync(worktreeSettings).equals(worktreeBefore), true);
 });
 
-test('a main checkout permission rule suppresses the approval beside an add', (t) => {
+test('a main checkout permission rule is not approval beside an add', (t) => {
   const fixture = linkedFixture(t, { registered: false });
   writeJson(mainSettingsPath(fixture), {
     permissions: { allow: [`mcp__${SERVICE}`] },
@@ -271,12 +305,23 @@ test('a main checkout permission rule suppresses the approval beside an add', (t
 
   const action = onlyAction(buildPlan(fixture));
   assert.equal(get(action, 'action'), 'add');
-  assert.deepEqual(get(action, 'approvals'), []);
+  assert.deepEqual(get(action, 'approvals'), [SERVICE]);
+  assert.ok(
+    (get(action, 'diagnostics') as string[]).some((message) =>
+      message.includes('counts once the workspace is trusted')),
+  );
 
   const outcome = mc.apply(confirm(buildPlan(fixture)));
-  assert.deepEqual(get(outcome, 'files_written'), ['.mcp.json']);
+  assert.deepEqual(get(outcome, 'files_written'), [
+    LOCAL_SETTINGS,
+    '.mcp.json',
+  ]);
   assert.equal(readFileSync(mainSettingsPath(fixture)).equals(before), true);
-  assert.equal(existsSync(join(fixture.linked, LOCAL_SETTINGS)), false);
+  const written = pyJsonLoads(
+    readFileSync(join(fixture.linked, LOCAL_SETTINGS), 'utf8'),
+  ) as Dict;
+  assert.deepEqual(get(written, 'enabledMcpjsonServers'), [SERVICE]);
+  assert.equal(get(written, 'permissions'), undefined);
 });
 
 test('each server approval in the main checkout is enough on its own', (t) => {
@@ -291,6 +336,11 @@ test('each server approval in the main checkout is enough on its own', (t) => {
       const action = onlyAction(buildPlan(fixture));
       assert.equal(get(action, 'action'), registered ? 'reuse' : 'add');
       assert.deepEqual(get(action, 'approvals'), []);
+      assert.ok(
+        (get(action, 'diagnostics') as string[]).includes(
+          'recorded server approval counts once the workspace is trusted',
+        ),
+      );
       const outcome = mc.apply(confirm(buildPlan(fixture)));
       assert.deepEqual(
         get(outcome, 'files_written'),
@@ -306,6 +356,33 @@ test('each server approval in the main checkout is enough on its own', (t) => {
     (get(project, 'diagnostics') as string[]).some((message) =>
       message.startsWith(`${MAIN_SETTINGS} sets enableAllProjectMcpServers`)),
   );
+});
+
+test("each server approval in a linked worktree's own settings is enough on its own", (t) => {
+  for (const approval of [
+    { enabledMcpjsonServers: [SERVICE] },
+    { enableAllProjectMcpServers: true },
+  ]) {
+    for (const registered of [true, false]) {
+      const fixture = linkedFixture(t, { registered });
+      const settingsPath = join(fixture.linked, LOCAL_SETTINGS);
+      writeJson(settingsPath, approval);
+
+      const action = onlyAction(buildPlan(fixture));
+      assert.equal(get(action, 'action'), registered ? 'reuse' : 'add');
+      assert.deepEqual(get(action, 'approvals'), []);
+      assert.ok(
+        (get(action, 'diagnostics') as string[]).includes(
+          'recorded server approval counts once the workspace is trusted',
+        ),
+      );
+      const outcome = mc.apply(confirm(buildPlan(fixture)));
+      assert.deepEqual(
+        get(outcome, 'files_written'),
+        registered ? [] : ['.mcp.json'],
+      );
+    }
+  }
 });
 
 test('apply reads the main checkout again before it writes', (t) => {
@@ -426,7 +503,7 @@ test('a worktree rejection can still be resolved there', (t) => {
 
   const action = onlyAction(buildPlan(fixture));
   assert.equal(get(action, 'action'), 'conflict-needs-resolution');
-  assert.deepEqual(get(action, 'approvals'), [`mcp__${SERVICE}`]);
+  assert.deepEqual(get(action, 'approvals'), [SERVICE]);
   assert.ok(
     (get(action, 'diagnostics') as string[]).includes(rejection),
     (get(action, 'diagnostics') as string[]).join('\n'),
@@ -438,11 +515,124 @@ test('a worktree rejection can still be resolved there', (t) => {
     readFileSync(join(fixture.linked, LOCAL_SETTINGS), 'utf8'),
   ) as Dict;
   assert.deepEqual(get(written, 'disabledMcpjsonServers'), []);
-  assert.ok(
-    (get(get(written, 'permissions'), 'allow') as string[]).includes(
+  assert.deepEqual(get(written, 'enabledMcpjsonServers'), [SERVICE]);
+  assert.equal(get(written, 'permissions'), undefined);
+});
+
+test('each server approval in an ordinary checkout is enough on its own', (t) => {
+  for (const approval of [
+    { enabledMcpjsonServers: [SERVICE] },
+    { enableAllProjectMcpServers: true },
+  ]) {
+    for (const registered of [true, false]) {
+      const fixture = ordinaryFixture(
+        t,
+        registered,
+        `ordinary-${registered}-${Object.keys(approval)[0]}`,
+      );
+      const settingsPath = join(fixture.root, LOCAL_SETTINGS);
+      writeJson(settingsPath, approval);
+      const before = readFileSync(settingsPath);
+
+      const action = onlyAction(buildPlanRoot(fixture.root));
+      assert.equal(get(action, 'action'), registered ? 'reuse' : 'add');
+      assert.deepEqual(get(action, 'approvals'), []);
+      assert.ok(
+        (get(action, 'diagnostics') as string[]).includes(
+          'recorded server approval counts once the workspace is trusted',
+        ),
+      );
+      const outcome = mc.apply(confirm(buildPlanRoot(fixture.root)));
+      assert.deepEqual(
+        get(outcome, 'files_written'),
+        registered ? [] : ['.mcp.json'],
+      );
+      assert.equal(readFileSync(settingsPath).equals(before), true);
+    }
+  }
+});
+
+test('a permission rule alone is not approval in an ordinary checkout', (t) => {
+  for (const registered of [true, false]) {
+    const fixture = ordinaryFixture(t, registered, `permission-${registered}`);
+    const settingsPath = join(fixture.root, LOCAL_SETTINGS);
+    writeJson(settingsPath, {
+      permissions: { allow: [`mcp__${SERVICE}`, 'Bash(git status)'] },
+      statusLine: { type: 'command', command: 'fixture-status' },
+    });
+
+    if (registered) {
+      const limitations = (
+        get(onlyResult(assessRoot(fixture.root)), 'limitations') as string[]
+      ).join('\n');
+      assert.ok(
+        limitations.includes('no recorded approval for this registration'),
+        limitations,
+      );
+      assert.ok(
+        limitations.includes(
+          'permission rule for tool calls: permissions.allow server grant;' +
+            " it doesn't approve the server",
+        ),
+        limitations,
+      );
+    }
+
+    const action = onlyAction(buildPlanRoot(fixture.root));
+    assert.equal(get(action, 'action'), registered ? 'approval-grant' : 'add');
+    assert.deepEqual(get(action, 'approvals'), [SERVICE]);
+    const plan = confirm(buildPlanRoot(fixture.root));
+    const outcome = mc.apply(plan);
+    assert.deepEqual(
+      get(outcome, 'files_written'),
+      registered ? [LOCAL_SETTINGS] : [LOCAL_SETTINGS, '.mcp.json'],
+    );
+    const written = pyJsonLoads(readFileSync(settingsPath, 'utf8')) as Dict;
+    assert.deepEqual(get(written, 'enabledMcpjsonServers'), [SERVICE]);
+    assert.deepEqual(toPlain(get(get(written, 'permissions'), 'allow')), [
       `mcp__${SERVICE}`,
-    ),
+      'Bash(git status)',
+    ]);
+    assert.deepEqual(toPlain(get(written, 'statusLine')), {
+      type: 'command',
+      command: 'fixture-status',
+    });
+
+    const after = readFileSync(settingsPath);
+    const second = mc.apply(plan);
+    assert.deepEqual(get(second, 'files_written'), []);
+    assert.equal(readFileSync(settingsPath).equals(after), true);
+
+    const renewed = onlyAction(buildPlanRoot(fixture.root));
+    assert.equal(get(renewed, 'action'), 'reuse');
+    assert.deepEqual(get(renewed, 'approvals'), []);
+    assert.ok(
+      (get(renewed, 'diagnostics') as string[]).includes(
+        'recorded server approval counts once the workspace is trusted',
+      ),
+    );
+    assert.deepEqual(
+      get(mc.apply(confirm(buildPlanRoot(fixture.root))), 'files_written'),
+      [],
+    );
+  }
+});
+
+test('a non-list enabledMcpjsonServers value refuses the write', (t) => {
+  const fixture = ordinaryFixture(t, false, 'wrong-type');
+  const settingsPath = join(fixture.root, LOCAL_SETTINGS);
+  writeJson(settingsPath, { enabledMcpjsonServers: SERVICE });
+  const before = readFileSync(settingsPath);
+  const action = onlyAction(buildPlanRoot(fixture.root));
+  assert.equal(get(action, 'action'), 'add');
+  assert.deepEqual(get(action, 'approvals'), [SERVICE]);
+
+  assert.throws(
+    () => mc.apply(confirm(buildPlanRoot(fixture.root))),
+    /enabledMcpjsonServers' is not a list.*no files written/,
   );
+  assert.equal(readFileSync(settingsPath).equals(before), true);
+  assert.equal(existsSync(join(fixture.root, '.mcp.json')), false);
 });
 
 test('a main checkout settings file that cannot be read is named without its path', (t) => {
