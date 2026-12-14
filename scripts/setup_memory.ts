@@ -546,6 +546,20 @@ function parse_server_release_marker(
   }
 }
 
+/** `readText` whose failure is a ValueError naming the routing file. */
+function readRouting(path: string, origin: string): string {
+  try {
+    return readText(path);
+  } catch (error) {
+    throw new ValueError(
+      routing_diagnostic(
+        origin,
+        error instanceof UnicodeDecodeError ? error : pyOsError(error),
+      ),
+    );
+  }
+}
+
 /**
  * The recorded server release, preferring reviewed config.toml and falling
  * back to the generated-instructions marker only when that input is absent.
@@ -556,9 +570,11 @@ export function server_release_selection(
   root: string,
 ): ServerReleaseSelection | null {
   const target = join(root, '.agents/memory/config.toml');
-  if (isFile(target)) {
+  // A directory or a dangling link at config.toml is damaged routing, not an
+  // absent file, so it never falls back to config.md.
+  if (lstatOrNull(target) !== null) {
     const origin = '.agents/memory/config.toml';
-    const parsed = parse_routing(readText(target), origin);
+    const parsed = parse_routing(readRouting(target, origin), origin);
     try {
       const record = server_release_record(parsed);
       return record === null ? null : { ...record, origin };
@@ -570,7 +586,10 @@ export function server_release_selection(
   const instructions = join(root, '.agents/memory/config.md');
   if (!isFile(instructions)) return null;
   const origin = '.agents/memory/config.md';
-  const record = parse_server_release_marker(readText(instructions), origin);
+  const record = parse_server_release_marker(
+    readRouting(instructions, origin),
+    origin,
+  );
   return record === null ? null : { ...record, origin };
 }
 

@@ -353,6 +353,30 @@ test('test_invalid_server_record_is_reported_and_never_a_pass', withConsumer((c)
   );
   assert.equal(c.verdict()[0], 'unknown');
   assert.match(c.verdict()[1], /config\.md: .*server\.confirmed_on/);
+  assert.match(
+    preflight.preflight(c.root)['recorded_server_release_error'] as string,
+    /config\.md: .*server\.confirmed_on/,
+  );
+  // Undecodable text is reported by name, and the flag still decides.
+  writeFileSync(join(c.root, '.agents/memory/config.md'), Buffer.from([0xff]));
+  assert.equal(c.verdict()[0], 'unknown');
+  assert.match(c.verdict()[1], /routing in \.agents\/memory\/config\.md/);
+  assert.equal(c.verdict('1.0.0')[0], 'compatible');
+  // Damaged routing never falls back to the record in config.md.
+  writeText(
+    join(c.root, '.agents/memory/config.md'),
+    setup.serverReleaseGuidance({
+      release: '1.0.0',
+      confirmed_on: '2026-11-16',
+    }),
+  );
+  assert.equal(c.verdict()[0], 'compatible');
+  mkdirSync(target);
+  assert.equal(c.verdict()[0], 'unknown');
+  assert.match(c.verdict()[1], /routing in \.agents\/memory\/config\.toml/);
+  rmSync(target, { recursive: true });
+  symlinkSync('missing.toml', target);
+  assert.equal(c.verdict()[0], 'unknown');
 }));
 
 test('test_mixed_missing_and_broken_skills', withConsumer((c) => {

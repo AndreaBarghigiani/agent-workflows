@@ -1312,6 +1312,13 @@ test('test_combined_routing_changes_are_stale_and_edits_stay_customized', withCo
         before === after ? 'current' : 'stale',
         `${before}\n=>\n${after}`,
       );
+      writeText(
+        instructions,
+        generated.replace('"confirmed_on":"2026', '"confirmed_on":"x'),
+      );
+      if (before.includes('[server]')) {
+        assert.equal(setup.expected_instructions(c.root)[1], 'customized');
+      }
       writeText(instructions, generated + 'Owner note.\n');
       assert.equal(setup.expected_instructions(c.root)[1], 'customized');
     }

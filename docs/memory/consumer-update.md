@@ -115,7 +115,8 @@ Use the commit recorded before the update.
 
 If `.agents/memory/config.toml` has a `[server]` table and the older pin
 doesn't support it (v0.4.0 and earlier don't), remove the table and run the
-current `setup_memory` before step 2. The older helpers refuse both the table
+current `setup_memory` before step 2. If it refuses customized instructions,
+continue: step 4 handles that file. The older helpers refuse both the table
 and the generated instructions that mention the release. Note the value, so the
 owner can record it again later.
 
