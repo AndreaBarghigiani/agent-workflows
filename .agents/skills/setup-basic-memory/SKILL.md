@@ -40,9 +40,15 @@ check the project's `skills-lock.json` for those four skills and the upstream
 ref they were installed from. Report each as installed, missing, or installed
 with no recorded ref. Compare the ref with the server's release when that
 release is known; report a mismatch as a stop, and an unknown release as
-unverified. Installing or replacing them runs an external installer and writes
-project files, so do it only when the owner asks. Tool names and arguments come
-from the deployed tool schemas and differ between releases; see the
+unverified. A reviewed `[server]` table in `.agents/memory/config.toml` is the
+recorded release source for `memory_preflight`; an explicit owner-confirmed
+`--server-release` may override it for one run. The version in the MCP
+handshake is not the Basic Memory server release. Never fill in, replace, or
+infer the record or a flag from the handshake, exposed tools, or a guess;
+recording and changing it is an owner-reviewed edit to `config.toml`.
+Installing or replacing skills runs an external installer and writes project files, so do
+it only when the owner asks. Tool names and arguments come from the deployed
+tool schemas and differ between releases; see the
 [compatibility contract](../../../docs/memory/compatibility.md).
 
 Use the [standard schema definitions](references/basic-memory-schemas.md).

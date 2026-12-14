@@ -1892,6 +1892,59 @@ describe('FollowUpTests', () => {
     );
   });
 
+  test('test_server_release_record_survives_update_refresh', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const serverRecord =
+      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16\n';
+    const toml = ROUTING_TOML + serverRecord;
+    writeText(join(ctx.project, '.agents/memory/config.toml'), toml);
+    writeText(
+      join(ctx.project, '.agents/memory/config.md'),
+      generatedRouting(toml),
+    );
+    const document = plan();
+    assert.equal(
+      document.status,
+      'ready',
+      JSON.stringify(document.stops ?? document.owner_questions),
+    );
+    assert.ok(
+      !document.install.edits.some(
+        (edit) => edit.path === '.agents/memory/config.toml',
+      ),
+      JSON.stringify(document.install.edits),
+    );
+    const setup = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('setup_memory'),
+    );
+    assert.ok(setup, 'expected a setup_memory follow-up');
+    const runPlanned = (command: string) => {
+      const words = command.split(' ');
+      assert.equal(words[0], 'node');
+      return spawnSync(process.execPath, words.slice(1), {
+        cwd: ctx.project,
+        encoding: 'utf8',
+        env: ENV,
+      });
+    };
+    const installResult = runPlanned(document.install.command);
+    assert.equal(installResult.status, 0, installResult.stderr);
+    const setupResult = runPlanned(setup.commands[0]);
+    assert.equal(setupResult.status, 0, setupResult.stderr);
+    assert.equal(
+      readFileSync(join(ctx.project, '.agents/memory/config.toml'), 'utf8'),
+      toml,
+    );
+    assert.match(
+      readFileSync(join(ctx.project, '.agents/memory/config.md'), 'utf8'),
+      /agent-workflows:memory-server-release/,
+    );
+    const checkResult = runPlanned(setup.commands[1]);
+    assert.equal(checkResult.status, 0, checkResult.stderr);
+  });
+
   test('test_recorded_claude_auto_memory_optin_is_noted', () => {
     // A consumer whose reviewed routing records [claude]
     // auto_memory = "off" replays the opt-in through the ordinary

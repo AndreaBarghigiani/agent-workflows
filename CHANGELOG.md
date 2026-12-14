@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Added
+
+- Memory-enabled consumers can record the owner-confirmed Basic Memory server release and confirmation date in the reviewed routing table `[server]`. `memory_preflight` uses that record when `--server-release` is absent, reports its source and date, and reports an explicit differing flag without changing the record. Setup and update preserve the value, generated routing instructions carry it for preflights in checkouts where local `config.toml` is absent, and the memory docs warn that the MCP handshake version is not the server release. A consumer pinned at v0.4.0 cannot read routing with the new table because that release validates top-level keys strictly; update the pin before recording it. See [issue #54](https://github.com/AndreaBarghigiani/agent-workflows/issues/54).
+
 ### Fixed
 
 - `mcp_configure check`, `plan` and `apply` now recognize registrations in every OpenCode project file discovery reads (`opencode.json`, `opencode.jsonc`, `.opencode/opencode.json` and `.opencode/opencode.jsonc`); automated writes still target only `opencode.json`, while projects using only an alternate file get a no-write manual paste action and same-name overlaps are reported as file-naming conflicts. See [issue #49](https://github.com/AndreaBarghigiani/agent-workflows/issues/49).

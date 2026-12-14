@@ -40,6 +40,11 @@ mcp_server = "basic_memory"
 # [connection]
 # clients = ["claude", "codex", "opencode"]
 
+# Optional: owner-reviewed record of the confirmed server release.
+# [server]
+# release = "1.0.0"
+# confirmed_on = 2026-11-16
+
 # Optional: Claude Code auto-memory opt-out recorded by
 # `setup_memory --claude-skills --claude-auto-memory off` (opt-in; the
 # helper appends this table itself — do not hand-edit other keys).
@@ -70,6 +75,55 @@ With the Claude adapter selected, setup and update reruns merge
 without `--claude-skills` the record is inert and writes nothing. See the
 [Claude Code guide](../claude.md#claude-auto-memory) for precedence,
 refusals, and the session-level override.
+
+## Recording the server release
+
+After confirming the Basic Memory server release on the service host, the
+owner may record that reviewed value in `.agents/memory/config.toml`:
+
+```toml
+[server]
+release = "1.0.0"
+confirmed_on = 2026-11-16
+```
+
+`release` is the plain server version string and `confirmed_on` is the real
+calendar date on which the owner confirmed it. A TOML local date is preferred;
+a quoted `YYYY-MM-DD` string is accepted. The date is provenance, not a
+freshness check: an old date does not change the compatibility verdict. Both
+fields are required, and the table has no other keys. An invalid record is a
+reviewed-input error naming the field; it is never treated as an unknown
+server.
+
+The version in the MCP handshake is not the Basic Memory server release.
+Agents must not fill in, replace, or infer this record from the handshake,
+tool list, project names, or a guess. Recording or changing it is an
+owner-reviewed edit to `config.toml`; no new setup flag or configuration file
+is needed.
+
+Version compatibility: a library pinned at v0.4.0 validates routing strictly
+and refuses the unknown `[server]` table before setup or checks. Record it only
+after the consumer's pin includes this feature. Before rolling the library
+back to v0.4.0, remove the table; otherwise the older helper refuses the
+routing.
+
+`memory_preflight` uses this record when `--server-release` is absent. An
+explicit owner-supplied flag wins for that run, after normalizing an optional
+leading `v`; when the two differ the output reports both and leaves the
+record unchanged. With neither a record nor a flag, the release remains
+unknown.
+
+Setup regenerates the routing instructions when the record is added, changed
+or removed. When present, the generated `.agents/memory/config.md` carries the
+same release and date in human-readable text and in a helper-owned marker.
+Because `.agents/memory/` is ignored by default, `config.toml` reaches another
+machine or worktree only when the consumer deliberately shares configuration
+(`--share-config` or a reviewed ignore edit). The generated `config.md` can
+travel further when the consumer tracks it as `memory.routing_source`; where
+`config.toml` is absent, preflight reads the generated marker and portable
+setup input that omits `[server]` restores the record into the new local
+`config.toml`. If neither file travels, the record does not travel and must
+be recorded again after a fresh owner review.
 
 Once routing is configured, agents use those scopes without asking the user to
 choose a project again. Pass the project explicitly on scoped tools rather than

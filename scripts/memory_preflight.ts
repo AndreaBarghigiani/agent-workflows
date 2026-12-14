@@ -3,9 +3,9 @@
  *
  * Local and read-only: it reads files in the consumer checkout and never
  * calls Basic Memory. The server release cannot be discovered here, so
- * the caller supplies it with --server-release; without it the verdict
- * is `unknown`. The printed record is what a rollback needs: keep it
- * with the update handoff.
+ * the reviewed routing can record it or the caller can supply it with
+ * --server-release; without either the verdict is `unknown`. The printed
+ * record is what a rollback needs: keep it with the update handoff.
  */
 import { existsSync, lstatSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,7 +19,10 @@ import {
   SKILLS_LOCK,
 } from './install.ts';
 import { jsonDumps } from './memory_connections.ts';
-import { expected_instructions } from './setup_memory.ts';
+import {
+  expected_instructions,
+  server_release_selection,
+} from './setup_memory.ts';
 import { runGit } from './lib/git.ts';
 import { readText } from './lib/pyio.ts';
 import { AttributeError, ValueError } from './lib/pyerrors.ts';
@@ -277,6 +280,27 @@ export function preflight(
     ];
     return record;
   }
+  const recorded = server_release_selection(root);
+  const explicit = server_release !== null;
+  const effectiveRelease = explicit
+    ? server_release
+    : (recorded?.release ?? null);
+  const normalized = (release: string): string =>
+    release.startsWith('v') ? release.slice(1) : release;
+  const differs =
+    explicit &&
+    recorded !== null &&
+    normalized(server_release) !== normalized(recorded.release);
+  record['server_release'] = effectiveRelease;
+  record['server_release_source'] = explicit
+    ? 'flag'
+    : recorded !== null
+      ? 'recorded'
+      : null;
+  record['recorded_server_release'] = recorded?.release ?? null;
+  record['recorded_server_release_confirmed_on'] =
+    recorded?.confirmed_on ?? null;
+  record['server_release_mismatch'] = differs;
   const lockPath = join(root, SKILLS_LOCK);
   let lock: unknown = {};
   if (isFile(lockPath)) {
@@ -311,6 +335,20 @@ export function preflight(
   record['generated_instructions'] = instructions;
 
   const reasons: string[] = [];
+  if (!explicit && recorded !== null) {
+    reasons.push(
+      `Using server release ${pyRepr(recorded.release)} recorded in` +
+        ` ${recorded.origin} (confirmed on ${recorded.confirmed_on}).`,
+    );
+  }
+  if (differs && recorded !== null) {
+    reasons.push(
+      `--server-release ${pyRepr(server_release)} differs from the` +
+        ` recorded server release ${pyRepr(recorded.release)} in` +
+        ` ${recorded.origin} (confirmed on ${recorded.confirmed_on});` +
+        ' using the flag for this run and leaving the record unchanged.',
+    );
+  }
   const surfaces = new Set(
     Object.values(skills).map(
       (state) => (state as Record<string, unknown>)['surface'],
@@ -322,7 +360,7 @@ export function preflight(
         (skills[name] as Record<string, unknown>)['surface'] === null,
     )
     .sort(compareCodePoints);
-  const serverSurface = server_surface_of(server_release);
+  const serverSurface = server_surface_of(effectiveRelease);
   let verdict: string;
   if (unresolved.length) {
     verdict = 'unknown';
@@ -341,23 +379,23 @@ export function preflight(
       'Memory skills come from different tool surfaces; install all' +
         ' four from one upstream release.',
     );
-  } else if (server_release === null) {
+  } else if (effectiveRelease === null) {
     verdict = 'unknown';
     reasons.push(
-      'No --server-release given; the server cannot be discovered' +
-        ' locally. Read its version on the service host.',
+      'No --server-release or recorded server release given; the server' +
+        ' cannot be discovered locally. Read its version on the service host.',
     );
   } else if (serverSurface === null) {
     verdict = 'unknown';
     reasons.push(
-      `Server release ${pyRepr(server_release)} is not in the reviewed` +
+      `Server release ${pyRepr(effectiveRelease)} is not in the reviewed` +
         ' compatibility contract.',
     );
   } else if (surfaces.size === 1 && [...surfaces][0] === serverSurface) {
     verdict = 'compatible';
     reasons.push(
       `${SKILLS_LOCK} records all four skills at a release reviewed` +
-        ` with server ${server_release} (${serverSurface} tool` +
+        ` with server ${effectiveRelease} (${serverSurface} tool` +
         ' surface). File contents and client tool lists are not' +
         ' checked.',
     );
@@ -365,7 +403,7 @@ export function preflight(
     verdict = 'incompatible';
     reasons.push(
       `Skills use the ${[...surfaces][0]} tool surface but server` +
-        ` ${server_release} exposes ${serverSurface}; every memory call` +
+        ` ${effectiveRelease} exposes ${serverSurface}; every memory call` +
         ' would fail as an unknown tool. Replace the skills or the' +
         ' server release before using memory' +
         ' (docs/memory/consumer-update.md).',
@@ -390,9 +428,10 @@ const HELP_TEXT =
   '\n' +
   'Report a consumer\'s memory state before a library or server update. Local and\n' +
   'read-only: it reads files in the consumer checkout and never calls Basic\n' +
-  'Memory. The server release cannot be discovered here, so the caller supplies\n' +
-  'it with --server-release; without it the verdict is `unknown`. The printed\n' +
-  'record is what a rollback needs: keep it with the update handoff.\n' +
+  'Memory. The server release cannot be discovered here, so reviewed routing can\n' +
+  'record it or the caller can supply --server-release; without either the verdict\n' +
+  'is `unknown`. The printed record is what a rollback needs: keep it with the\n' +
+  'update handoff.\n' +
   '\n' +
   'options:\n' +
   '  -h, --help            show this help message and exit\n' +

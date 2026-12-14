@@ -191,11 +191,15 @@ Follow-up results that still need the owner:
   of these commands.
 - `memory_preflight` reads local files only. Any nonzero exit is a stop to
   report with the printed reasons: `incompatible` (3), `unknown` (4) or an
-  error (1). Never treat `unknown` as a pass, and never guess
-  `--server-release`. For a memory-enabled consumer, follow
+  error (1). Never treat `unknown` as a pass. Use a reviewed `[server]`
+  record when routing carries one; otherwise `--server-release` must be an
+  owner-confirmed value supplied for that run. A differing explicit flag wins
+  for that run, is reported, and does not edit the record. Never guess the
+  flag or fill the record from the MCP handshake: the handshake version is
+  not the Basic Memory server release. For a memory-enabled consumer, follow
   `docs/memory/consumer-update.md` in the library and record the previous
-  pin, the installation flags and the instruction state before changing
-  anything; that record is what a rollback needs.
+  pin, the installation flags, any server-release record, and the instruction
+  state before changing anything; that record is what a rollback needs.
 - An update past library version 0.2.1 retires the four Basic Memory skills
   the library used to vendor. Tell the owner the project has no memory skills
   until the upstream ones are installed at the release matching its server

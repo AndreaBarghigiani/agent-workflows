@@ -2858,11 +2858,13 @@ function phaseFollowUps(state: PlanState): void {
       commands: [helperCommand(state, 'memory_preflight.py', [])],
       when: 'after the refresh',
       reason:
-        'record the post-update memory state; --server-release is' +
-        ' owner-supplied and never guessed',
+        'record the post-update memory state; the server release comes' +
+        ' from the reviewed record or an owner-supplied --server-release,' +
+        ' never a guess',
     });
     state.notes.push(
-      'memory_preflight: --server-release is owner-supplied and never' +
+      'memory_preflight: use the reviewed server-release record when' +
+        ' present; otherwise --server-release is owner-supplied and never' +
         ' guessed; a nonzero exit (3 incompatible, 4 unknown, 1 error)' +
         ' is a stop to report',
     );

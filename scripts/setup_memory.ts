@@ -133,6 +133,15 @@ function dictSpread(mapping: Dict, key: string, value: unknown): Dict {
   return copy;
 }
 
+/** A copy of `mapping` without `key`, preserving insertion order. */
+function dictWithout(mapping: Dict, key: string): Dict {
+  const copy = new Map<string, unknown>();
+  for (const [k, member] of dictItems(mapping)) {
+    if (k !== key) copy.set(k, member);
+  }
+  return copy;
+}
+
 /**
  * Python truthiness over parsed values (`x or {}`-style expressions):
  * `None`, `False`, `0`, `0.0`, `''`, `[]` and `{}` are falsy — NaN and
@@ -423,6 +432,207 @@ missing, contradictory or outside the configured scopes. Routing identifies the
 destination; it does not authorize writes or expand the current task's scope.
 `;
 
+export interface ServerReleaseRecord {
+  release: string;
+  confirmed_on: string;
+}
+
+export type ServerReleaseSelection = ServerReleaseRecord & {
+  origin: string;
+};
+
+export const SERVER_RELEASE_MARKER =
+  /<!-- agent-workflows:memory-server-release: (\{[^\r\n]*\}) -->/;
+const SERVER_RELEASE_RE = /^[A-Za-z0-9][A-Za-z0-9.+_-]*$/;
+const SERVER_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function leapYear(year: number): boolean {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+function calendarDate(value: string): boolean {
+  const match = SERVER_DATE_RE.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  const days = [31, leapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1];
+}
+
+/**
+ * Validate server scalar literals that TOML parsing can lose before structural
+ * validation. `release` must be a quoted string, so malformed numerics such as
+ * `1.0.0` can name the field even when the document itself is invalid TOML.
+ * smol-toml also normalizes an out-of-range local-date day through JavaScript's
+ * Date constructor (`2026-02-30` becomes March 2), losing the authored value.
+ * Quoted strings and datetimes still go through parsed-value validation below.
+ */
+function validate_server_literals(content: string): void {
+  const assignment =
+    /^(?:confirmed_on|["']confirmed_on["'])[ \t]*=[ \t]*(\d{4}-\d{2}-\d{2})[ \t]*(?:#.*)?$/;
+  const releaseAssignment =
+    /^(?:release|["']release["'])[ \t]*=[ \t]*(\S)/;
+  let inServer = false;
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[')) {
+      inServer = /^\[\s*server\s*\]/.test(trimmed);
+      continue;
+    }
+    if (!inServer) continue;
+    const release = releaseAssignment.exec(trimmed);
+    if (release !== null && !['"', "'"].includes(release[1])) {
+      throw new ValueError(
+        'server.release must be a plain version string using letters,' +
+          " digits, '.', '_', '+' or '-'",
+      );
+    }
+    const match = assignment.exec(trimmed);
+    if (match !== null && !calendarDate(match[1])) {
+      throw new ValueError(
+        'server.confirmed_on must be a real calendar date in YYYY-MM-DD',
+      );
+    }
+  }
+}
+
+function validate_server_release(server: unknown): ServerReleaseRecord {
+  if (!isDict(server)) {
+    throw new ValueError(
+      'Expected [server] with only release and confirmed_on values',
+    );
+  }
+  const keys = dictKeys(server);
+  for (const key of ['release', 'confirmed_on']) {
+    if (!keys.includes(key)) {
+      throw new ValueError(`Expected server.${key} in the [server] table`);
+    }
+  }
+  const extra = keys.filter(
+    (key) => !['release', 'confirmed_on'].includes(key),
+  );
+  if (extra.length) {
+    throw new ValueError(
+      `Unexpected server.${extra[0]}; expected [server] with only` +
+        ' release and confirmed_on values',
+    );
+  }
+  const release = dictGet(server, 'release');
+  if (typeof release !== 'string' || !SERVER_RELEASE_RE.test(release)) {
+    throw new ValueError(
+      'server.release must be a plain version string using letters,' +
+        " digits, '.', '_', '+' or '-'",
+    );
+  }
+  const confirmedValue = dictGet(server, 'confirmed_on');
+  const confirmed =
+    typeof confirmedValue === 'string' && calendarDate(confirmedValue)
+      ? confirmedValue
+      : confirmedValue instanceof TomlDate && confirmedValue.isDate()
+        ? confirmedValue.toISOString()
+        : null;
+  if (confirmed === null) {
+    throw new ValueError(
+      'server.confirmed_on must be a real calendar date in YYYY-MM-DD',
+    );
+  }
+  return { release, confirmed_on: confirmed };
+}
+
+/** The validated optional server-release record in reviewed routing. */
+export function server_release_record(data: Dict): ServerReleaseRecord | null {
+  const server = dictGetOr(data, 'server', undefined);
+  if (server === undefined || server === null) return null;
+  return validate_server_release(server);
+}
+
+/** Generated config.md paragraph + machine-readable release marker. */
+export function serverReleaseGuidance(
+  record: ServerReleaseRecord,
+): string {
+  const marker = JSON.stringify({
+    release: record.release,
+    confirmed_on: record.confirmed_on,
+  });
+  return `Recorded Basic Memory server release: \`${record.release}\`, confirmed on
+${record.confirmed_on}.
+The version in the MCP handshake is not the Basic Memory release. Never fill in
+or replace this record from the handshake.
+<!-- agent-workflows:memory-server-release: ${marker} -->
+`;
+}
+
+function parse_server_release_marker(
+  content: string,
+  origin: string,
+): ServerReleaseRecord | null {
+  const marker = SERVER_RELEASE_MARKER.exec(content);
+  if (!marker) return null;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(marker[1]);
+  } catch {
+    throw new ValueError(
+      `Invalid server release record in ${origin}: the marker is not` +
+        ' valid JSON; preserve and review',
+    );
+  }
+  try {
+    return validate_server_release(decoded);
+  } catch (error) {
+    if (!(error instanceof ValueError)) throw error;
+    throw new ValueError(
+      `Invalid server release record in ${origin}: ${error.message}`,
+    );
+  }
+}
+
+/**
+ * The recorded server release, preferring reviewed config.toml and falling
+ * back to the generated-instructions marker only when that input is absent.
+ * Unrelated malformed routing stays the caller's ordinary routing problem;
+ * a malformed server record itself is an input error naming the field.
+ */
+export function server_release_selection(
+  root: string,
+): ServerReleaseSelection | null {
+  const target = join(root, '.agents/memory/config.toml');
+  if (isFile(target)) {
+    let parsed: Dict;
+    const content = readText(target);
+    validate_server_literals(content);
+    try {
+      parsed = parse_routing(content, '.agents/memory/config.toml');
+    } catch (error) {
+      if (!(error instanceof ValueError)) throw error;
+      return null;
+    }
+    const record = server_release_record(parsed);
+    return record === null
+      ? null
+      : { ...record, origin: '.agents/memory/config.toml' };
+  }
+  const instructions = join(root, '.agents/memory/config.md');
+  if (!isFile(instructions)) return null;
+  const record = parse_server_release_marker(
+    readText(instructions),
+    '.agents/memory/config.md',
+  );
+  return record === null
+    ? null
+    : { ...record, origin: '.agents/memory/config.md' };
+}
+
+function serverReleaseToml(record: ServerReleaseRecord): string {
+  return (
+    '[server]\n' +
+    `release = ${JSON.stringify(record.release)}\n` +
+    `confirmed_on = ${record.confirmed_on}\n`
+  );
+}
+
 const SLUG_NAME = '[a-z0-9][a-z0-9-]{0,62}';
 const SLUG_RE = new RegExp(`^${SLUG_NAME}$`);
 const SCOPE_RE = new RegExp(`^(?:${SLUG_NAME}/)?${SLUG_NAME}$`);
@@ -441,12 +651,13 @@ export function config_data(data: unknown): unknown {
         'memory',
         'connection',
         'claude',
+        'server',
       ]),
     )
   ) {
     throw new ValueError(
       'Expected schema_version, project and memory tables' +
-        ' (plus optional connection and claude tables)',
+        ' (plus optional connection, claude and server tables)',
     );
   }
   const version = dictGet(data, 'schema_version');
@@ -540,6 +751,7 @@ export function config_data(data: unknown): unknown {
       throw new ValueError('Duplicate connection client');
     }
   }
+  server_release_record(data as Dict);
   const claude = dictGetOr(data, 'claude', undefined);
   if (claude !== undefined && claude !== null) {
     if (!isDict(claude) || !keySetEquals(claude, new Set(['auto_memory']))) {
@@ -573,6 +785,7 @@ export function routing_diagnostic(origin: string, error: unknown): string {
 /** Parse routing TOML, identifying the failing artifact on any failure. */
 export function parse_routing(content: string, origin: string): Dict {
   try {
+    validate_server_literals(content);
     return tomlLoads(content) as Dict;
   } catch (error) {
     if (!isValueOrOSError(error)) throw error;
@@ -609,6 +822,10 @@ do not blindly retry or overwrite. If MCP is unavailable, report unsaved memory
 in the session handoff. There is no custom local queue or automatic replay.
 No verification wrapper, milestone block, capture hook or NAS mount is required.
 `;
+  const server = server_release_record(data);
+  if (server !== null) {
+    text += '\n' + serverReleaseGuidance(server);
+  }
   const clients = connectionClients(data);
   if (clients.length) {
     text += '\n' + connectionGuidance(clients as string[]);
@@ -651,11 +868,7 @@ export function replaceable_generated(data: Dict, current: string): string[] {
   if (connectionClients(data).length) {
     // Opting into connections later marks untouched instructions stale,
     // not customized: the pre-opt-in text stays replaceable.
-    const without = new Map<string, unknown>();
-    for (const [key, value] of dictItems(data)) {
-      if (key !== 'connection') without.set(key, value);
-    }
-    texts.push(policy(without));
+    texts.push(policy(dictWithout(data, 'connection')));
   }
   const marker = current ? CONNECTION_MARKER.exec(current) : null;
   if (
@@ -673,6 +886,32 @@ export function replaceable_generated(data: Dict, current: string): string[] {
         }),
       ),
     );
+  }
+  const server = server_release_record(data);
+  let markerRelease: ServerReleaseRecord | null = null;
+  if (current) {
+    try {
+      markerRelease = parse_server_release_marker(
+        current,
+        '.agents/memory/config.md',
+      );
+    } catch {
+      // A hand-edited or malformed marker is not generated text setup may
+      // replace; leaving it unmatched keeps the instructions customized.
+    }
+  }
+  if (server !== null && markerRelease === null) {
+    // Adding the record marks untouched instructions stale, not customized.
+    texts.push(policy(dictWithout(data, 'server')));
+  }
+  if (
+    markerRelease !== null &&
+    (server === null ||
+      server.release !== markerRelease.release ||
+      server.confirmed_on !== markerRelease.confirmed_on)
+  ) {
+    // Changing or removing the record likewise regenerates untouched text.
+    texts.push(policy(dictSpread(data, 'server', markerRelease)));
   }
   const match = current ? SERVER_LINE.exec(current) : null;
   const memory = dictGet(data, 'memory') as Dict;
@@ -1167,6 +1406,17 @@ export function setup_preflight(
   } else if (portable !== null) {
     content = portable;
     origin = 'the supplied --portable input';
+    const portableParsed = parse_routing(content, origin);
+    if (!dictHas(portableParsed, 'server')) {
+      const restored = server_release_selection(root);
+      if (restored !== null && restored.origin === '.agents/memory/config.md') {
+        content +=
+          (content.endsWith('\n') ? '\n' : '\n\n') +
+          serverReleaseToml(restored);
+        origin +=
+          ' plus the server release recorded in .agents/memory/config.md';
+      }
+    }
   } else {
     throw new ValueError(
       `Missing ${relative(root, target)}; the enabled Basic Memory` +

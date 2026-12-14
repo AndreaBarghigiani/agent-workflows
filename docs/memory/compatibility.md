@@ -9,6 +9,14 @@ Each statement is marked **observed** (run during this review) or **documented**
 services over stdio with synthetic notes. They are not evidence about any
 deployed service, HTTP transport, or a particular client.
 
+## Server release identity
+
+The version in the MCP handshake is not the Basic Memory server release. Do not
+use it, infer a release from exposed tool names, or let an agent guess. Confirm
+the release on the service host and record the reviewed value and confirmation
+date in each consumer's routing as described in
+[the configuration contract](configuration.md#recording-the-server-release).
+
 ## Reviewed sources
 
 Reviewed on 15 November 2026 from
@@ -130,8 +138,11 @@ change is a single maintenance window per service.
 3. **Snapshot with the service stopped.** Copy notes, configuration and the
    index. Keep the previous image or version pin.
 4. **Upgrade the server** to the reviewed release and confirm its version on
-   the host.
-5. **Replace the skills** in each consumer with the matching release.
+   the host. The MCP handshake version is not that release.
+5. **Replace the skills** in each consumer with the matching release. After
+   the host confirmation, record the reviewed release and confirmation date in
+   the consumer routing as described in
+   [the configuration contract](configuration.md#recording-the-server-release).
 6. **Restart every client** so it lists the new tools, and update any tool
    permission allowlist.
 7. **Verify per consumer** in a fresh session: project discovery, a scoped

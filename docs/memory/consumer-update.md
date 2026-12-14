@@ -41,6 +41,8 @@ Record these and keep them with the update handoff:
 - the flags the installation uses (`--claude-skills`, `--codex-agents`,
   `--delivery-profiles`, `--share-config`);
 - the recorded memory choice in `.agent-workflows-capabilities.json`;
+- the reviewed server-release record in `.agents/memory/config.toml`, when
+  `[server]` is present, including its confirmation date;
 - whether `.agents/memory/config.md` is customized. `setup_memory.ts --check`
   reports it. Copy a customized file somewhere safe; it is usually ignored by
   Git, so Git cannot restore it.
@@ -55,14 +57,24 @@ Record these and keep them with the update handoff:
    refuses a customized file and keeps it; reconcile that file by hand.
 3. Install the upstream skills at the release matching the server, following
    [installing Basic Memory's skills](upstream-skills.md).
-4. Run the preflight with the server's release:
+4. Run the preflight. When the reviewed routing already records `[server]`,
+   omit the flag and let the record supply the release:
+
+   ```bash
+   node .agent-workflows/bin/agent-workflows.ts memory_preflight --project .
+   ```
+
+   Without a record, pass the owner-confirmed server release explicitly:
 
    ```bash
    node .agent-workflows/bin/agent-workflows.ts memory_preflight --project . --server-release 1.0.0
    ```
 
-   It prints a record of the pin, the memory choice, each skill's source and
-   ref, and the state of the generated instructions, followed by a verdict.
+   A flag wins over the record for that run. If they differ after normalizing
+   an optional leading `v`, the output reports both and leaves the record
+   unchanged. It prints a record of the pin, the memory choice, each skill's
+   source and ref, and the state of the generated instructions, followed by a
+   verdict.
 5. Run both `--check` commands, then the consumer's own required checks. With
    customized instructions, `setup_memory.ts --check` keeps failing until the
    file is reconciled; that is the existing protection, not a new fault.
@@ -72,15 +84,19 @@ Record these and keep them with the update handoff:
 | `compatible` | 0 | `skills-lock.json` records all four skills at a release reviewed with that server |
 | `not applicable` | 0 | Memory is declined or no choice is recorded |
 | `incompatible` | 3 | Skills and server use different tool names, or the skills are mixed. Stop: memory calls would fail |
-| `unknown` | 4 | A skill is missing or has no recorded ref, no server release was given, or the skills ref or server release is not one of the reviewed ones. Stop and resolve it; unknown is not a pass |
+| `unknown` | 4 | A skill is missing or has no recorded ref, no server release was given or recorded, or the skills ref or server release is not one of the reviewed ones. Stop and resolve it; unknown is not a pass |
 
 Exit 1 is an error, such as an unreadable lock file, and is also a stop.
 
-The preflight reads local files only. It cannot discover the server's release,
-so read that on the service host and pass it in. It accepts only the exact
-pairs in the [compatibility contract](compatibility.md): a newer release, even
-a patch release, is `unknown` until it is reviewed and added there. It trusts
-what `skills-lock.json` records; it does not read the skill files, the
+The preflight reads local files only. It cannot discover the server's release.
+The version in the MCP handshake is not the Basic Memory server release, so
+never use it for the flag or record. Read the release on the service host;
+either record it in reviewed routing as described in
+[the configuration contract](configuration.md#recording-the-server-release) or
+pass it in for that run. The preflight accepts only the exact pairs in the
+[compatibility contract](compatibility.md): a newer release, even a patch
+release, is `unknown` until it is reviewed and added there. It trusts what
+`skills-lock.json` records; it does not read the skill files, the
 `.claude/skills` links or any client's tool list. It describes the state after
 the update, so it does not replace the record taken before it.
 
@@ -101,7 +117,10 @@ reached, report memory as unverified, not as failed and not as working.
 
 ## Go back
 
-Use the commit recorded before the update.
+Use the commit recorded before the update. If routing carries a `[server]`
+record, remove that table before running a helper pinned at v0.4.0 or older:
+those releases validate top-level routing keys strictly and refuse it. The
+record is non-secret and can be recorded again after owner review.
 
 1. Remove the upstream skills:
 
