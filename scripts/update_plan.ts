@@ -70,6 +70,14 @@ import {
   pruneCleanedOwnership,
 } from './memory_connections.ts';
 import {
+  buildMcpAdvisory,
+  renderMcpAdvisoryLines,
+  unavailableMcpAdvisory,
+  type McpAdvisory,
+  type McpAdvisoryInput,
+} from './lib/mcp_advisory.ts';
+export type { McpAdvisory, McpHarnessFinding } from './lib/mcp_advisory.ts';
+import {
   expected_instructions,
   setup_preflight,
 } from './setup_memory.ts';
@@ -338,6 +346,7 @@ export interface PlanDocument {
     edits: PlanEdit[];
   };
   follow_ups: PlanFollowUp[];
+  mcp: McpAdvisory;
 }
 
 export interface PlanOptions {
@@ -346,6 +355,8 @@ export interface PlanOptions {
   target?: string | null;
   /** Test seam replacing `runPlanGit`, like `install`'s `runGitImpl`. */
   runGitImpl?: (root: string, args: string[]) => GitResult;
+  /** Test seam: the machine the advisory MCP section inspects. */
+  machine?: Omit<McpAdvisoryInput, 'root'>;
 }
 
 interface LibraryState {
@@ -1166,6 +1177,7 @@ function inspectionFallbackDocument(
       edits: [],
     },
     follow_ups: [],
+    mcp: unavailableMcpAdvisory('the plan stopped before this check'),
   };
 }
 
@@ -1276,6 +1288,7 @@ interface PlanState {
   cutover: PlanFollowUp | null;
   command: string;
   checkCommand: string;
+  machine: PlanOptions['machine'];
 }
 
 function missingObjectsStop(state: PlanState, sha: string | null): void {
@@ -2920,6 +2933,7 @@ function initialPlanState(
     cutover: null,
     command: '',
     checkCommand: '',
+    machine: options.machine,
   };
 }
 
@@ -2934,6 +2948,15 @@ function runPlanPhases(state: PlanState): void {
   phaseT3(state);
   phaseMemory(state);
   phaseFollowUps(state);
+}
+
+/** The advisory section; a failure in it never affects the plan. */
+function mcpAdvisoryFor(state: PlanState): McpAdvisory {
+  try {
+    return buildMcpAdvisory({ ...state.machine, root: state.project });
+  } catch {
+    return unavailableMcpAdvisory('the inspection failed');
+  }
 }
 
 function documentFromState(state: PlanState): PlanDocument {
@@ -2953,6 +2976,7 @@ function documentFromState(state: PlanState): PlanDocument {
       edits: state.edits,
     },
     follow_ups: state.followUps,
+    mcp: mcpAdvisoryFor(state),
   };
 }
 
@@ -2973,7 +2997,10 @@ function finishPlan(state: PlanState): PlanDocument {
 
 /** Concise human-readable rendering of the same plan data. */
 export function renderText(document: PlanDocument): string {
-  const lines: string[] = [`status: ${document.status}`];
+  const lines: string[] = [
+    `status: ${document.status}`,
+    `mcp findings: ${document.mcp.finding_count} to review, ${document.mcp.unknown_count} unknown (${document.mcp.scope})`,
+  ];
   for (const stop of document.stops) {
     lines.push(`stop [${stop.code}]: ${stop.message}`);
   }
@@ -3012,6 +3039,9 @@ export function renderText(document: PlanDocument): string {
   for (const edit of document.install.edits) {
     lines.push(`edit: ${edit.path} — ${edit.change}`);
   }
+
+  lines.push(...renderMcpAdvisoryLines(document.mcp));
+
   for (const followUp of document.follow_ups) {
     lines.push(`follow-up (${followUp.when}): ${followUp.reason}`);
     for (const command of followUp.commands) {

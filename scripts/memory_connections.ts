@@ -2674,6 +2674,44 @@ function claudeApproval(
 }
 
 /**
+ * Whether Claude Code would load an entry, for read-only reports: 'off' when
+ * `/mcp` switched the server off for this checkout, otherwise 'approved' or,
+ * for a project `.mcp.json` entry, `claudeApproval`'s state. 'unverified'
+ * means a file that decides this could not be read.
+ *
+ * Claude Code 2.1.207 and later also wait for workspace trust before they
+ * apply an untracked `.claude/settings.local.json`.
+ */
+export function claudeEntryState(
+  root: string,
+  name: string,
+  home: string,
+  projectEntry: boolean,
+): string {
+  const path = join(home, '.claude.json');
+  let data: unknown = null;
+  try {
+    if (isFile(path)) data = jsonLoads(readText(path));
+  } catch {
+    return 'unverified';
+  }
+  const projects = isDict(data) ? dictGet(data, 'projects') : undefined;
+  const found = isDict(projects) ? dictGet(projects, root) : undefined;
+  const record: Dict = isDict(found) ? found : {};
+  const off = dictGet(record, 'disabledMcpServers');
+  if (Array.isArray(off) && pyContains(off, name)) return 'off';
+  if (!projectEntry) return 'approved';
+  const warnings: string[] = [];
+  const [status, sources] = claudeApproval(root, name, home, record, warnings);
+  if (warnings.length) return 'unverified';
+  return sources === CLAUDE_LOCAL_SETTINGS &&
+    status === 'approved' &&
+    dictGet(record, 'hasTrustDialogAccepted') !== true
+    ? 'committed'
+    : status;
+}
+
+/**
  * Whether Codex treats this checkout path as trusted.
  *
  * A linked worktree inherits the primary checkout's trust through the

@@ -33,12 +33,15 @@ them. Run the plan before changing anything and again after adopting the
 target, so the destination revision's rules decide the flags. Show the owner
 the exact planned pin and installation edits for review; accepting them
 approves the refresh and — unless the owner asks to keep it local-only — its
-scoped commit. The existing
-`install`, `setup_memory`, `t3_readiness` and `memory_preflight` commands
-remain the writes; run the ones the plan names only after the owner has
-accepted the plan. `memory_preflight` uses the server release recorded in the
-project's routing, or an owner-confirmed `--server-release`. Never take the
-release from the MCP handshake and never guess it.
+scoped commit. Present the plan's
+[MCP findings](../../../docs/mcp-discovery.md#update-plan-advisory) with it,
+even when there are none; they never block the update or authorize a repair.
+The existing `install`, `setup_memory`, `t3_readiness` and
+`memory_preflight` commands remain the writes; run the ones the plan names
+only after the owner has accepted the plan. `memory_preflight` uses the
+server release recorded in the project's routing, or an owner-confirmed
+`--server-release`. Never take the release from the MCP handshake and never
+guess it.
 
 What stays with you and the owner, never the command: choosing the target
 (an agreed reviewed revision, a tag resolved to its SHA, or an explicit

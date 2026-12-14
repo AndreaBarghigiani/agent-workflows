@@ -169,6 +169,54 @@ Adoption never copies `discovered-endpoint-N` keys into
 from the effective service ID as `<service-id>-endpoint` instead. The report-local
 keys remain valid only inside the one inventory that generated them.
 
+## Update-plan advisory
+
+`update plan` reports what this inventory shows as an advisory `mcp` section:
+a summary count near the top, an `MCP findings` section in the text, and the
+same data in JSON. It covers this machine only. It writes nothing, contacts
+no server, never stops the plan and never changes the exit code.
+
+- **Manifest.** When project files or Claude's checkout-specific entries
+  register servers but `.agents/mcp-requirements.json` is missing, the plan
+  says how many and points to `configure-mcp`. Personal user-scope servers
+  don't count. An invalid or unreadable manifest is a finding too.
+- **Unreadable files.** A client file that exists but can't be read or isn't
+  a regular file is named, never treated as absent. Personal user-scope files
+  are included only when the consumer enabled memory.
+- **Basic Memory per harness.** Only for a consumer that enabled memory: each
+  detected harness is looked up by the configured `mcp_server` name,
+  including its underscore/hyphen variant.
+
+| Status | Meaning |
+| --- | --- |
+| `registered` | An enabled entry was found in a file the harness reads. For Claude, it isn't switched off with `/mcp`, and a project entry is approved. For Codex, a project entry is in a trusted checkout. |
+| `unknown` | Everything else, with the reason in the row. |
+
+`registered` doesn't mean the connection works: the address isn't compared,
+nothing is contacted, and other filters such as Claude's `deniedMcpServers`
+aren't checked.
+
+A missing entry is `unknown`, not "not registered", because every harness can
+get the connection from a place this toolkit doesn't read: T3, plugins,
+account connectors or apps, or other configuration layers. Cursor, Grok,
+JetBrains and Zed are always `unknown` because the toolkit reads none of their
+configuration. Devin is too: it may import Claude's files, but the toolkit
+can't verify that it does.
+
+A Claude entry is also `unknown` when `CLAUDE_CONFIG_DIR` is set, and in a
+linked Git worktree: Claude keeps that worktree's approvals and `/mcp` choices
+under the main checkout, which the toolkit doesn't read.
+
+`finding_count` counts what the owner can act on: a manifest notice, an
+unreadable file, a memory choice or server name that can't be read, or an
+entry that is disabled, unapproved, untrusted or malformed. `unknown_count`
+counts the `unknown` rows, so one harness can appear in both. In JSON, `state`
+is `incomplete` when a client file, the manifest or the memory settings could
+not be read.
+
+A dispatcher at v0.4.0 or older has no `mcp` section, so the first report
+comes from the plan run after adopting the new revision.
+
 ## Non-goals
 
 Discovery does not write configuration, decide what belongs in a manifest,

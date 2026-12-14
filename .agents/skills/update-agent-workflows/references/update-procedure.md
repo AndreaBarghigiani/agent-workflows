@@ -43,6 +43,9 @@ reports:
   flags that apply to this checkout, and the reason for each decision.
 - `follow_ups`: the `setup_memory`, `t3_readiness` and `memory_preflight`
   commands that apply, in order, and when each runs.
+- `mcp`: advisory findings about this machine's MCP registrations, defined in
+  [MCP discovery](../../../../docs/mcp-discovery.md#update-plan-advisory).
+  They never become stops and never change the exit code.
 - `owner_questions`: choices only the owner makes, such as the
   delivery-profiles offer or selecting Claude. Ask them; add the flag the
   plan names only on an explicit yes. Each question carries what the yes
@@ -57,6 +60,14 @@ reports:
   the helper adds the ignore entry. Existing ignore rules are never
   removed.
 - `notes`: facts to carry into the handoff.
+
+Present the MCP findings to the owner with the plan review: both counts, the
+manifest notice, unreadable files, and each harness with its reason. Say that
+only this machine was inspected, and report zero findings as a result rather
+than leaving the section out. Don't repair anything during the update;
+`configure-mcp` and the memory-connection workflow need their own
+authorization. If the pinned dispatcher is v0.4.0 or older, its plan has no
+`mcp` key: say so, and present the findings from the post-adoption rerun.
 
 A missing memory choice or configuration is an initial-setup or enablement
 route, not evidence that a pin update failed. Parent dirt alone does not

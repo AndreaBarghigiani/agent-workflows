@@ -15,6 +15,7 @@
 import {
   accessSync,
   constants,
+  lstatSync,
   readdirSync,
   realpathSync,
   statSync,
@@ -235,6 +236,21 @@ function isFile(path: string): boolean {
   }
 }
 
+/**
+ * Whether a path is cleanly absent, a file, or there but not usable as one
+ * (a directory, a pipe, a broken link, a path that can't be checked).
+ */
+export function mcpPathState(path: string): 'absent' | 'file' | 'unreadable' {
+  try {
+    lstatSync(path);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+      ? 'absent'
+      : 'unreadable';
+  }
+  return isFile(path) ? 'file' : 'unreadable';
+}
+
 function xdgBase(context: Context): { display: string; actual: string } {
   const configured = context.env.XDG_CONFIG_HOME;
   if (nonEmpty(configured)) {
@@ -247,9 +263,8 @@ function projectSpec(
   context: Context,
   client: string,
   path: string,
-): SourceSpec | null {
+): SourceSpec {
   const actual = join(context.root, ...path.split('/'));
-  if (!isFile(actual)) return null;
   return {
     client,
     scope: 'project',
@@ -285,8 +300,7 @@ function fileSpec(
   actualPath: string,
   section: string | null,
   projectKey?: string,
-): SourceSpec | null {
-  if (!isFile(actualPath)) return null;
+): SourceSpec {
   return {
     client,
     scope,
@@ -303,7 +317,7 @@ function claudeSpecs(context: Context): SourceSpec[] {
   const specs: SourceSpec[] = [];
   const seen = new Set<string>();
   const primary = projectSpec(context, 'claude', '.mcp.json');
-  if (primary !== null) addSpec(specs, seen, primary);
+  addSpec(specs, seen, primary);
 
   const userFiles: [string, string][] = [
     ['~/.claude.json', join(context.home, '.claude.json')],
@@ -318,7 +332,7 @@ function claudeSpecs(context: Context): SourceSpec[] {
   const rootKeys = rootKeysFor(context.root);
   for (const [display, actual] of userFiles) {
     const user = fileSpec('claude', 'user', display, actual, null);
-    if (user !== null) addSpec(specs, seen, user);
+    addSpec(specs, seen, user);
     for (const projectKey of rootKeys) {
       const local = fileSpec(
         'claude',
@@ -328,7 +342,7 @@ function claudeSpecs(context: Context): SourceSpec[] {
         'projects[<checkout>]',
         projectKey,
       );
-      if (local !== null) addSpec(specs, seen, local);
+      addSpec(specs, seen, local);
     }
   }
   return specs;
@@ -338,13 +352,13 @@ function codexSpecs(context: Context): SourceSpec[] {
   const specs: SourceSpec[] = [];
   const seen = new Set<string>();
   const project = projectSpec(context, 'codex', '.codex/config.toml');
-  if (project !== null) addSpec(specs, seen, project);
+  addSpec(specs, seen, project);
   const configured = context.env.CODEX_HOME;
   const [display, actual] = nonEmpty(configured)
     ? ['$CODEX_HOME/config.toml', join(resolve(configured), 'config.toml')]
     : ['~/.codex/config.toml', join(context.home, '.codex', 'config.toml')];
   const user = fileSpec('codex', 'user', display, actual, null);
-  if (user !== null) addSpec(specs, seen, user);
+  addSpec(specs, seen, user);
   return specs;
 }
 
@@ -353,7 +367,7 @@ function opencodeSpecs(context: Context): SourceSpec[] {
   const seen = new Set<string>();
   for (const path of OPENCODE_PROJECT_PATHS) {
     const project = projectSpec(context, 'opencode', path);
-    if (project !== null) addSpec(specs, seen, project);
+    addSpec(specs, seen, project);
   }
   const xdg = xdgBase(context);
   for (const suffix of ['opencode/opencode.json', 'opencode/opencode.jsonc']) {
@@ -364,7 +378,7 @@ function opencodeSpecs(context: Context): SourceSpec[] {
       join(xdg.actual, ...suffix.split('/')),
       null,
     );
-    if (user !== null) addSpec(specs, seen, user);
+    addSpec(specs, seen, user);
   }
   const configured = context.env.OPENCODE_CONFIG;
   if (nonEmpty(configured)) {
@@ -375,7 +389,7 @@ function opencodeSpecs(context: Context): SourceSpec[] {
       resolve(configured),
       null,
     );
-    if (user !== null) addSpec(specs, seen, user);
+    addSpec(specs, seen, user);
   }
   return specs;
 }
@@ -429,7 +443,7 @@ function antigravityT3Specs(context: Context): [SourceSpec[], string[]] {
       actual,
       null,
     );
-    if (spec !== null) specs.push(spec);
+    specs.push(spec);
   }
   return [specs, notes];
 }
@@ -438,7 +452,7 @@ function antigravitySpecs(context: Context): [SourceSpec[], string[]] {
   const specs: SourceSpec[] = [];
   const seen = new Set<string>();
   const project = projectSpec(context, 'antigravity', '.agents/mcp_config.json');
-  if (project !== null) addSpec(specs, seen, project);
+  addSpec(specs, seen, project);
   const [t3, notes] = antigravityT3Specs(context);
   for (const spec of t3) addSpec(specs, seen, spec);
   const user = fileSpec(
@@ -448,7 +462,7 @@ function antigravitySpecs(context: Context): [SourceSpec[], string[]] {
     join(context.home, '.gemini', 'antigravity', 'mcp_config.json'),
     null,
   );
-  if (user !== null) addSpec(specs, seen, user);
+  addSpec(specs, seen, user);
   return [specs, notes];
 }
 
@@ -463,12 +477,41 @@ function rootKeysFor(root: string): string[] {
   return keys;
 }
 
-function specsForClient(client: string, context: Context): [SourceSpec[], string[]] {
+/** Every location a client's registrations may be read from, present or not. */
+function candidateSpecs(client: string, context: Context): [SourceSpec[], string[]] {
   if (client === 'claude') return [claudeSpecs(context), []];
   if (client === 'codex') return [codexSpecs(context), []];
   if (client === 'opencode') return [opencodeSpecs(context), []];
   if (client === 'antigravity') return antigravitySpecs(context);
   return [[], []];
+}
+
+function specsForClient(client: string, context: Context): [SourceSpec[], string[]] {
+  const [specs, notes] = candidateSpecs(client, context);
+  return [specs.filter((spec) => isFile(spec.actualPath)), notes];
+}
+
+/**
+ * Locations that exist but that the inventory skips because they are not
+ * regular files. `sources` lists files only, so a report that must not call
+ * them absent asks here. Paths are redacted like `sources`.
+ */
+export function uninspectedMcpSources(
+  options: DiscoverOptions = {},
+): Pick<DiscoverySource, 'client' | 'scope' | 'path'>[] {
+  const env = options.env ?? process.env;
+  const home = options.home ??
+    (nonEmpty(env.HOME) ? env.HOME as string : homedir());
+  const context: Context = { root: resolve(options.root ?? '.'), env, home };
+  return CLIENT_ORDER.flatMap((client) =>
+    candidateSpecs(client, context)[0]
+      .filter((spec) => mcpPathState(spec.actualPath) === 'unreadable')
+      .map((spec) => ({
+        client: spec.client,
+        scope: spec.scope,
+        path: spec.displayPath,
+      })),
+  );
 }
 
 function errorText(error: unknown): string {
