@@ -86,7 +86,7 @@ are therefore never `observed` in this test.
 
 | MCP source | Status | Evidence or citation |
 | --- | --- | --- |
-| Servers exposed by T3 over ACP | **Observed** | A fresh Linux Devin ACP session using Devin CLI 3000.11.234 and T3 0.1.7 listed the configured Basic Memory server and tools without Devin-side configuration; issue #43 separately listed and called a T3-only registration with Devin CLI 3000.17.16 and T3 0.1.16 on macOS. |
+| Servers exposed by T3 over ACP | **Observed** (in ACP sessions, not by the macOS probe) | A fresh Linux Devin ACP session using Devin CLI 3000.11.234 and T3 0.1.7 listed the configured Basic Memory server and tools without Devin-side configuration; [issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43) separately listed and called a T3-only registration with Devin CLI 3000.17.16 and T3 0.1.16 on macOS. |
 | `.devin/mcp_config.local.json` | **Observed** | Native `ping` call succeeded with a distinct probe server and matching run ID. |
 | `.devin/mcp_config.json` | **Observed** | Native `ping` call succeeded with a distinct probe server and matching run ID. |
 | Ancestor and nested `.devin/mcp_config.json` / `.devin/mcp_config.local.json` files | **Documented, not tested** | [Configuration Precedence](https://docs.devin.ai/cli/reference/configuration/global-vs-local) documents these project MCP files as discovered by walking up from `cwd` and includes nested `.devin/` directories (such as in a monorepo) in that discovery scope; the throwaway-project probes covered only direct files at the selected project root. |

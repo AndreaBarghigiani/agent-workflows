@@ -52,7 +52,7 @@ while keeping the user's credential reference. Before reuse, read both
 `~/.codex/config.toml` and the project's `.codex/config.toml` for the server name,
 and confirm the effective `url` with `codex mcp get` from the consumer root.
 
-In the issue #43 T3 test (T3 0.1.16, Codex 0.177.4, macOS), a server
+In the [issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43) T3 test (T3 0.1.16, Codex 0.177.4, macOS), a server
 registered only in T3 was listed and callable in a fresh session. When the
 same exact name was in T3 and the project file, Codex showed one entry and
 T3's entry answered; user-level files and hyphen/underscore aliases were not

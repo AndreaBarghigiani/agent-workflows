@@ -1146,8 +1146,8 @@ function collisionDiagnostic(name: string, collisions: Dict[]): string {
   }
   return (
     `T3 registration ${pyStrRepr(name)} collides with checkout client registration ` +
-    'evidence; exact equivalence must be proven explicitly. Effects inside T3 ' +
-    `sessions: ${effects.join('; ')}.`
+    'evidence; exact equivalence must be proven explicitly. Inside a T3 ' +
+    `session, when both entries are enabled: ${effects.join('; ')}.`
   );
 }
 

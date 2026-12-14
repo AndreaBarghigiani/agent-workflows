@@ -169,7 +169,7 @@ with `claude mcp get <server-name>` before assuming a shared entry is used. Clau
 Desktop, Codex and other harness connections do not prove that the Claude Code CLI
 has the same connection.
 
-In the issue #43 T3 test (T3 0.1.16, Claude Code 2.1.346, macOS), a server
+In the [issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43) T3 test (T3 0.1.16, Claude Code 2.1.346, macOS), a server
 registered only in T3 was listed and callable in a fresh session. When the
 same exact name was in T3 and the project file, Claude showed one entry and
 T3's entry answered; user-level files were not tested. See the shared

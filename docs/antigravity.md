@@ -160,7 +160,7 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
   project MCP file and the instance MCP file was empty. This suggests T3
   shared the registration. No remote tool was called, so authentication
   and effective access remain unverified.
-- **T3 registration and same-name project-file behavior (issue #43,
+- **T3 registration and same-name project-file behavior ([issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43),
   runtime-verified):** With T3 0.1.16 and Antigravity client 1.5.30 on
   macOS, a server registered only in T3 was listed and callable in a fresh
   session. When the same exact name was in T3 and the project file, both

@@ -43,8 +43,9 @@ In a T3 session, when an expected MCP tool is missing:
 
 1. Read the T3 registrations for all projects and for this project.
 2. If the server is missing in T3, check the client's own configuration.
-3. If it is registered, check that every environment variable it names is set.
-   T3 leaves the server out otherwise.
+3. If it is registered, check that every environment variable it names is set
+   in the environment T3 runs in, not only in your shell. T3 leaves the server
+   out otherwise.
 4. Start a fresh session and make one authorized read-only call, even if the
    tool isn't listed.
 
@@ -53,9 +54,11 @@ own configuration, then use the inspection and live-access rules below.
 
 ## Same-name registrations in T3 sessions
 
-The live same-name results below come from issue #43: T3 0.1.16 on macOS,
-fresh sessions, and exact names shared between T3 and the client's project
-file. Only project files were tested; user-level files were not.
+These results come from the toolkit's
+[issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43#issuecomment-7700381971):
+T3 0.1.16 on macOS, fresh sessions, a local test server that needs no sign-in,
+and the same exact name in T3 and the client's project file. User-level files
+and servers that need a sign-in were not tested.
 
 | Client | Tested version | Entries shown | Which entry answers |
 | --- | --- | --- | --- |

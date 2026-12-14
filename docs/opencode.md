@@ -59,7 +59,7 @@ may have stale configuration, report the active mapping unverified and stop;
 connection status alone does not settle this. Debug output is supporting evidence,
 not a merged effective mapping.
 
-In the issue #43 T3 test (T3 0.1.16, OpenCode 2.5.1, macOS), a server
+In the [issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43) T3 test (T3 0.1.16, OpenCode 2.5.1, macOS), a server
 registered only in T3 was listed and callable in a fresh session. When the
 same exact name was in T3 and the project file, both entries stayed: the
 plain name was the project file's entry, and T3's copy was

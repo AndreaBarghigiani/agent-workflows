@@ -409,7 +409,7 @@ test('test_exact_name_checkout_registration_is_collision_evidence', () => {
   assert.equal(
     collisionMessage(result),
     "T3 registration 'docs' collides with checkout client registration evidence; " +
-      'exact equivalence must be proven explicitly. Effects inside T3 sessions: ' +
+      'exact equivalence must be proven explicitly. Inside a T3 session, when both entries are enabled: ' +
       "claude (project): T3's entry answers.",
   );
 });
@@ -424,10 +424,19 @@ test('test_opencode_collision_message_names_both_entries_and_plain_name_owner', 
   assert.equal(
     collisionMessage(result),
     "T3 registration 'docs' collides with checkout client registration evidence; " +
-      'exact equivalence must be proven explicitly. Effects inside T3 sessions: ' +
+      'exact equivalence must be proven explicitly. Inside a T3 session, when both entries are enabled: ' +
       "opencode (project): both entries stay, the plain name is the project file's " +
       "entry, and T3's copy is t3u-<hash>-<name>.",
   );
+});
+
+test('test_codex_exact_name_collision_message_says_t3_answers', () => {
+  const inv = inventory([
+    { name: 'docs', client: 'codex', scope: 'project', inspection: 'ok' },
+  ]);
+  const result = resultFor(assessT3(t3State(PROJECT), inv), 'docs-api');
+  assert.equal(get(result, 'state'), 'conflict');
+  assert.match(collisionMessage(result), /: codex \(project\): T3's entry answers\.$/);
 });
 
 test('test_checkout_local_collision_message_marks_project_file_result_untested', () => {
@@ -440,7 +449,7 @@ test('test_checkout_local_collision_message_marks_project_file_result_untested',
   assert.equal(
     collisionMessage(result),
     "T3 registration 'docs' collides with checkout client registration evidence; " +
-      'exact equivalence must be proven explicitly. Effects inside T3 sessions: ' +
+      'exact equivalence must be proven explicitly. Inside a T3 session, when both entries are enabled: ' +
       'claude (checkout-local): the effect is untested outside project files.',
   );
 });
@@ -483,7 +492,7 @@ test('test_codex_hyphen_underscore_alias_is_collision_evidence', () => {
   assert.equal(
     collisionMessage(result),
     "T3 registration 'issue-tracker' collides with checkout client registration evidence; " +
-      'exact equivalence must be proven explicitly. Effects inside T3 sessions: ' +
+      'exact equivalence must be proven explicitly. Inside a T3 session, when both entries are enabled: ' +
       'codex (project): the effect is untested for a hyphen/underscore alias.',
   );
   // Claude registrations are exact-name only; underscore aliases do not apply.
