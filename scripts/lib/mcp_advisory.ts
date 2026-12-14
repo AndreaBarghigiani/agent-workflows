@@ -2,22 +2,23 @@
  * Advisory MCP findings for `update plan` (issue #53).
  *
  * Read-only: it reuses the redacted registration inventory, starts no client
- * or server and contacts nothing. A harness is `unknown` whenever T3 or a
- * source the toolkit doesn't read may supply the connection.
+ * or server and contacts nothing. Every harness can get a connection from a
+ * place the toolkit doesn't read, so a missing entry is `unknown`, never
+ * "not registered".
  */
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { read_capabilities } from '../install.ts';
 import {
   discoverMcpRegistrations,
   mcpPathState,
   uninspectedMcpSources,
   type DiscoverOptions,
-  type McpDiscoveryReport,
   type RegistrationReport,
 } from '../mcp_discover.ts';
 import { loadManifest, MANIFEST } from '../mcp_requirements.ts';
 import {
-  claudeProjectApproval,
+  claudeEntryState,
   codexTrusted,
   tomlLoads,
 } from '../memory_connections.ts';
@@ -28,21 +29,18 @@ type Dict = Record<string, unknown> | Map<string, unknown>;
 export interface McpHarnessFinding {
   id: string;
   name: string;
-  status: 'registered' | 'not registered' | 'unknown';
-  /** What the inspected files hold under the memory server's name. */
-  inspected_match: 'found' | 'disabled' | 'none';
-  registration: string | null;
-  scope: string | null;
+  status: 'registered' | 'unknown';
   reason: string;
 }
 
 export interface McpAdvisory {
-  state: 'checked' | 'could-not-be-checked';
+  /** `incomplete` when something below could not be read. */
+  state: 'checked' | 'incomplete';
   /** Other machines may differ; nothing here speaks for them. */
   scope: 'this machine only';
-  /** Findings the owner should look at. */
+  /** Things the owner can act on. */
   finding_count: number;
-  /** Harnesses that stay unknown without anything to look at. */
+  /** Harnesses reported as `unknown`. */
   unknown_count: number;
   /** Redacted paths of client files that exist but could not be read. */
   unreadable_sources: string[];
@@ -53,7 +51,8 @@ export interface McpAdvisory {
     notice: string | null;
   };
   memory: {
-    applicable: boolean;
+    /** Null when the recorded choice could not be read. */
+    applicable: boolean | null;
     /** The configured server name, when it is a plain name. */
     server: string | null;
     harnesses: McpHarnessFinding[];
@@ -63,21 +62,12 @@ export interface McpAdvisory {
 
 export interface McpAdvisoryInput extends DiscoverOptions {
   root: string;
-  memoryChoice: string | null;
-  t3Choice: 'enabled' | 'declined' | null;
-  /** Test seam for the Codex system and managed configuration directory. */
-  codexSystemDir?: string;
 }
-
-const MATCH_NOTE =
-  'Harness entries are matched by server name only; the address was not' +
-  ' compared and the connection was not tested.';
-const NO_ENTRY = 'no entry in the files this toolkit reads';
 
 /** Where each harness can get a connection that the toolkit doesn't read. */
 const UNREAD_SOURCES: Record<string, string> = {
   claude: 'a plugin, an account connector or managed settings',
-  codex: 'a system, managed or profile configuration',
+  codex: 'a plugin, an account app or another configuration layer',
   opencode: 'a parent-folder, managed or runtime configuration',
   antigravity: 'its runtime configuration',
   devin: "Devin's own files, plugins or cloud settings",
@@ -98,10 +88,11 @@ function emptyMcpAdvisory(): McpAdvisory {
 
 export function unavailableMcpAdvisory(reason: string): McpAdvisory {
   const advisory = emptyMcpAdvisory();
-  advisory.state = 'could-not-be-checked';
+  advisory.state = 'incomplete';
   advisory.finding_count = 1;
   advisory.manifest.state = 'could-not-be-checked';
   advisory.manifest.checkout_registrations = null;
+  advisory.memory.applicable = null;
   advisory.notes.push(`MCP could not be checked: ${reason}.`);
   return advisory;
 }
@@ -126,12 +117,17 @@ function readToml(path: string): Record<string, unknown> | null {
 function inspectManifest(
   root: string,
   registrations: readonly RegistrationReport[],
+  countIncomplete: boolean,
 ): McpAdvisory['manifest'] {
-  const names = new Set(registrations.map((entry) => entry.name));
+  const count = new Set(registrations.map((entry) => entry.name)).size;
   const report = (
     state: McpAdvisory['manifest']['state'],
     notice: string | null = null,
-  ) => ({ state, checkout_registrations: names.size, notice });
+  ) => ({
+    state,
+    checkout_registrations: countIncomplete ? null : count,
+    notice,
+  });
   const path = mcpPathState(join(root, MANIFEST));
   if (path === 'unreadable') {
     return report('could-not-be-checked', `${MANIFEST} could not be read`);
@@ -149,15 +145,16 @@ function inspectManifest(
         : report('could-not-be-checked', `${MANIFEST} could not be read`);
     }
   }
-  if (names.size === 0) return report('missing');
+  if (count === 0) return report('missing');
   const where = registrations.every((entry) => entry.scope === 'checkout-local')
     ? "in this machine's Claude user file for this checkout"
     : 'for this checkout';
   return report(
     'missing',
-    `${names.size} MCP server${names.size === 1 ? ' is' : 's are'} registered` +
-      ` ${where}, but ${MANIFEST} doesn't exist; after the install refresh,` +
-      ' use the configure-mcp skill to declare what the project needs',
+    `${countIncomplete ? 'at least ' : ''}${count} MCP` +
+      ` server${count === 1 ? ' is' : 's are'} registered ${where}, but` +
+      ` ${MANIFEST} doesn't exist; after the install refresh, use the` +
+      ' configure-mcp skill to declare what the project needs',
   );
 }
 
@@ -177,40 +174,33 @@ function memoryServer(root: string): { server: string } | { problem: string } {
 interface HarnessContext {
   root: string;
   home: string;
-  t3: boolean;
-  discovery: McpDiscoveryReport;
-  unreadableClients: Set<string>;
-  /** Claude's settings live outside the home layers this toolkit reads. */
-  claudeConfigDir: boolean;
-  /** Parsed user configuration of Codex; null when absent or unreadable. */
-  codexUser: Record<string, unknown> | null;
-  /** A Codex layer exists that the inventory doesn't read. */
-  codexUnreadLayer: boolean;
+  env: Record<string, string | undefined>;
+  registrations: readonly RegistrationReport[];
+  unreadableClients: ReadonlySet<string>;
 }
 
-/** Why a usable-looking project entry may still not load, or null. */
-function projectEntryProblem(
+/** Why the client may ignore an enabled entry, or null. */
+function entryProblem(
   entry: RegistrationReport,
-  context: HarnessContext,
+  { root, home, env }: HarnessContext,
 ): string | null {
-  if (entry.scope !== 'project') return null;
-  if (entry.client === 'codex') {
-    const projects = dictGet(context.codexUser, 'projects') ?? {};
-    return codexTrusted(context.root, projects as Dict)
+  if (entry.client === 'codex' && entry.scope === 'project') {
+    const codexHome = env.CODEX_HOME || join(home, '.codex');
+    const user = readToml(join(codexHome, 'config.toml'));
+    return codexTrusted(root, (dictGet(user, 'projects') ?? {}) as Dict)
       ? null
       : 'the project entry loads only once Codex trusts this checkout';
   }
   if (entry.client !== 'claude') return null;
-  const approval = context.claudeConfigDir
-    ? 'unverified'
-    : claudeProjectApproval(context.root, entry.name, context.home);
-  switch (approval) {
+  switch (claudeEntryState(root, entry.name, home, entry.scope === 'project')) {
     case 'approved':
       return null;
+    case 'off':
+      return 'the server is switched off for this checkout (`/mcp`)';
     case 'disabled':
       return 'the project entry is rejected in disabledMcpjsonServers';
     case 'committed':
-      return 'the project entry is approved only once this checkout is trusted';
+      return 'the approval applies only once Claude trusts this checkout';
     case 'pending':
       return 'the project entry has no recorded approval';
     default:
@@ -218,42 +208,22 @@ function projectEntryProblem(
   }
 }
 
+/** One harness row; `review` marks one the owner can act on. */
 function classifyHarness(
   harness: { id: string; name: string },
   names: readonly string[],
   context: HarnessContext,
 ): McpHarnessFinding & { review: boolean } {
-  // Devin documents Claude's files as an import, so a match there is a hint.
-  const client = harness.id === 'devin' ? 'claude' : harness.id;
-  const matches = context.discovery.registrations.filter(
-    (entry) => entry.client === client && names.includes(entry.name),
-  );
   const row = (
     status: McpHarnessFinding['status'],
     reason: string,
     review = false,
-    entry: RegistrationReport | null = null,
-  ) => ({
-    id: harness.id,
-    name: harness.name,
-    status,
-    inspected_match:
-      matches.length === 0
-        ? 'none' as const
-        : matches.every((match) => match.disabled === true)
-          ? 'disabled' as const
-          : 'found' as const,
-    registration: entry?.name ?? null,
-    scope: entry?.scope ?? null,
-    reason,
-    review,
-  });
-  // Codex is the only harness whose unread layers can be ruled out.
-  const unread = harness.id === 'codex' && !context.codexUnreadLayer
-    ? []
-    : [UNREAD_SOURCES[harness.id] ?? 'configuration this toolkit does not read'];
-  if (context.t3) unread.push('T3 (present on this machine)');
-
+  ) => ({ id: harness.id, name: harness.name, status, reason, review });
+  // Devin documents Claude's files as an import, so a match there is a hint.
+  const client = harness.id === 'devin' ? 'claude' : harness.id;
+  const matches = context.registrations.filter(
+    (entry) => entry.client === client && names.includes(entry.name),
+  );
   if (harness.id === 'devin' && matches.length > 0) {
     return row(
       'unknown',
@@ -264,6 +234,23 @@ function classifyHarness(
   if (context.unreadableClients.has(client)) {
     return row('unknown', 'one of its files could not be read');
   }
+  if (matches.length === 0) {
+    const t3 = mcpPathState(join(context.home, '.t3')) !== 'absent';
+    const source =
+      UNREAD_SOURCES[harness.id] ?? 'configuration this toolkit does not read';
+    return row(
+      'unknown',
+      `no entry in the files this toolkit reads; ${source}` +
+        `${t3 ? ' or T3 (present on this machine)' : ''} may supply it`,
+    );
+  }
+  if (client === 'claude' && context.env.CLAUDE_CONFIG_DIR) {
+    return row(
+      'unknown',
+      'an entry was found, but CLAUDE_CONFIG_DIR changes which files Claude' +
+        ' reads',
+    );
+  }
   const scopes = ['checkout-local', 'project', 'user'];
   const usable = matches
     .filter(
@@ -273,34 +260,25 @@ function classifyHarness(
         entry.shadowed === false,
     )
     .sort((a, b) => scopes.indexOf(a.scope) - scopes.indexOf(b.scope));
-  const problems: string[] = [];
+  let problem: string | null = null;
   for (const entry of usable) {
-    const problem = projectEntryProblem(entry, context);
-    if (problem === null) {
+    const found = entryProblem(entry, context);
+    if (found === null) {
       return row(
         'registered',
         `enabled entry \`${entry.name}\` in ${entry.scope} scope`,
-        false,
-        entry,
       );
     }
-    problems.push(problem);
+    problem ??= found;
   }
-  if (problems.length > 0) return row('unknown', problems[0], true);
+  if (problem !== null) return row('unknown', problem, true);
   if (matches.some((entry) => entry.inspection !== 'ok')) {
     return row('unknown', 'a matching entry has an unexpected shape', true);
   }
   if (matches.some((entry) => entry.shadowed === null)) {
     return row('unknown', 'several files have an entry; which applies is unclear');
   }
-  const found = matches.length > 0 ? 'the entry is disabled' : NO_ENTRY;
-  return unread.length === 0
-    ? row('not registered', found, true)
-    : row(
-        'unknown',
-        `${found}; ${unread.join(' or ')} may supply it`,
-        matches.length > 0,
-      );
+  return row('unknown', 'the entry is disabled', true);
 }
 
 /** Build the advisory from read-only local evidence. */
@@ -315,8 +293,20 @@ export function buildMcpAdvisory(input: McpAdvisoryInput): McpAdvisory {
   }
 
   const advisory = emptyMcpAdvisory();
-  const { manifest, memory, notes } = advisory;
-  memory.applicable = input.memoryChoice === 'enabled';
+  const { memory } = advisory;
+  const incomplete = (note: string): McpAdvisory => {
+    advisory.state = 'incomplete';
+    advisory.finding_count += 1;
+    advisory.notes.push(`No harness was checked for Basic Memory: ${note}.`);
+    return advisory;
+  };
+  try {
+    memory.applicable = read_capabilities(root) === 'enabled';
+  } catch {
+    memory.applicable = null;
+  }
+
+  // Personal user-scope files matter only for the memory rows.
   const unreadable = [
     ...discovery.sources.filter((source) => source.inspection !== 'ok'),
     ...uninspectedMcpSources(options),
@@ -324,68 +314,51 @@ export function buildMcpAdvisory(input: McpAdvisoryInput): McpAdvisory {
   advisory.unreadable_sources = [
     ...new Set(unreadable.map((source) => source.path)),
   ];
-  Object.assign(
-    manifest,
-    inspectManifest(
-      root,
-      discovery.registrations.filter((entry) => entry.scope !== 'user'),
-    ),
+  advisory.manifest = inspectManifest(
+    root,
+    discovery.registrations.filter((entry) => entry.scope !== 'user'),
+    unreadable.some((source) => source.scope !== 'user'),
   );
-  if (unreadable.some((source) => source.scope !== 'user')) {
-    manifest.checkout_registrations = null;
-  }
   advisory.finding_count =
-    advisory.unreadable_sources.length + (manifest.notice === null ? 0 : 1);
+    advisory.unreadable_sources.length +
+    (advisory.manifest.notice === null ? 0 : 1);
   if (
     advisory.unreadable_sources.length > 0 ||
-    manifest.state === 'could-not-be-checked'
+    advisory.manifest.state === 'could-not-be-checked'
   ) {
-    advisory.state = 'could-not-be-checked';
+    advisory.state = 'incomplete';
+  }
+  if (memory.applicable === null) {
+    return incomplete('the recorded memory choice could not be read');
   }
   if (!memory.applicable) return advisory;
 
   const configured = memoryServer(root);
-  if ('problem' in configured) {
-    advisory.state = 'could-not-be-checked';
-    advisory.finding_count += 1;
-    notes.push(`No harness was checked for Basic Memory: ${configured.problem}.`);
-    return advisory;
-  }
+  if ('problem' in configured) return incomplete(configured.problem);
   memory.server = configured.server;
   const names = [
     configured.server,
     configured.server.replaceAll('_', '-'),
     configured.server.replaceAll('-', '_'),
   ];
-  const codexHome = env.CODEX_HOME ? resolve(env.CODEX_HOME) : join(home, '.codex');
-  const codexUser = readToml(join(codexHome, 'config.toml'));
-  const codexProject = readToml(join(root, '.codex/config.toml'));
   const context: HarnessContext = {
     root,
     home,
-    t3:
-      input.t3Choice === 'enabled' ||
-      mcpPathState(join(home, '.t3')) !== 'absent',
-    discovery,
+    env,
+    registrations: discovery.registrations,
     unreadableClients: new Set(unreadable.map((source) => source.client)),
-    claudeConfigDir: Boolean(env.CLAUDE_CONFIG_DIR),
-    codexUser,
-    codexUnreadLayer:
-      dictGet(codexUser, 'profile') !== undefined ||
-      dictGet(codexProject, 'profile') !== undefined ||
-      mcpPathState(join(codexHome, 'managed_config.toml')) !== 'absent' ||
-      mcpPathState(input.codexSystemDir ?? '/etc/codex') !== 'absent',
   };
   for (const harness of discovery.harness_detection.harnesses) {
     if (harness.presence !== 'detected') continue;
     const { review, ...finding } = classifyHarness(harness, names, context);
     memory.harnesses.push(finding);
     if (review) advisory.finding_count += 1;
-    else if (finding.status === 'unknown') advisory.unknown_count += 1;
+    if (finding.status === 'unknown') advisory.unknown_count += 1;
   }
-  notes.push(
+  advisory.notes.push(
     memory.harnesses.length > 0
-      ? MATCH_NOTE
+      ? 'Harness entries are matched by server name only; the address was not' +
+          ' compared and the connection was not tested.'
       : 'No harness was detected, so none was checked for Basic Memory.',
   );
   return advisory;

@@ -11,7 +11,7 @@ numbering restarts here.
 
 ### Added
 
-- `update plan` now reports MCP findings for this machine, in text and JSON: registered servers without `.agents/mcp-requirements.json`, client files it could not read, and whether each detected harness has a Basic Memory entry. The findings never change the exit code, and the update procedure tells agents to present them even when there are none. See [issue #53](https://github.com/AndreaBarghigiani/agent-workflows/issues/53).
+- `update plan` now reports MCP findings for this machine, in text and JSON: registered servers without `.agents/mcp-requirements.json`, client files it could not read, and, when memory is enabled, whether each detected harness has a Basic Memory entry. The findings never change the exit code, and the update procedure tells agents to present them even when there are none. See [issue #53](https://github.com/AndreaBarghigiani/agent-workflows/issues/53).
 
 ### Fixed
 

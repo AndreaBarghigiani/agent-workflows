@@ -356,10 +356,7 @@ export interface PlanOptions {
   /** Test seam replacing `runPlanGit`, like `install`'s `runGitImpl`. */
   runGitImpl?: (root: string, args: string[]) => GitResult;
   /** Test seam: the machine the advisory MCP section inspects. */
-  machine?: Pick<
-    McpAdvisoryInput,
-    'env' | 'home' | 'platform' | 'codexSystemDir'
-  >;
+  machine?: Omit<McpAdvisoryInput, 'root'>;
 }
 
 interface LibraryState {
@@ -2954,12 +2951,7 @@ function runPlanPhases(state: PlanState): void {
 /** The advisory section; a failure in it never affects the plan. */
 function mcpAdvisoryFor(state: PlanState): McpAdvisory {
   try {
-    return buildMcpAdvisory({
-      ...state.machine,
-      root: state.project,
-      memoryChoice: state.memoryChoice,
-      t3Choice: state.t3Choice,
-    });
+    return buildMcpAdvisory({ ...state.machine, root: state.project });
   } catch {
     return unavailableMcpAdvisory('the inspection failed');
   }
