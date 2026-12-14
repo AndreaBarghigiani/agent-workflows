@@ -6455,11 +6455,13 @@ export function buildPlan(
         );
       }
       if (client === 'claude' && dictGet(action, 'action') !== 'unsupported') {
+        const name = dictGet(action, 'registration') as string;
         const planned = (dictGet(action, 'approvals') as string[]).length > 0;
-        if (
-          planned ||
-          claudeBlockApproves(block, dictGet(action, 'registration') as string)
-        ) {
+        const approvals = dictGetOr(block, 'approvals', null);
+        const rejected =
+          isDict(approvals) &&
+          pyContains(dictGetOr(approvals, 'disabled', []), name);
+        if (planned || (!rejected && claudeBlockApproves(block, name))) {
           appendDiagnostic(
             action,
             `${planned ? 'planned' : 'recorded'} server approval counts once` +
@@ -7548,6 +7550,13 @@ function grantApprovals(
 ): void {
   if (!items.length) return;
   const slot = jsonSlot(state, current, CLAUDE_SETTINGS);
+  const disabled = dictGetOr(slot.doc, 'disabledMcpjsonServers', null) ?? [];
+  if (!Array.isArray(disabled)) {
+    throw new ValueError(
+      `${CLAUDE_SETTINGS}: 'disabledMcpjsonServers' is not a list;` +
+        ' unsafe to edit — no files written',
+    );
+  }
   let enabled = dictGetOr(slot.doc, 'enabledMcpjsonServers', undefined);
   if (enabled === undefined) {
     enabled = [] as unknown[];
@@ -7888,82 +7897,27 @@ function verifyJsonClient(rel: string, slot: JsonSlot): void {
   );
 }
 
+/** Only the planned approval additions and rejection removals may differ. */
 function verifySettings(slot: JsonSlot): void {
-  const before = slot.before;
-  const after = slot.doc;
-  const keys = new Set([...dictKeys(before), ...dictKeys(after)]);
-  for (const key of keys) {
-    if (
-      key !== 'permissions' &&
-      key !== 'enabledMcpjsonServers' &&
-      key !== 'disabledMcpjsonServers' &&
-      !pyEq(dictGetOr(before, key, undefined), dictGetOr(after, key, undefined))
-    ) {
+  const expected = (key: string): unknown => {
+    const value = dictGetOr(slot.before, key, undefined);
+    if (key === 'enabledMcpjsonServers' && slot.enabled_added.length) {
+      return [...((value ?? []) as unknown[]), ...slot.enabled_added];
+    }
+    if (key === 'disabledMcpjsonServers' && slot.disabled_removed.size) {
+      return (value as unknown[]).filter(
+        (item) => ![...slot.disabled_removed].some((name) => pyEq(item, name)),
+      );
+    }
+    return value;
+  };
+  for (const key of new Set([...dictKeys(slot.before), ...dictKeys(slot.doc)])) {
+    if (!pyEq(expected(key), dictGetOr(slot.doc, key, undefined))) {
       throw new ValueError(
         `${CLAUDE_SETTINGS}: field ${pyStrRepr(key)} changed during the` +
-          ' edit; refusing — no files written',
+          ' edit beyond the plan; refusing — no files written',
       );
     }
-  }
-  if (
-    !pyEq(
-      dictGetOr(before, 'permissions', undefined),
-      dictGetOr(after, 'permissions', undefined),
-    )
-  ) {
-    throw new ValueError(
-      `${CLAUDE_SETTINGS}: permissions changed during the edit;` +
-        ' refusing — no files written',
-    );
-  }
-  const beforeHasEnabled = dictHas(before, 'enabledMcpjsonServers');
-  const afterHasEnabled = dictHas(after, 'enabledMcpjsonServers');
-  if (slot.enabled_added.length) {
-    const beforeEnabled = beforeHasEnabled
-      ? (dictGet(before, 'enabledMcpjsonServers') as unknown[])
-      : [];
-    const expectedEnabled = [...beforeEnabled, ...slot.enabled_added];
-    if (
-      !pyEq(
-        dictGetOr(after, 'enabledMcpjsonServers', null) ?? [],
-        expectedEnabled,
-      )
-    ) {
-      throw new ValueError(
-        `${CLAUDE_SETTINGS}: enabledMcpjsonServers differs from the` +
-          ' planned approval additions; refusing — no files written',
-      );
-    }
-  } else if (
-    beforeHasEnabled !== afterHasEnabled ||
-    !pyEq(
-      dictGetOr(before, 'enabledMcpjsonServers', undefined),
-      dictGetOr(after, 'enabledMcpjsonServers', undefined),
-    )
-  ) {
-    throw new ValueError(
-      `${CLAUDE_SETTINGS}: enabledMcpjsonServers changed without a` +
-        ' planned approval addition; refusing — no files written',
-    );
-  }
-  const expectedDisabled = (
-    (dictGetOr(before, 'disabledMcpjsonServers', null) ?? []) as unknown[]
-  ).filter((value) => {
-    for (const removed of slot.disabled_removed) {
-      if (pyEq(value, removed)) return false;
-    }
-    return true;
-  });
-  if (
-    !pyEq(
-      dictGetOr(after, 'disabledMcpjsonServers', null) ?? [],
-      expectedDisabled,
-    )
-  ) {
-    throw new ValueError(
-      `${CLAUDE_SETTINGS}: disabledMcpjsonServers differs from` +
-        ' the planned removals; refusing — no files written',
-    );
   }
 }
 

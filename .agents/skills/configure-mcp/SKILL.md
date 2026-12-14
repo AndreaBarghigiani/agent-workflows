@@ -312,9 +312,8 @@ recorded sequence:
    --mapping FILE [--machine FILE] [--selections FILE] [--external FILE] \
    --out PLAN`.
    It contains translated entries, scoped server approval additions,
-   destination digests,
-   destination inspection, evaluated `--external` proposals and conflicts —
-   names and pointers only. Machine-local `local_config_ref` endpoints stay
+   destination digests and inspection, evaluated `--external` proposals and
+   conflicts — names and pointers only. Machine-local `local_config_ref` endpoints stay
    as `<local_config_ref:...>` placeholders. An owner-selected source
    registration whose endpoint is not exactly declared in the manifest, or
    whose stdio argv is not a safe executable plus simple flags, stays as a

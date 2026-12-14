@@ -169,7 +169,6 @@ function mainSettingsPath(fixture: LinkedFixture): string {
   return join(fixture.main, LOCAL_SETTINGS);
 }
 
-
 function ordinaryFixture(
   t: TestContext,
   registered: boolean,
@@ -633,6 +632,40 @@ test('a non-list enabledMcpjsonServers value refuses the write', (t) => {
   );
   assert.equal(readFileSync(settingsPath).equals(before), true);
   assert.equal(existsSync(join(fixture.root, '.mcp.json')), false);
+});
+
+test('a non-list disabledMcpjsonServers value refuses an approval', (t) => {
+  const fixture = ordinaryFixture(t, true, 'wrong-disabled-type');
+  const settingsPath = join(fixture.root, LOCAL_SETTINGS);
+  writeJson(settingsPath, { disabledMcpjsonServers: SERVICE });
+  const before = readFileSync(settingsPath);
+  assert.throws(
+    () => mc.apply(confirm(buildPlanRoot(fixture.root))),
+    /disabledMcpjsonServers' is not a list.*no files written/,
+  );
+  assert.equal(readFileSync(settingsPath).equals(before), true);
+});
+
+test('a rejected or unsupported server gets no trust note', (t) => {
+  const fixture = linkedFixture(t);
+  const own = join(fixture.linked, LOCAL_SETTINGS);
+  const both = {
+    enabledMcpjsonServers: [SERVICE],
+    disabledMcpjsonServers: [SERVICE],
+  };
+  for (const [path, kind] of [
+    [own, 'conflict-needs-resolution'],
+    [mainSettingsPath(fixture), 'unsupported'],
+  ] as const) {
+    writeJson(path, both);
+    const action = onlyAction(buildPlan(fixture));
+    assert.equal(get(action, 'action'), kind);
+    assert.doesNotMatch(
+      (get(action, 'diagnostics') as string[]).join('\n'),
+      /once the workspace is trusted/,
+    );
+    rmSync(path);
+  }
 });
 
 test('a main checkout settings file that cannot be read is named without its path', (t) => {
