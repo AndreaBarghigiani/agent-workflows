@@ -1937,7 +1937,12 @@ function claudeApprovals(root: string): Dict {
       ? new Map<string, unknown>()
       : jsonLoads(text);
   } catch (error) {
-    if (!isValueOrOSError(error)) throw error;
+    if (
+      !isValueOrOSError(error) &&
+      (error as Error)?.name !== 'UnicodeDecodeError'
+    ) {
+      throw error;
+    }
     dictSet(out, 'error', `unreadable ${CLAUDE_SETTINGS}: ${errorText(error)}`);
     return out;
   }
@@ -2250,7 +2255,7 @@ function parseOpenCodeText(text: string, relativePath: string): OpenCodeTextPars
   try {
     if (isEmptyClientConfigText(text)) {
       doc = new Map<string, unknown>();
-      diagnostics.push(EMPTY_CLIENT_CONFIG_DIAGNOSTIC);
+      diagnostics.push(`${relativePath}: ${EMPTY_CLIENT_CONFIG_DIAGNOSTIC}`);
     } else {
       try {
         doc = jsonLoads(text);
@@ -2537,7 +2542,7 @@ function parseClient(
         } else if (isEmptyClientConfigText(text)) {
           doc = new Map<string, unknown>();
           (dictGet(block, 'diagnostics') as string[]).push(
-            EMPTY_CLIENT_CONFIG_DIAGNOSTIC,
+            `${relativePath}: ${EMPTY_CLIENT_CONFIG_DIAGNOSTIC}`,
           );
         } else {
           try {
@@ -3720,15 +3725,11 @@ function rawSourceFields(
       raw = isDict(servers) ? dictGetOr(servers, registration, null) : null;
     } else {
       let doc: unknown;
-      if (isEmptyClientConfigText(text)) {
-        doc = new Map<string, unknown>();
-      } else {
-        try {
-          doc = jsonLoads(text);
-        } catch (error) {
-          if ((error as Error)?.name !== 'ValueError') throw error;
-          doc = parseJsonc(text);
-        }
+      try {
+        doc = jsonLoads(text);
+      } catch (error) {
+        if ((error as Error)?.name !== 'ValueError') throw error;
+        doc = parseJsonc(text);
       }
       if (client === 'claude' || client === 'antigravity') {
         const servers = isDict(doc) ? dictGetOr(doc, 'mcpServers', null) : null;
@@ -6141,6 +6142,12 @@ export function buildPlan(
     Object.entries(options.machineSelections?.personal ?? {}),
   );
   for (const client of clients) {
+    const [block] = parsed.get(client) as ParsedClient;
+    for (const diagnostic of dictGet(block, 'diagnostics') as string[]) {
+      if (diagnostic.endsWith(EMPTY_CLIENT_CONFIG_DIAGNOSTIC)) {
+        appendDiagnostic(plan, diagnostic);
+      }
+    }
     const rels =
       client === 'opencode'
         ? OPENCODE_PROJECT_PATHS

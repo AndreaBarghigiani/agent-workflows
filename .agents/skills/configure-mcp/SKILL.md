@@ -71,17 +71,9 @@ when the exact URL is declared in the tracked manifest. Machine-local
 `local_config_ref` details that cannot be represented as names or references
 still need an owner-reviewed descriptor file.
 
-An empty or whitespace-only JSON/JSONC project file for Claude, OpenCode or
-Antigravity is readable as zero registrations and carries the diagnostic
-"configuration file is empty; treating it as zero registrations". `check` and
-`plan` therefore use the same no-registration classifications they would use
-without entries, while the existing path and digest still govern the write
-target and staleness. Claude's empty or whitespace-only
-`.claude/settings.local.json` likewise means no recorded approval settings.
-The rule is deliberately narrow: a
-byte-order mark alone, a comments-only JSONC file, malformed text and
-undecodable bytes remain unreadable. Empty Codex TOML already parses as an
-empty table and is unchanged.
+An empty or whitespace-only Claude, OpenCode or Antigravity project file is
+readable with zero registrations. `check` and `plan` name it in a diagnostic.
+The exact rule is in [MCP discovery](../../../docs/mcp-discovery.md).
 
 Report each declared service per client with its state:
 

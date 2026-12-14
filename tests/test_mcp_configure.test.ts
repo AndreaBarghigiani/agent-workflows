@@ -2322,7 +2322,9 @@ test('test_discover_and_check_agree_over_empty_and_malformed_files', () => {
         ) {
           assert.ok(source.diagnostics.includes(emptyDiagnostic), label);
           assert.ok(
-            (get(block, 'diagnostics') as string[]).includes(emptyDiagnostic),
+            (get(block, 'diagnostics') as string[]).includes(
+              `${clientCase.rel}: ${emptyDiagnostic}`,
+            ),
             label,
           );
         }
@@ -2691,7 +2693,7 @@ test('test_empty_project_files_match_absent_check_and_plan_states', () => {
         assert.equal(get(block, 'readable'), true, testCase.client);
         assert.ok(
           (get(block, 'diagnostics') as string[]).includes(
-            'configuration file is empty; treating it as zero registrations',
+            `${testCase.rel}: configuration file is empty; treating it as zero registrations`,
           ),
           `${testCase.client}/${contentLabel}`,
         );
@@ -2711,6 +2713,14 @@ test('test_empty_project_files_match_absent_check_and_plan_states', () => {
           APPLY_MAPPING,
           selections,
           options,
+        );
+        assert.deepEqual(
+          get(emptyPlan, 'diagnostics'),
+          [
+            ...(get(absentPlan, 'diagnostics') as string[]),
+            `${testCase.rel}: configuration file is empty; treating it as zero registrations`,
+          ],
+          `${testCase.client}/${contentLabel} plan diagnostics`,
         );
         for (const service of ['tracker', 'lint']) {
           const absentAction = action(absentPlan, service, testCase.client);
@@ -3185,6 +3195,72 @@ test('test_apply_writes_valid_files_for_empty_destinations', () => {
   }
 });
 
+test('test_empty_claude_settings_record_no_approvals_and_undecodable_settings_block', () => {
+  const temp = makeTemp();
+  try {
+    const root = copyBareProject(temp);
+    const settings = join(root, '.claude', 'settings.local.json');
+    const options = {
+      machine: APPLY_MACHINE as unknown as Dict,
+      clients: ['claude'],
+    };
+    const approvalsError = (): unknown =>
+      get(
+        get(get(mc.inspectProject(root, ['claude']), 'claude'), 'approvals'),
+        'error',
+      );
+    for (const content of ['', ' \t\r\n']) {
+      writeTextFile(settings, content);
+      assert.equal(approvalsError(), null);
+    }
+    const bytes = new Uint8Array([0xff]);
+    writeFileSync(settings, bytes);
+    assert.match(
+      approvalsError() as string,
+      /^unreadable \.claude\/settings\.local\.json: /,
+    );
+    const plan = mc.buildPlan(
+      root,
+      APPLY_MAPPING,
+      { tracker: { clients: ['claude'] } },
+      options,
+    );
+    assert.throws(() => mc.apply(confirm(plan)));
+    assert.deepEqual(Array.from(readFileSync(settings)), Array.from(bytes));
+    assert.equal(existsSync(join(root, '.mcp.json')), false);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_empty_canonical_opencode_file_stays_the_destination_beside_an_alternate', () => {
+  const temp = makeTemp();
+  try {
+    const root = copyBareProject(temp);
+    const alternate = '{\n  // owner notes\n  "theme": "system"\n}\n';
+    writeTextFile(join(root, 'opencode.json'), '');
+    writeTextFile(join(root, 'opencode.jsonc'), alternate);
+    const plan = mc.buildPlan(
+      root,
+      APPLY_MAPPING,
+      { tracker: { clients: ['opencode'] } },
+      {
+        machine: APPLY_MACHINE as unknown as Dict,
+        clients: ['opencode'],
+      },
+    );
+    const planned = action(plan, 'tracker', 'opencode');
+    assert.equal(get(planned, 'action'), 'add');
+    assert.equal(get(planned, 'file'), 'opencode.json');
+    assert.deepEqual(get(mc.apply(confirm(plan)), 'files_written'), [
+      'opencode.json',
+    ]);
+    assert.equal(readFileSync(join(root, 'opencode.jsonc'), 'utf8'), alternate);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('test_empty_alternate_opencode_does_not_redirect_canonical_write', () => {
   const temp = makeTemp();
   try {
@@ -3313,6 +3389,16 @@ test('test_malformed_client_files_block_and_are_never_overwritten', () => {
       content: '',
       bytes: new Uint8Array([0xff]),
     },
+    ...['\ufeff', '// only a comment\n'].flatMap((content) => [
+      { client: 'claude', rel: '.mcp.json', service: 'tracker', content },
+      { client: 'opencode', rel: 'opencode.json', service: 'tracker', content },
+      {
+        client: 'antigravity',
+        rel: '.agents/mcp_config.json',
+        service: 'lint',
+        content,
+      },
+    ]),
   ];
   for (const testCase of cases) {
     const temp = makeTemp();
