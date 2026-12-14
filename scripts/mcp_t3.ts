@@ -1111,7 +1111,7 @@ function collisionEffect(collision: Dict): string {
   const client = dictGet(collision, 'client') as string;
   const scope = dictGet(collision, 'scope') as string;
   const kind = dictGet(collision, 'kind') as string;
-  const label = `${client} ${scope} ${kind}`;
+  const label = `${client} (${scope})`;
   if (scope !== 'project') {
     return `${label}: the effect is untested outside project files`;
   }

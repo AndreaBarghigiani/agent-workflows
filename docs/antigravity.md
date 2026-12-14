@@ -318,10 +318,9 @@ in the consumer.
   directly, without a consumer pin or generated readiness action.
 - In that session, Basic Memory was absent from the startup server list.
   `t3-code.tool_search` returned no matches. The runtime rejected
-  `bm_read` with a "not enabled for server" error before and after a
-  40-second wait. Issue #43 shows that this error also appears when the
-  server is not registered, so it does not prove a registered server was
-  disabled. Cached schemas did not establish access. No memory content was read.
+  `bm_read` as disabled before and after a 40-second wait. That doesn't show
+  the server was registered: see the missing-server error above. Cached schemas
+  did not establish access. No memory content was read.
 - 2026-11-26, Linux, the T3 build used for issue #4 validation, Antigravity
   ACP Server `1.5.18` (`agy --version` `1.5.18` via `mise`).
 - `orchestrator_capabilities` recorded `antigravity` / `antigravity`,

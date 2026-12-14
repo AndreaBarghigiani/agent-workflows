@@ -562,13 +562,10 @@ review inputs offline, and the agent performs any approved writes itself:
 
 Classification and conflict rules match the checkout clients, plus T3-specific
 evidence: exact-name and Codex hyphen/underscore-alias checkout evidence is a
-conflict; the collision effect depends on the client and scope. For exact
-project-file names inside T3 sessions, Claude, Codex and Devin show one
-entry and T3's entry answers. OpenCode and Antigravity show both: the plain
-name is the project file's entry, and T3's copy is `t3u-<hash>-<name>` in
-OpenCode or `<name>_<hash>` in Antigravity.
-User-level files and hyphen/underscore aliases are untested. See
-[same-name registrations in T3 sessions](../setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
+conflict. When a name is also in the client's project file, T3's entry answers
+in Claude, Codex and Devin, but OpenCode and Antigravity show both entries and
+the plain name is the project file's. See the
+[tested versions, T3's copy names and untested cases](../setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
 Project-scope enabled overrides and inherited environment registrations make
 exact effective equality unprovable and are never guessed. Opaque stored
 credentials are never equated — exact equality must be proven field by field.
