@@ -118,6 +118,16 @@ project files are conflicts naming both files. Unreadable, malformed,
 symlinked or outside-checkout OpenCode files never count as absent, and
 `apply` re-checks the project-file slots before writing.
 
+Empty or whitespace-only Claude, OpenCode and Antigravity project files count
+as zero registrations, through the same rule as
+[discovery](mcp-discovery.md). `check` and `plan` name each empty file in a
+diagnostic. A confirmed write turns an empty `.mcp.json`, `opencode.json` or
+`.agents/mcp_config.json` into valid JSON, and a file that changed after
+planning is still refused. An empty OpenCode file counts as an existing file:
+an empty `opencode.json` stays the write destination, also beside another
+OpenCode file, and an empty alternate file on its own gets the manual paste
+action. An empty `.claude/settings.local.json` means no recorded approvals.
+
 In `check` output, inspected remote registration endpoints keep only safe
 facts — scheme, optional port and host classification — with the host rendered
 as `<redacted-host>`. A host may be named only when the exact URL is declared

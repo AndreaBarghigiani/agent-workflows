@@ -84,6 +84,7 @@ byte-order mark alone is not JSON whitespace, and a JSONC file containing only
 comments still contains comments, so both remain `unknown-inspection` parse
 failures. Files that cannot be opened, decoded or parsed also remain
 `unknown-inspection` and continue to block exact T3 duplicate analysis.
+`check`, `plan` and `apply` use the same empty-file rule for project files.
 Discovery lists regular files only, so a dangling symlink or a directory at a
 configuration path is not a source.
 

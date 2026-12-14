@@ -32,8 +32,8 @@ at creation time, never from documentation, memory, or this library's own
 examples. First follow the read-only
 [inventory-delivery-capabilities](../inventory-delivery-capabilities/SKILL.md)
 skill and show its live inventory, even when the profile file is missing or
-empty. Reuse that discovery snapshot for the rest of this configuration flow;
-do not query the same harness a second time in the thread. If no discovery
+empty. Reuse that inventory for the rest of this configuration flow. Query
+again only to search for an exact model ID it does not list. If no discovery
 surface is reachable, ask the owner for exact IDs and disclose that no live
 verification happened; report providers that cannot be resolved as unverifiable
 rather than silently writing them.
@@ -131,9 +131,10 @@ for `deliver-issue` delegation and the optional `orchestrator` for
 applies the
 shipped agent defaults, and that install and update runs preserve it
 byte-for-byte. Link [delivery profiles](../../../docs/delivery-profiles.md) for
-the documented example, schema and resolution rules. When a chosen model turns
-out unavailable at launch, the coordinator blocks with a question rather than
-substituting silently. The same disclosure rule governs this flow: with
-explicit owner consent, owner-supplied exact IDs may be saved while recorded
-as unverifiable — never written silently, and the file never hides which
-values lack live verification.
+the documented example, schema and resolution rules. When a chosen model is
+not listed or cannot launch at delivery time, the coordinator blocks with a
+question rather than substituting silently; it does not call absence from the
+list withdrawal without provider evidence. The same disclosure rule governs
+this flow: with explicit owner consent, owner-supplied exact IDs may be saved
+while recorded as unverifiable — never written silently, and the file never
+hides which values lack live verification.

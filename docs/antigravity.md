@@ -33,7 +33,9 @@ launch. Documented and unverified paths have no live confirmation.
    provider instance, child-task permissions, model and option values.
    If a short listing omits a model, search the catalog before ruling it
    out. Ask the owner to resolve multiple matching instances, a disabled
-   provider, or an unavailable model or effort before launching.
+   provider, a model that remains not listed or cannot launch, or an
+   unsupported effort; absence from the list is not withdrawal evidence by
+   itself.
 3. For the example below, pass `implement.provider` as
    `target.providerInstanceId`, `implement.model` as `target.model`, and
    `implement.reasoning` as `target.options.thought_level` when advertised.
@@ -197,7 +199,10 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
   manifest declares an API-key/bearer remote service, which stays
   `unsupported` because Antigravity does not expand environment references
   (verified `1.5.18`: `${VAR}`, `$VAR`, and `{env:VAR}` arrive literally in
-  args, env, and headers) and the toolkit never writes literal secrets.
+  args, env, and headers) and the toolkit never writes literal secrets. An
+  empty or whitespace-only `.agents/mcp_config.json` is readable as zero
+  registrations and can receive a confirmed write; malformed or undecodable
+  files remain unreadable and are never overwritten.
 
 ## Basic Memory
 
