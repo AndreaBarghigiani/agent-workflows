@@ -1107,6 +1107,50 @@ function collisionEvidence(
   );
 }
 
+function collisionEffect(collision: Dict): string {
+  const client = dictGet(collision, 'client') as string;
+  const scope = dictGet(collision, 'scope') as string;
+  const kind = dictGet(collision, 'kind') as string;
+  const label = `${client} (${scope})`;
+  if (scope !== 'project') {
+    return `${label}: the effect is untested outside project files`;
+  }
+  if (kind === 'codex-hyphen-underscore-alias') {
+    return `${label}: the effect is untested for a hyphen/underscore alias`;
+  }
+  if (kind !== 'exact-name') {
+    return `${label}: the effect is untested`;
+  }
+  if (client === 'claude' || client === 'codex') {
+    return `${label}: T3's entry answers`;
+  }
+  if (client === 'opencode') {
+    return `${label}: both entries stay, the plain name is the project file's ` +
+      "entry, and T3's copy is t3u-<hash>-<name>";
+  }
+  if (client === 'antigravity') {
+    return `${label}: both entries stay, the plain name is the project file's ` +
+      "entry, and T3's copy is <name>_<hash>";
+  }
+  return `${label}: the effect is untested for this client`;
+}
+
+function collisionDiagnostic(name: string, collisions: Dict[]): string {
+  const effects: string[] = [];
+  const seen = new Set<string>();
+  for (const collision of collisions) {
+    const effect = collisionEffect(collision);
+    if (seen.has(effect)) continue;
+    seen.add(effect);
+    effects.push(effect);
+  }
+  return (
+    `T3 registration ${pyStrRepr(name)} collides with checkout client registration ` +
+    'evidence; exact equivalence must be proven explicitly. Inside a T3 ' +
+    `session, when both entries are enabled: ${effects.join('; ')}.`
+  );
+}
+
 function resultEntry(service: Dict, environment: string): Dict {
   return new Map<string, unknown>([
     ['service', dictGet(service, 'id')],
@@ -1157,11 +1201,7 @@ function classifyT3Service(
     );
   }
   if (collisions.length) {
-    diagnostics.push(
-      `T3 registration ${pyStrRepr(name)} collides with checkout client registration ` +
-        'evidence; T3 wins same-name resolution inside T3 sessions, so exact ' +
-        'equivalence must be proven explicitly',
-    );
+    diagnostics.push(collisionDiagnostic(name, collisions));
   }
   dictSet(result, 'collision_evidence', collisions);
   const hasAmbiguity = effective.ambiguity.length > 0;

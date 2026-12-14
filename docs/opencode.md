@@ -7,6 +7,8 @@ only. See OpenCode's official [skills](https://opencode.ai/docs/skills/),
 [configuration](https://opencode.ai/docs/config/) and
 [MCP documentation](https://opencode.ai/docs/mcp-servers/).
 
+If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
+
 ## Register the connection
 
 Follow the shared [client connection reference](../.agents/skills/setup-basic-memory/references/client-connection.md)
@@ -56,6 +58,13 @@ launch overrides. If any applicable source is inaccessible or the active process
 may have stale configuration, report the active mapping unverified and stop;
 connection status alone does not settle this. Debug output is supporting evidence,
 not a merged effective mapping.
+
+In the [issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43) T3 test (T3 0.1.16, OpenCode 2.5.1, macOS), a server
+registered only in T3 was listed and callable in a fresh session. When the
+same exact name was in T3 and the project file, both entries stayed: the
+plain name was the project file's entry, and T3's copy was
+`t3u-<hash>-<name>`; user-level files were not tested. See the shared
+[same-name results](../.agents/skills/setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
 
 Choose global configuration (`~/.config/opencode/opencode.json`) for a connection
 shared across projects, or project configuration (`opencode.json` at the root)

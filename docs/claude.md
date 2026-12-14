@@ -18,9 +18,10 @@ the next section.
   `AGENTS.md` heading. The init event reported `claude-opus-5-5`; the probe did
   not pass a model flag. A control run with `.claude/` moved aside listed none of
   the toolkit skills, although `.agents/skills` was present.
-- Not verified: Mac; interactive `/` menu and `/context` checks; Basic Memory
-  reads from Claude; Claude delegation or subagents; Codex discovery in this
-  slice.
+- Not verified for the adapter probe: Mac; interactive `/` menu and `/context`
+  checks; Basic Memory reads from Claude; Claude delegation or subagents; Codex
+  discovery in this slice. Issue #43 separately covered MCP registration
+  behavior on macOS.
 
 ## How Claude Code loads instructions and skills
 
@@ -148,6 +149,8 @@ Preserve `--share-config` on both commands when previously selected. Initial
 routing setup still needs reviewed input; these refresh commands cannot supply
 it. Memory declined means this procedure is not applicable.
 
+If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
+
 ### Review the connection scope
 
 The [Claude Code MCP reference](https://code.claude.com/docs/en/mcp#mcp-installation-scopes)
@@ -165,6 +168,12 @@ non-interactive check the user entry stayed effective. Inspect the effective map
 with `claude mcp get <server-name>` before assuming a shared entry is used. Claude
 Desktop, Codex and other harness connections do not prove that the Claude Code CLI
 has the same connection.
+
+In the [issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43) T3 test (T3 0.1.16, Claude Code 2.1.346, macOS), a server
+registered only in T3 was listed and callable in a fresh session. When the
+same exact name was in T3 and the project file, Claude showed one entry and
+T3's entry answered; user-level files were not tested. See the shared
+[same-name results](../.agents/skills/setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
 
 Agent-led setup must stay inside the checkout. Although `--scope local` is
 the CLI default, it writes a checkout-specific entry to `~/.claude.json`

@@ -10,6 +10,8 @@ Codex discovers the `.agents/skills` installation and reads root `AGENTS.md`
 through the workflow install. An installed skill does not establish an MCP
 connection, and `setup_memory --check` verifies only local artifacts.
 
+If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
+
 ## Evidence
 
 - Linux validation with Codex CLI 0.165.0 used temporary configuration
@@ -49,6 +51,13 @@ stayed effective. A same-name project entry can therefore redirect the endpoint
 while keeping the user's credential reference. Before reuse, read both
 `~/.codex/config.toml` and the project's `.codex/config.toml` for the server name,
 and confirm the effective `url` with `codex mcp get` from the consumer root.
+
+In the [issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43) T3 test (T3 0.1.16, Codex 0.177.4, macOS), a server
+registered only in T3 was listed and callable in a fresh session. When the
+same exact name was in T3 and the project file, Codex showed one entry and
+T3's entry answered; user-level files and hyphen/underscore aliases were not
+live-tested. See the shared
+[same-name results](../.agents/skills/setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
 
 ## Reuse, conflict, and add
 
