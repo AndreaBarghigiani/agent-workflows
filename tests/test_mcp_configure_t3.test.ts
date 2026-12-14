@@ -150,6 +150,14 @@ function resultFor(report: unknown, service: string): unknown {
   assert.fail(`no t3 result for ${service}`);
 }
 
+function collisionMessage(result: unknown): string {
+  const diagnostic = (get(result, 'diagnostics') as string[]).find((text) =>
+    text.includes('collides with checkout client registration evidence'),
+  );
+  assert.ok(diagnostic, 'missing collision diagnostic');
+  return diagnostic;
+}
+
 function serviceOf(id: string): unknown {
   const manifest = pyJsonLoads(
     readFileSync(join(PROJECT, '.agents', 'mcp-requirements.json'), 'utf8'),
@@ -398,6 +406,61 @@ test('test_exact_name_checkout_registration_is_collision_evidence', () => {
   const evidence = get(result, 'collision_evidence') as unknown[];
   assert.equal(evidence.length, 1);
   assert.equal(get(evidence[0], 'kind'), 'exact-name');
+  assert.equal(
+    collisionMessage(result),
+    "T3 registration 'docs' collides with checkout client registration evidence; " +
+      'exact equivalence must be proven explicitly. Effects inside T3 sessions: ' +
+      "claude project exact-name: T3's entry answers.",
+  );
+});
+
+test('test_opencode_collision_message_names_both_entries_and_plain_name_owner', () => {
+  const inv = inventory([
+    { name: 'docs', client: 'opencode', scope: 'project', inspection: 'ok' },
+  ]);
+  const report = assessT3(t3State(PROJECT), inv);
+  const result = resultFor(report, 'docs-api');
+  assert.equal(get(result, 'state'), 'conflict');
+  assert.equal(
+    collisionMessage(result),
+    "T3 registration 'docs' collides with checkout client registration evidence; " +
+      'exact equivalence must be proven explicitly. Effects inside T3 sessions: ' +
+      "opencode project exact-name: both entries stay, the plain name is the project file's " +
+      "entry, and T3's copy is t3u-<hash>-<name>.",
+  );
+});
+
+test('test_checkout_local_collision_message_marks_project_file_result_untested', () => {
+  const inv = inventory([
+    { name: 'docs', client: 'claude', scope: 'checkout-local', inspection: 'ok' },
+  ]);
+  const report = assessT3(t3State(PROJECT), inv);
+  const result = resultFor(report, 'docs-api');
+  assert.equal(get(result, 'state'), 'conflict');
+  assert.equal(
+    collisionMessage(result),
+    "T3 registration 'docs' collides with checkout client registration evidence; " +
+      'exact equivalence must be proven explicitly. Effects inside T3 sessions: ' +
+      'claude checkout-local exact-name: the effect is untested outside project files.',
+  );
+});
+
+test('test_multi_client_collision_message_names_each_effect', () => {
+  const inv = inventory([
+    { name: 'docs', client: 'claude', scope: 'project', inspection: 'ok' },
+    { name: 'docs', client: 'antigravity', scope: 'project', inspection: 'ok' },
+  ]);
+  const report = assessT3(t3State(PROJECT), inv);
+  const result = resultFor(report, 'docs-api');
+  assert.equal(get(result, 'state'), 'conflict');
+  const message = collisionMessage(result);
+  assert.ok(message.includes("claude project exact-name: T3's entry answers"));
+  assert.ok(
+    message.includes(
+      "antigravity project exact-name: both entries stay, the plain name is the project file's " +
+        "entry, and T3's copy is <name>_<hash>",
+    ),
+  );
 });
 
 test('test_codex_hyphen_underscore_alias_is_collision_evidence', () => {
@@ -413,9 +476,16 @@ test('test_codex_hyphen_underscore_alias_is_collision_evidence', () => {
     t3Inventory: inv,
   });
   const result = resultFor(report, 'issue-tracker');
+  assert.equal(get(result, 'state'), 'conflict');
   const evidence = get(result, 'collision_evidence') as unknown[];
   assert.equal(evidence.length, 1);
   assert.equal(get(evidence[0], 'kind'), 'codex-hyphen-underscore-alias');
+  assert.equal(
+    collisionMessage(result),
+    "T3 registration 'issue-tracker' collides with checkout client registration evidence; " +
+      'exact equivalence must be proven explicitly. Effects inside T3 sessions: ' +
+      'codex project codex-hyphen-underscore-alias: the effect is untested for a hyphen/underscore alias.',
+  );
   // Claude registrations are exact-name only; underscore aliases do not apply.
   const claudeOnly = mc.assess(PROJECT, {
     machine: structuredClone(MACHINE),

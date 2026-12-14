@@ -561,12 +561,18 @@ review inputs offline, and the agent performs any approved writes itself:
    a fresh read and a fresh owner-confirmed plan.
 
 Classification and conflict rules match the checkout clients, plus T3-specific
-evidence: T3 silently shadows same-name checkout registrations inside its
-sessions, so exact-name and Codex hyphen/underscore-alias checkout evidence is
-reported as conflict; project-scope enabled overrides and inherited
-environment registrations make exact effective equality unprovable and are
-never guessed. Opaque stored credentials are never equated — exact equality
-must be proven field by field. For a service with no declared credential,
+evidence: exact-name and Codex hyphen/underscore-alias checkout evidence is a
+conflict; the collision effect depends on the client and scope. For exact
+project-file names inside T3 sessions, Claude, Codex and Devin show one
+entry and T3's entry answers. OpenCode and Antigravity show both: the plain
+name is the project file's entry, and T3's copy is `t3u-<hash>-<name>` in
+OpenCode or `<name>_<hash>` in Antigravity.
+User-level files and hyphen/underscore aliases are untested. See
+[same-name registrations in T3 sessions](../setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
+Project-scope enabled overrides and inherited environment registrations make
+exact effective equality unprovable and are never guessed. Opaque stored
+credentials are never equated — exact equality must be proven field by field.
+For a service with no declared credential,
 a machine profile that omits `bearer_token_env` produces a remote entry
 without an Authorization header. An invalid bearer reference, unresolved
 credential effects and unparseable captures stay `unknown-inspection`, never

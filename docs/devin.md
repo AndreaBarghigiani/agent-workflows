@@ -9,6 +9,8 @@ Devin-specific observations. Workflow policy stays canonical in the installed
 skills. Codex agent TOML profiles in `.codex/agents` remain explicitly
 Codex-specific and do not apply to Devin.
 
+If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
+
 ## How T3 runs Devin
 
 - T3 Code launches the Devin CLI in ACP mode (`devin acp`) as a registered
@@ -84,7 +86,7 @@ are therefore never `observed` in this test.
 
 | MCP source | Status | Evidence or citation |
 | --- | --- | --- |
-| Servers exposed by T3 over ACP | **Observed** (previously, not by the macOS probe) | A fresh Linux Devin ACP session using Devin CLI 3000.11.234 and T3 0.1.7 listed the configured Basic Memory server and tools without Devin-side configuration; see the memory evidence below. |
+| Servers exposed by T3 over ACP | **Observed** | A fresh Linux Devin ACP session using Devin CLI 3000.11.234 and T3 0.1.7 listed the configured Basic Memory server and tools without Devin-side configuration; issue #43 separately listed and called a T3-only registration with Devin CLI 3000.17.16 and T3 0.1.16 on macOS. |
 | `.devin/mcp_config.local.json` | **Observed** | Native `ping` call succeeded with a distinct probe server and matching run ID. |
 | `.devin/mcp_config.json` | **Observed** | Native `ping` call succeeded with a distinct probe server and matching run ID. |
 | Ancestor and nested `.devin/mcp_config.json` / `.devin/mcp_config.local.json` files | **Documented, not tested** | [Configuration Precedence](https://docs.devin.ai/cli/reference/configuration/global-vs-local) documents these project MCP files as discovered by walking up from `cwd` and includes nested `.devin/` directories (such as in a monorepo) in that discovery scope; the throwaway-project probes covered only direct files at the selected project root. |
@@ -107,9 +109,15 @@ For the OpenCode and Zed user import rows above, Devin's documented paths are
 literal `~/.config/...` locations, unlike Devin's own `<xdg>/devin/...` user
 files; behavior under a custom `$XDG_CONFIG_HOME` directory is untested.
 
-Precedence among T3-provided servers, Devin's own scopes, imports, cloud
-configuration, and plugin-bundled servers is deliberately out of scope here;
-it is tracked in issue #43.
+In the issue #43 T3 test (T3 0.1.16, Devin CLI 3000.17.16, macOS), a server
+registered only in T3 was listed and callable in a fresh session. When the
+same exact name was in T3 and a project file, Devin showed one entry and T3's
+entry answered; user-level files were not tested
+([shared same-name results](../.agents/skills/setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions)).
+In the same test, `.devin/mcp_config.json` answered over `.mcp.json` for a
+shared name absent from T3; broader precedence among T3-provided servers,
+Devin-owned scopes, imports, cloud configuration, and plugin-bundled servers
+remains unverified.
 
 **Agent reporting rule:** when T3 has no registration for a service, report
 Devin's connection as **unknown**, never as missing. Devin may still load that
@@ -154,8 +162,8 @@ Client MCP configuration and project routing are separate concerns:
 - Windows. Prior workflow discovery remains Linux-only; the MCP source probe
   was macOS-only.
 - User-level MCP files and account/team/cloud/plugin-provided MCP servers.
-- Team-registry versus local-registry precedence, MCP source precedence, and
-  `--config` override behavior at runtime.
+- Team-registry versus local-registry precedence, broader MCP source
+  precedence, and `--config` override behavior at runtime.
 - Devin CLI versions other than the ones recorded below; official docs note
   that ACP capabilities are advertised by the installed runtime and can
   differ by version and account.

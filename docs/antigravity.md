@@ -14,6 +14,8 @@ Antigravity-specific observations. Workflow policy stays canonical in the
 installed skills; Codex TOML profiles in `.codex/agents` remain
 Codex-specific and do not apply to Antigravity.
 
+If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
+
 Scope is supervised single-issue implementation and review through T3
 `delegate_task`. Native Antigravity orchestration, nested milestone
 delivery, standalone `agy` CLI use, and automatic sign-in are out of scope.
@@ -158,6 +160,18 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
   project MCP file and the instance MCP file was empty. This suggests T3
   shared the registration. No remote tool was called, so authentication
   and effective access remain unverified.
+- **T3 registration and same-name project-file behavior (issue #43,
+  runtime-verified):** With T3 0.1.16 and Antigravity client 1.5.30 on
+  macOS, a server registered only in T3 was listed and callable in a fresh
+  session. When the same exact name was in T3 and the project file, both
+  entries stayed: the plain name was the project file's entry, and T3's copy
+  was `<name>_<hash>`; user-level files were not tested. See the shared
+  [same-name results](../.agents/skills/setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
+- **Missing-server error (issue #43, runtime-verified):** Antigravity also
+  answers `tool <tool> is not enabled for server <name>` for a server that
+  is not registered. Treat that error as ambiguous: check whether the server
+  is registered instead of reading it as evidence that an existing server is
+  disabled.
 - **Project `.agents/mcp_config.json` (runtime-verified):** A disposable
   stdio fixture (`aw-fixture`, read-only `fixture_ping`, no credentials)
   logged `server/discover`, `initialize`, `notifications/initialized`, and
@@ -242,8 +256,9 @@ Client MCP configuration and project routing stay separate:
 - Same-name skill shadowing precedence and launch from a consumer profile.
 - Generated T3 checkout-readiness action on a real consumer worktree.
 - Project-file remote MCP with credential references (blocked by no env
-  expansion), live OAuth login, same-name registration conflicts, and
-  instance isolation.
+  expansion), live OAuth login, and instance isolation.
+- Same-name registration behavior outside the tested project-file exact-name
+  case, including user-level files.
 - Persistent Basic Memory registration across worktrees, capture and resume.
 - `gemini-pro-orchestrator-neon`, `gpt-oss-120b-medium`, and internal
   effect of `thought_level` values.
@@ -251,8 +266,8 @@ Client MCP configuration and project routing stay separate:
   `agy` CLI sign-in carrying into T3.
 - `auto-accept-edits`, `auto`, plan interaction mode,
   and Antigravity as parent thread.
-- Windows/macOS, T3 builds other than the T3 build used for issue #4
-  validation.
+- Windows. macOS and other T3 builds remain untested for supervised delivery;
+  issue #43 covered only MCP registration behavior on macOS with T3 0.1.16.
 
 ## Evidence
 
@@ -303,8 +318,10 @@ in the consumer.
   directly, without a consumer pin or generated readiness action.
 - In that session, Basic Memory was absent from the startup server list.
   `t3-code.tool_search` returned no matches. The runtime rejected
-  `bm_read` as disabled before and after a 40-second wait. Cached schemas did not establish
-  access. No memory content was read.
+  `bm_read` with a "not enabled for server" error before and after a
+  40-second wait. Issue #43 shows that this error also appears when the
+  server is not registered, so it does not prove a registered server was
+  disabled. Cached schemas did not establish access. No memory content was read.
 - 2026-11-26, Linux, the T3 build used for issue #4 validation, Antigravity
   ACP Server `1.5.18` (`agy --version` `1.5.18` via `mise`).
 - `orchestrator_capabilities` recorded `antigravity` / `antigravity`,
@@ -334,9 +351,9 @@ in the consumer.
 - Authenticated remote services requiring credential references remain
   unsupported in the generated project file (`configure-mcp --clients antigravity` reports
   them `unsupported`) because `.agents/mcp_config.json` does not expand
-  `${VAR}`, `$VAR`, or `{env:VAR}` (verified `1.5.18`); conflicts with
-  existing same-name registrations and instance isolation are not
-  live-tested.
+  `${VAR}`, `$VAR`, or `{env:VAR}` (verified `1.5.18`); conflicts involving
+  these unsupported authenticated remote entries and instance isolation are
+  not live-tested.
 - Project MCP tools appear lazily via `call_mcp_tool`, not eagerly, and
   exposing them has an upstream timing limitation in Antigravity ACP
   `1.5.18` (tools reached the model in 5 of 7 sessions, one only after a
@@ -347,5 +364,6 @@ in the consumer.
   despite working T3 OAuth calls; plugin MCP impact is unknown.
 - For Basic Memory, `antigravity` is not a
   valid `clients` selection for connection generation.
-- Same-name precedence and automatic readiness action execution remain unverified.
+- Same-name precedence outside the tested project-file exact-name case and
+  automatic readiness action execution remain unverified.
 - T3's OAuth sign-in does not carry over to standalone `agy`.
