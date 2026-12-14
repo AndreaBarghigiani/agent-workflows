@@ -2153,13 +2153,16 @@ export function parseJsonc(text: string): unknown {
 // --- Shadowing and prerequisites ---------------------------------------------------
 
 /**
- * Accessible Claude settings files: (path, scope, applies_untrusted).
+ * Accessible Claude settings files:
+ * (path, scope, rejection_applies_untrusted).
  *
- * Approvals recorded in committed project settings are ignored until the
- * workspace is trusted, so a cloned repository cannot approve its own
- * servers; user, local-untracked and managed sources apply regardless.
- * Runtime-only sources (`--settings`, `--setting-sources`, permission
- * modes) cannot be inspected and are documented as a limitation.
+ * The boolean marks sources whose rejections apply without workspace trust:
+ * user, managed and untracked local settings. Committed project settings wait
+ * for trust, and Claude Code 2.1.207 and later also wait for trust before
+ * applying approvals from `.claude/settings.local.json`; `claudeApproval`
+ * owns that approval rule. Runtime-only sources (`--settings`,
+ * `--setting-sources`, permission modes) cannot be inspected and are
+ * documented as a limitation.
  */
 export function claudeSettingsLayers(
   root: string,
@@ -2577,10 +2580,10 @@ function claudeShadowing(
     );
   } else if (status === 'committed') {
     warnings.push(
-      `Claude Code approval for \`${name}\` is recorded only in committed` +
-        ` settings (${detail}), which apply once this workspace is` +
-        ' trusted; verify the effective approval in a session (see' +
-        ' docs/claude.md)',
+      `Claude Code approval for \`${name}\` is recorded only in settings` +
+        ` that wait for workspace trust (${detail}); it applies once this` +
+        ' workspace is trusted; verify the effective approval in a session' +
+        ' (see docs/claude.md)',
     );
   } else if (status === 'pending') {
     warnings.push(
@@ -2600,13 +2603,17 @@ function claudeShadowing(
  * Recorded approval state for a project .mcp.json server.
  *
  * Returns ('disabled' | 'approved' | 'committed' | 'pending', detail).
- * A `disabledMcpjsonServers` entry in any settings file rejects the server
- * in every permission mode. Approvals count from the sources that apply
- * without workspace trust — user and managed settings, an untracked
- * `.claude/settings.local.json`, `--settings` (not inspectable here) and the
- * recorded interactive choice in `~/.claude.json` — and from committed
- * project settings only once the workspace is trusted ('committed' reports
- * that caveat instead of counting as approval).
+ * A `disabledMcpjsonServers` entry rejects the server in every permission
+ * mode once its settings layer applies. User, managed and untracked
+ * local-settings rejections apply before trust; committed project-settings
+ * rejections apply after trust. Approvals count from the sources that apply
+ * without workspace trust — user and managed settings and the recorded
+ * interactive choice in `~/.claude.json` (`--settings` is not inspectable
+ * here). Claude
+ * Code 2.1.207 and later apply `.claude/settings.local.json` approvals only
+ * after trust, and committed project settings apply only once the workspace
+ * is trusted; 'committed' reports that caveat instead of counting as
+ * approval.
  */
 function claudeApproval(
   root: string,
@@ -2616,10 +2623,11 @@ function claudeApproval(
   warnings: string[],
 ): [string, string] {
   const disabled: string[] = [];
-  const committedDisabled: string[] = [];
+  const trustGatedDisabled: string[] = [];
   const enabled: string[] = [];
-  const committed: string[] = [];
-  for (const [path, scope, appliesUntrusted] of claudeSettingsLayers(
+  const trustGated: string[] = [];
+  const trusted = dictGet(record, 'hasTrustDialogAccepted') === true;
+  for (const [path, scope, rejectionAppliesUntrusted] of claudeSettingsLayers(
     root,
     home,
   )) {
@@ -2635,14 +2643,16 @@ function claudeApproval(
     if (!isDict(data)) continue;
     const denied = dictGetOr(data, 'disabledMcpjsonServers', []);
     if (Array.isArray(denied) && pyContains(denied, name)) {
-      (appliesUntrusted ? disabled : committedDisabled).push(scope);
+      (rejectionAppliesUntrusted ? disabled : trustGatedDisabled).push(scope);
     }
     const granted = dictGetOr(data, 'enabledMcpjsonServers', []);
     if (
       (Array.isArray(granted) && pyContains(granted, name)) ||
       dictGet(data, 'enableAllProjectMcpServers') === true
     ) {
-      (appliesUntrusted ? enabled : committed).push(scope);
+      const appliesBeforeTrust =
+        rejectionAppliesUntrusted && scope !== CLAUDE_LOCAL_SETTINGS;
+      (appliesBeforeTrust ? enabled : trustGated).push(scope);
     }
   }
   let recorded = dictGetOr(record, 'disabledMcpjsonServers', []);
@@ -2653,23 +2663,23 @@ function claudeApproval(
   if (Array.isArray(recorded) && pyContains(recorded, name)) {
     enabled.push('~/.claude.json project record');
   }
-  const trusted = dictGet(record, 'hasTrustDialogAccepted') === true;
-  if (committedDisabled.length && !trusted) {
+  if (trustGatedDisabled.length && !trusted) {
     warnings.push(
       `Claude Code records \`${name}\` in disabledMcpjsonServers in` +
-        ` committed settings (${committedDisabled.join(', ')}); it takes` +
+        ` settings that wait for workspace trust` +
+        ` (${trustGatedDisabled.join(', ')}); it takes` +
         ' effect once this workspace is trusted and then rejects the' +
         ' generated entry in every permission mode — reconcile it now' +
         ' (see docs/claude.md)',
     );
   }
   if (trusted) {
-    disabled.push(...committedDisabled);
-    enabled.push(...committed);
+    disabled.push(...trustGatedDisabled);
+    enabled.push(...trustGated);
   }
   if (disabled.length) return ['disabled', disabled.join(', ')];
   if (enabled.length) return ['approved', enabled.join(', ')];
-  if (committed.length) return ['committed', committed.join(', ')];
+  if (trustGated.length) return ['committed', trustGated.join(', ')];
   return ['pending', ''];
 }
 
@@ -2679,8 +2689,8 @@ function claudeApproval(
  * for a project `.mcp.json` entry, `claudeApproval`'s state. 'unverified'
  * means a file that decides this could not be read.
  *
- * Claude Code 2.1.207 and later also wait for workspace trust before they
- * apply an untracked `.claude/settings.local.json`.
+ * Claude Code 2.1.207's local-settings trust rule is shared with
+ * `claudeApproval`; this function adds no extra case of its own.
  */
 export function claudeEntryState(
   root: string,
@@ -2702,13 +2712,9 @@ export function claudeEntryState(
   if (Array.isArray(off) && pyContains(off, name)) return 'off';
   if (!projectEntry) return 'approved';
   const warnings: string[] = [];
-  const [status, sources] = claudeApproval(root, name, home, record, warnings);
+  const [status] = claudeApproval(root, name, home, record, warnings);
   if (warnings.length) return 'unverified';
-  return sources === CLAUDE_LOCAL_SETTINGS &&
-    status === 'approved' &&
-    dictGet(record, 'hasTrustDialogAccepted') !== true
-    ? 'committed'
-    : status;
+  return status;
 }
 
 /**

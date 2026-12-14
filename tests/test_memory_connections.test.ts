@@ -19,6 +19,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -165,7 +166,7 @@ class Consumer {
   private env = new EnvPatch();
 
   constructor(cleanup: (fn: () => void) => void) {
-    this.temp = mkdtempSync(join(tmpdir(), 'memory-connections-'));
+    this.temp = realpathSync(mkdtempSync(join(tmpdir(), 'memory-connections-')));
     this.root = join(this.temp, 'consumer');
     mkdirSync(this.root, { recursive: true });
     execFileSync('git', ['init', '-q', this.root]);
@@ -1309,12 +1310,65 @@ test('test_claude_settings_disable_and_enable_all', withConsumer((c) => {
     JSON.stringify({ enableAllProjectMcpServers: true }),
   );
   enable(c, ['claude']);
-  const outcome = runConnections(c, { check: true });
+  let outcome = runConnections(c, { check: true });
+  assert.ok(
+    outcome.warnings.some((warning) =>
+      warning.includes('settings that wait for workspace trust'),
+    ),
+    outcome.warnings.join('\n'),
+  );
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: true },
+    },
+  });
+  outcome = runConnections(c, { check: true });
   assert.ok(
     !outcome.warnings.some((warning) =>
-      warning.includes('not explicitly approved'),
+      warning.includes('settings that wait for workspace trust') ||
+      warning.includes('has no recorded approval')
     ),
+    outcome.warnings.join('\n'),
   );
+}));
+
+test('test_claude_entry_state_applies_local_approval_only_with_trust', withConsumer((c) => {
+  const name = 'basic_memory';
+  const settings = join(c.root, '.claude/settings.local.json');
+  const state = () => connections.claudeEntryState(c.root, name, c.home, true);
+  writeFile(settings, JSON.stringify({ enabledMcpjsonServers: [name] }));
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: false },
+    },
+  });
+  assert.equal(state(), 'committed');
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: true },
+    },
+  });
+  assert.equal(state(), 'approved');
+
+  writeFile(settings, JSON.stringify({ disabledMcpjsonServers: [name] }));
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: false },
+    },
+  });
+  assert.equal(state(), 'disabled');
+
+  unlinkSync(settings);
+  const userSettings = join(c.home, '.claude/settings.json');
+  writeFile(userSettings, JSON.stringify({ enabledMcpjsonServers: [name] }));
+  assert.equal(state(), 'approved');
+  unlinkSync(userSettings);
+  c.claudeHome({
+    projects: {
+      [c.root]: { enabledMcpjsonServers: [name] },
+    },
+  });
+  assert.equal(state(), 'approved');
 }));
 
 test('test_claude_user_settings_approval_and_committed_caveat', withConsumer((c) => {

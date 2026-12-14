@@ -119,6 +119,7 @@ import {
   isEmptyClientConfigText,
 } from './lib/empty_config.ts';
 import { OPENCODE_PROJECT_PATHS } from './lib/opencode_config.ts';
+import { probeRegularFile } from './lib/regular_file.ts';
 import { detectHarnesses, formatHarnessSummary } from './harness_detect.ts';
 import {
   discoverMcpRegistrations,
@@ -1919,9 +1920,12 @@ function claudeApprovals(root: string): Dict {
   const outsideCheckout =
     dictGet(boundary, 'inside_checkout') !== true ||
     dictGet(boundary, 'symlink_loop') === true;
+  const fileState = outsideCheckout
+    ? { present: false, regular: false, diagnostic: null }
+    : inspectRegularClientPath(root, CLAUDE_SETTINGS);
   const out: Dict = new Map<string, unknown>([
     ['path', CLAUDE_SETTINGS],
-    ['present', outsideCheckout ? false : isFile(path)],
+    ['present', outsideCheckout ? false : fileState.present],
     ['allow', new Map<string, unknown>()],
     ['enabled', []],
     ['disabled', []],
@@ -1929,7 +1933,17 @@ function claudeApprovals(root: string): Dict {
     ['outside_checkout', outsideCheckout],
     ['error', null],
   ]);
-  if (outsideCheckout || !(dictGet(out, 'present') as boolean)) return out;
+  if (!outsideCheckout && fileState.diagnostic !== null) {
+    dictSet(out, 'error', fileState.diagnostic);
+    dictSet(out, 'unusual_file', true);
+  }
+  if (
+    outsideCheckout ||
+    !(dictGet(out, 'present') as boolean) ||
+    !fileState.regular
+  ) {
+    return out;
+  }
   let data: unknown;
   try {
     const text = readText(path);
@@ -2077,6 +2091,66 @@ function redactedOsErrorText(error: unknown): string {
     return `[Errno ${number}] ${strerror}`;
   }
   return osErrorName(error);
+}
+
+interface RegularClientPathInspection {
+  present: boolean;
+  regular: boolean;
+  diagnostic: string | null;
+}
+
+/** One non-OpenCode project-file slot; symlinks to regular files stay readable. */
+function inspectRegularClientPath(
+  root: string,
+  relativePath: string,
+): RegularClientPathInspection {
+  const probe = probeRegularFile(join(root, relativePath));
+  if (probe.state === 'absent') {
+    return { present: false, regular: false, diagnostic: null };
+  }
+  if (probe.state === 'file') {
+    return { present: true, regular: true, diagnostic: null };
+  }
+  if (probe.state === 'unusual') {
+    return {
+      present: true,
+      regular: false,
+      diagnostic:
+        `${relativePath} is ${probe.description}; it was not read and ` +
+        'will not be replaced',
+    };
+  }
+  return {
+    present: true,
+    regular: false,
+    diagnostic:
+      `${relativePath} cannot be inspected safely ` +
+      `(${redactedOsErrorText(probe.error)}); it will not be replaced`,
+  };
+}
+
+/** Refuse a non-regular write destination before any planned write starts. */
+function refuseUnusualWritePath(root: string, relativePath: string): void {
+  const probe = probeRegularFile(join(root, relativePath));
+  if (probe.state === 'unusual') {
+    throw new ValueError(
+      `${relativePath} is ${probe.description}; refusing — no files written`,
+    );
+  }
+  if (probe.state === 'error') {
+    throw new ValueError(
+      `${relativePath} cannot be inspected safely ` +
+        `(${redactedOsErrorText(probe.error)}); refusing — no files written`,
+    );
+  }
+}
+
+/** Unusual Claude approval files block writes just like unusual client files. */
+function claudeApprovalFileDiagnostic(block: Dict): string | null {
+  const approvals = dictGetOr(block, 'approvals', null);
+  return isDict(approvals) && dictGet(approvals, 'unusual_file') === true
+    ? (dictGet(approvals, 'error') as string)
+    : null;
 }
 
 /** Whether an existing symlink component below root dangles. */
@@ -2503,10 +2577,15 @@ function parseClient(
   const outsideCheckout =
     dictGet(boundary, 'inside_checkout') !== true ||
     dictGet(boundary, 'symlink_loop') === true;
+  const fileState = outsideCheckout
+    ? { present: false, regular: false, diagnostic: null }
+    : inspectRegularClientPath(root, relativePath);
   const block: Record<string, unknown> = {
     path: relativePath,
-    present: outsideCheckout ? false : isFile(path),
-    readable: !outsideCheckout,
+    present: outsideCheckout ? false : fileState.present,
+    readable: outsideCheckout
+      ? false
+      : !fileState.present || fileState.regular,
     outside_checkout: outsideCheckout,
     entries: new Map<string, unknown>(),
     diagnostics: [] as string[],
@@ -2516,10 +2595,12 @@ function parseClient(
       `${relativePath} resolves outside the project root; checkout-only ` +
         'boundary refused inspection — no external target was read',
     );
+  } else if (fileState.diagnostic !== null) {
+    (block.diagnostics as string[]).push(fileState.diagnostic);
   }
   let entries = new Map<string, InspectEntry>();
   let aux: OpencodeAux = { shadowed: new Set<string>() };
-  if (dictGet(block, 'present') as boolean) {
+  if ((dictGet(block, 'present') as boolean) && fileState.regular) {
     let doc: unknown = null;
     let text: string | null = null;
     try {
@@ -2839,6 +2920,17 @@ function classify(
     );
     (dictGet(result, 'limitations') as string[]).push(
       'destination resolves outside the project root; checkout-only boundary refused it',
+    );
+    return result;
+  }
+  const approvalFileDiagnostic = client === 'claude'
+    ? claudeApprovalFileDiagnostic(block)
+    : null;
+  if (approvalFileDiagnostic !== null) {
+    dictSet(result, 'state', 'unknown-inspection');
+    (dictGet(result, 'diagnostics') as string[]).push(approvalFileDiagnostic);
+    (dictGet(result, 'limitations') as string[]).push(
+      'Claude approval configuration unreadable; inspection unavailable',
     );
     return result;
   }
@@ -5250,6 +5342,14 @@ function planAction(
     (dictGet(action, 'diagnostics') as string[]).push(
       `registration name ${pyStrRepr(name)} is not supported; ${problem}`,
     );
+    return action;
+  }
+  const approvalFileDiagnostic = client === 'claude'
+    ? claudeApprovalFileDiagnostic(block)
+    : null;
+  if (approvalFileDiagnostic !== null) {
+    dictSet(action, 'action', 'unsupported');
+    (dictGet(action, 'diagnostics') as string[]).push(approvalFileDiagnostic);
     return action;
   }
   if (
@@ -8119,7 +8219,10 @@ export function apply(
   } catch {
     inGitRepo = false;
   }
-  const requireCheckout = (rel: string, machineLocal = false): Dict => {
+  const requireCheckout = (
+    rel: string,
+    machineLocal = false,
+  ): Dict => {
     const destination = inspectDestination(resolvedRoot, rel, {
       home: options?.home,
       machineLocal,
@@ -8433,6 +8536,7 @@ export function apply(
       writes.set(PERSONAL_OWNERSHIP, ownershipText);
     }
   }
+  for (const rel of writes.keys()) refuseUnusualWritePath(resolvedRoot, rel);
   for (const [rel, text] of writes) {
     atomic(join(resolvedRoot, rel), text);
     dictSet(dictGet(planDict, 'files') as Dict, rel, new Map<string, unknown>([

@@ -181,7 +181,7 @@ async function makeFixture(
     stubPin?: string[];
   } = {},
 ): Promise<Fixture> {
-  const tmp = mkdtempSync(join(tmpdir(), 't3-readiness-'));
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 't3-readiness-')));
   const root = join(tmp, 'consumer');
   const source = join(tmp, 'library-source');
   mkdirSync(root);
@@ -2029,7 +2029,7 @@ test('test_registration_evidence_shape_errors_are_input_errors', async (t) => {
 });
 
 test('test_registration_evidence_rejects_nonregular_oversize_and_deep_files', (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 't3-evidence-'));
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 't3-evidence-')));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
   const fifo = join(tmp, 'evidence-fifo');

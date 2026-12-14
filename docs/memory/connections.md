@@ -127,10 +127,13 @@ authorized procedure in the
    conflicting same-name entry.
 5. **Approvals, per client.** Claude Code approves a project `.mcp.json`
    server through `enabledMcpjsonServers` or `enableAllProjectMcpServers` in
-   user, managed, or untracked local settings, or through a one-time
-   interactive prompt (recorded in `~/.claude.json`); committed
-   `.claude/settings.json` entries apply once the workspace is trusted, and
-   `disabledMcpjsonServers` anywhere rejects the entry outright.
+   user or managed settings, or through a one-time interactive prompt
+   (recorded in `~/.claude.json`). In Claude Code 2.1.207 and later,
+   untracked `.claude/settings.local.json` approvals apply once the workspace
+   is trusted, as do committed `.claude/settings.json` entries. A
+   `disabledMcpjsonServers` rejection in user, managed or untracked local
+   settings applies before trust; a committed project-settings rejection
+   applies once the workspace is trusted.
    Non-interactive `claude -p` and Agent SDK sessions with the projectSettings source enabled load project servers
    without the interactive prompt according to upstream; this is unverified
    here. Approval is warning-only: verify effective tools in both T3/SDK
