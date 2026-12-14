@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Added
+
+- `inventory-delivery-capabilities` now reads the machine-local harness report, separates session-launchable providers from installed harness CLIs and unchecked cases, covers truncated T3 model catalogs with targeted searches or explicit partial counts, and avoids treating an unlisted model as withdrawn without provider evidence. See [issue #13](https://github.com/AndreaBarghigiani/agent-workflows/issues/13).
+
 ### Fixed
 
 - `mcp_configure check`, `plan` and `apply` now treat empty or whitespace-only Claude, OpenCode and Antigravity JSON/JSONC project files as zero registrations through the same narrow rule as `discover`; confirmed writes into empty canonical destinations produce valid JSON, alternate-only OpenCode projects still receive no-write manual paste actions, and malformed or undecodable files continue to block without being overwritten. See [issue #67](https://github.com/AndreaBarghigiani/agent-workflows/issues/67).
