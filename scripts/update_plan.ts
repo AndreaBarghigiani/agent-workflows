@@ -74,11 +74,11 @@ import {
   renderMcpAdvisoryLines,
   unavailableMcpAdvisory,
   type McpAdvisory,
+  type McpAdvisoryInput,
 } from './lib/mcp_advisory.ts';
 export type { McpAdvisory, McpHarnessFinding } from './lib/mcp_advisory.ts';
 import {
   expected_instructions,
-  parse_routing,
   setup_preflight,
 } from './setup_memory.ts';
 import {
@@ -355,13 +355,11 @@ export interface PlanOptions {
   target?: string | null;
   /** Test seam replacing `runPlanGit`, like `install`'s `runGitImpl`. */
   runGitImpl?: (root: string, args: string[]) => GitResult;
-  env?: Record<string, string | undefined>;
-  home?: string;
-  platform?: string;
-  mcpAdvisoryImpl?: () => McpAdvisory;
-  codexSystemConfigPath?: string;
-  codexManagedConfigPath?: string;
-  claudeManagedSettingsPath?: string;
+  /** Test seam: the machine the advisory MCP section inspects. */
+  machine?: Pick<
+    McpAdvisoryInput,
+    'env' | 'home' | 'platform' | 'codexSystemDir'
+  >;
 }
 
 interface LibraryState {
@@ -1182,9 +1180,7 @@ function inspectionFallbackDocument(
       edits: [],
     },
     follow_ups: [],
-    mcp: unavailableMcpAdvisory(
-      'the plan inspection stopped before the machine inventory could run',
-    ),
+    mcp: unavailableMcpAdvisory('the plan stopped before this check'),
   };
 }
 
@@ -1272,7 +1268,6 @@ interface PlanState {
   oldPin: string | null;
   pins: PlanDocument['pins'];
   memoryChoice: string | null;
-  memoryChoiceUnreadable: boolean;
   t3Choice: 'enabled' | 'declined' | null;
   t3Enabled: boolean;
   decisions: PlanDecision[];
@@ -1296,14 +1291,7 @@ interface PlanState {
   cutover: PlanFollowUp | null;
   command: string;
   checkCommand: string;
-  env: Record<string, string | undefined> | undefined;
-  home: string | undefined;
-  platform: string | undefined;
-  mcpAdvisoryImpl: (() => McpAdvisory) | undefined;
-  codexSystemConfigPath: string | undefined;
-  codexManagedConfigPath: string | undefined;
-  claudeManagedSettingsPath: string | undefined;
-  mcp: McpAdvisory | null;
+  machine: PlanOptions['machine'];
 }
 
 function missingObjectsStop(state: PlanState, sha: string | null): void {
@@ -1585,7 +1573,6 @@ function phaseCapabilities(state: PlanState): void {
   try {
     state.memoryChoice = read_capabilities(state.project);
   } catch (error) {
-    state.memoryChoiceUnreadable = true;
     state.stops.push({
       code: 'capabilities',
       message: (error as Error).message,
@@ -2928,7 +2915,6 @@ function initialPlanState(
     oldPin: null,
     pins: { old: null, new: null, old_name: null, new_name: null },
     memoryChoice: null,
-    memoryChoiceUnreadable: false,
     t3Choice: null,
     t3Enabled: false,
     decisions: [],
@@ -2948,14 +2934,7 @@ function initialPlanState(
     cutover: null,
     command: '',
     checkCommand: '',
-    env: options.env,
-    home: options.home,
-    platform: options.platform,
-    mcpAdvisoryImpl: options.mcpAdvisoryImpl,
-    codexSystemConfigPath: options.codexSystemConfigPath,
-    codexManagedConfigPath: options.codexManagedConfigPath,
-    claudeManagedSettingsPath: options.claudeManagedSettingsPath,
-    mcp: null,
+    machine: options.machine,
   };
 }
 
@@ -2972,25 +2951,18 @@ function runPlanPhases(state: PlanState): void {
   phaseFollowUps(state);
 }
 
+/** The advisory section; a failure in it never affects the plan. */
 function mcpAdvisoryFor(state: PlanState): McpAdvisory {
-  if (state.mcp !== null) return state.mcp;
   try {
-    state.mcp = state.mcpAdvisoryImpl?.() ?? buildMcpAdvisory({
-      project: state.project,
+    return buildMcpAdvisory({
+      ...state.machine,
+      root: state.project,
       memoryChoice: state.memoryChoice,
-      memoryChoiceUnreadable: state.memoryChoiceUnreadable,
       t3Choice: state.t3Choice,
-      env: state.env,
-      home: state.home,
-      platform: state.platform,
-      codexSystemConfigPath: state.codexSystemConfigPath,
-      codexManagedConfigPath: state.codexManagedConfigPath,
-      claudeManagedSettingsPath: state.claudeManagedSettingsPath,
     });
   } catch {
-    state.mcp = unavailableMcpAdvisory('an unexpected inspection failure occurred');
+    return unavailableMcpAdvisory('the inspection failed');
   }
-  return state.mcp;
 }
 
 function documentFromState(state: PlanState): PlanDocument {
@@ -3033,7 +3005,7 @@ function finishPlan(state: PlanState): PlanDocument {
 export function renderText(document: PlanDocument): string {
   const lines: string[] = [
     `status: ${document.status}`,
-    `mcp findings: ${document.mcp.finding_count} to review, ${document.mcp.unknown_count} unknown (this machine only)`,
+    `mcp findings: ${document.mcp.finding_count} to review, ${document.mcp.unknown_count} unknown (${document.mcp.scope})`,
   ];
   for (const stop of document.stops) {
     lines.push(`stop [${stop.code}]: ${stop.message}`);

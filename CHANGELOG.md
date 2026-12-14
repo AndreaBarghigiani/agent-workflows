@@ -11,7 +11,7 @@ numbering restarts here.
 
 ### Added
 
-- `update plan` now carries a read-only advisory MCP findings section in text and JSON: it reports missing or invalid MCP requirement manifests and conservative per-harness Basic Memory registration state for this machine only, with separate review and unknown counts. The section is redacted, never probes live access and never changes the plan's exit code; the update procedure tells agents to present it, including a zero count. See [issue #53](https://github.com/AndreaBarghigiani/agent-workflows/issues/53).
+- `update plan` now reports MCP findings for this machine, in text and JSON: registered servers without `.agents/mcp-requirements.json`, client files it could not read, and whether each detected harness has a Basic Memory entry. The findings never change the exit code, and the update procedure tells agents to present them even when there are none. See [issue #53](https://github.com/AndreaBarghigiani/agent-workflows/issues/53).
 
 ### Fixed
 

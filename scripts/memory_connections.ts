@@ -2596,15 +2596,8 @@ function claudeShadowing(
   return [failures, warnings];
 }
 
-export interface ClaudeApprovalLayerData {
-  scope: string;
-  appliesUntrusted: boolean;
-  data: unknown;
-}
-
 /**
- * Recorded approval state for a project .mcp.json server from already
- * loaded layer data.
+ * Recorded approval state for a project .mcp.json server.
  *
  * Returns ('disabled' | 'approved' | 'committed' | 'pending', detail).
  * A `disabledMcpjsonServers` entry in any settings file rejects the server
@@ -2615,28 +2608,41 @@ export interface ClaudeApprovalLayerData {
  * project settings only once the workspace is trusted ('committed' reports
  * that caveat instead of counting as approval).
  */
-export function claudeApprovalFromLayers(
+function claudeApproval(
+  root: string,
   name: string,
+  home: string,
   record: Dict,
-  layers: ClaudeApprovalLayerData[],
   warnings: string[],
 ): [string, string] {
   const disabled: string[] = [];
   const committedDisabled: string[] = [];
   const enabled: string[] = [];
   const committed: string[] = [];
-  for (const layer of layers) {
-    if (!isDict(layer.data)) continue;
-    const denied = dictGetOr(layer.data, 'disabledMcpjsonServers', []);
-    if (Array.isArray(denied) && pyContains(denied, name)) {
-      (layer.appliesUntrusted ? disabled : committedDisabled).push(layer.scope);
+  for (const [path, scope, appliesUntrusted] of claudeSettingsLayers(
+    root,
+    home,
+  )) {
+    if (!isFile(path)) continue;
+    let data: unknown;
+    try {
+      data = jsonLoads(readText(path));
+    } catch (error) {
+      if (!isValueOrOSError(error)) throw error;
+      warnings.push(`${scope} is unreadable; approval state unverified`);
+      continue;
     }
-    const granted = dictGetOr(layer.data, 'enabledMcpjsonServers', []);
+    if (!isDict(data)) continue;
+    const denied = dictGetOr(data, 'disabledMcpjsonServers', []);
+    if (Array.isArray(denied) && pyContains(denied, name)) {
+      (appliesUntrusted ? disabled : committedDisabled).push(scope);
+    }
+    const granted = dictGetOr(data, 'enabledMcpjsonServers', []);
     if (
       (Array.isArray(granted) && pyContains(granted, name)) ||
-      dictGet(layer.data, 'enableAllProjectMcpServers') === true
+      dictGet(data, 'enableAllProjectMcpServers') === true
     ) {
-      (layer.appliesUntrusted ? enabled : committed).push(layer.scope);
+      (appliesUntrusted ? enabled : committed).push(scope);
     }
   }
   let recorded = dictGetOr(record, 'disabledMcpjsonServers', []);
@@ -2667,31 +2673,32 @@ export function claudeApprovalFromLayers(
   return ['pending', ''];
 }
 
-/** Load the inspectable Claude approval layers and apply the shared rules. */
-function claudeApproval(
+/**
+ * Recorded approval of one project `.mcp.json` server for read-only
+ * reports: `claudeApproval`'s state, or 'unverified' when a settings layer
+ * could not be read.
+ */
+export function claudeProjectApproval(
   root: string,
   name: string,
   home: string,
-  record: Dict,
-  warnings: string[],
-): [string, string] {
-  const layers: ClaudeApprovalLayerData[] = [];
-  for (const [path, scope, appliesUntrusted] of claudeSettingsLayers(
-    root,
-    home,
-  )) {
-    if (!isFile(path)) continue;
+): string {
+  const path = join(home, '.claude.json');
+  let record: Dict = {};
+  if (isFile(path)) {
     let data: unknown;
     try {
       data = jsonLoads(readText(path));
-    } catch (error) {
-      if (!isValueOrOSError(error)) throw error;
-      warnings.push(`${scope} is unreadable; approval state unverified`);
-      continue;
+    } catch {
+      return 'unverified';
     }
-    layers.push({ scope, appliesUntrusted, data });
+    const projects = isDict(data) ? dictGet(data, 'projects') : undefined;
+    const found = isDict(projects) ? dictGet(projects, root) : undefined;
+    if (isDict(found)) record = found;
   }
-  return claudeApprovalFromLayers(name, record, layers, warnings);
+  const warnings: string[] = [];
+  const [status] = claudeApproval(root, name, home, record, warnings);
+  return warnings.length ? 'unverified' : status;
 }
 
 /**
