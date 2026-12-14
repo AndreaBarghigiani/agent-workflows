@@ -40,6 +40,7 @@ import {
 } from './vendor/smol-toml/index.js';
 import { atomicWrite } from './lib/atomic.ts';
 import { runGit } from './lib/git.ts';
+import { claudeProjectRecordRoot } from './lib/claude_worktree.ts';
 import { pyJson } from './lib/pyjson.ts';
 import {
   jsonLoadsError,
@@ -937,6 +938,10 @@ export const DEFAULT_RECONCILE =
 export let OPENCODE_ETC = '/etc/opencode';
 export let CLAUDE_MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
 export const CLAUDE_LOCAL_SETTINGS = '.claude/settings.local.json';
+const CLAUDE_MAIN_LOCAL_SETTINGS =
+  "the main checkout's .claude/settings.local.json";
+const CLAUDE_WORKTREE_LOCAL_SETTINGS =
+  "the worktree's .claude/settings.local.json";
 export const CLAUDE_AUTO_MEMORY_ENV = 'CLAUDE_CODE_DISABLE_AUTO_MEMORY';
 
 /** Test seam: `mock.patch.object(connections, 'OPENCODE_ETC', path)`. */
@@ -2157,10 +2162,12 @@ export function parseJsonc(text: string): unknown {
  * (path, scope, rejection_applies_untrusted).
  *
  * The boolean marks sources whose rejections apply without workspace trust:
- * user, managed and untracked local settings. Committed project settings wait
- * for trust, and Claude Code 2.1.207 and later also wait for trust before
- * applying approvals from `.claude/settings.local.json`; `claudeApproval`
- * owns that approval rule. Runtime-only sources (`--settings`,
+ * user, managed and untracked local settings. A linked worktree has two
+ * local files outside Windows: the main checkout's file first, then the
+ * worktree's own. Each keeps its own tracked state. Committed project
+ * settings wait for trust, and Claude Code 2.1.207 and later also wait for
+ * trust before applying approvals from `.claude/settings.local.json`;
+ * `claudeApproval` owns that approval rule. Runtime-only sources (`--settings`,
  * `--setting-sources`, permission modes) cannot be inspected and are
  * documented as a limitation.
  */
@@ -2169,15 +2176,30 @@ export function claudeSettingsLayers(
   home: string,
 ): [string, string, boolean][] {
   const configDir = process.env.CLAUDE_CONFIG_DIR || join(home, '.claude');
-  const [tracked] = gitConnectionState(root, CLAUDE_LOCAL_SETTINGS);
+  const worktreeRoot = resolvePath(root);
+  const recordRoot = claudeProjectRecordRoot(root);
+  // Claude reads no local settings inside a bare `project.git`.
+  const linked =
+    recordRoot !== worktreeRoot &&
+    process.platform !== 'win32' &&
+    existsSync(join(recordRoot, '.git'));
+  const localLayer = (
+    checkoutRoot: string,
+    scope: string,
+  ): [string, string, boolean] => {
+    const [tracked] = gitConnectionState(checkoutRoot, CLAUDE_LOCAL_SETTINGS);
+    return [join(checkoutRoot, CLAUDE_LOCAL_SETTINGS), scope, !tracked];
+  };
+  const localLayers = linked
+    ? [
+        localLayer(recordRoot, CLAUDE_MAIN_LOCAL_SETTINGS),
+        localLayer(worktreeRoot, CLAUDE_WORKTREE_LOCAL_SETTINGS),
+      ]
+    : [localLayer(worktreeRoot, CLAUDE_LOCAL_SETTINGS)];
   return [
     [join(configDir, 'settings.json'), '~/.claude/settings.json', true],
     [CLAUDE_MANAGED_SETTINGS, CLAUDE_MANAGED_SETTINGS, true],
-    [
-      join(root, CLAUDE_LOCAL_SETTINGS),
-      CLAUDE_LOCAL_SETTINGS,
-      !tracked,
-    ],
+    ...localLayers,
     [join(root, '.claude/settings.json'), '.claude/settings.json', false],
   ];
 }
@@ -2186,7 +2208,8 @@ export function claudeSettingsLayers(
 //
 // The settings key and its layers are documented in the Claude Code
 // settings reference; precedence is managed > `--settings` > local >
-// committed project > user, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
+// committed project > user. In a linked worktree the main checkout's local
+// file outranks the worktree's own local file. `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
 // overrides the key for a session in either direction.
 
 /** Edit the target member in a previously validated JSON object. */
@@ -2327,14 +2350,15 @@ export interface ClaudeAutoMemoryReport {
   /** The `autoMemoryEnabled` equivalent of a documented env value. */
   envValue: boolean | undefined;
   envUnrecognized: boolean;
-  /** managed, local, committed project and user, highest precedence first. */
+  /** Managed, local, committed project and user, highest precedence first. */
   layers: ClaudeAutoMemoryLayer[];
 }
 
 /**
  * Inspect `autoMemoryEnabled` across the accessible Claude settings
  * layers plus the session env var, in documented precedence order —
- * managed > local > committed project > user — with the env override
+ * managed > main local > worktree local > committed project > user in a
+ * linked worktree — with the env override
  * evaluated above them all. Reuses `claudeSettingsLayers` for the layer
  * discovery; `--settings` and `--setting-sources` stay runtime-only and
  * uninspectable (reported by `claudeAutoMemoryWarnings`).
@@ -2346,9 +2370,11 @@ export function inspectClaudeAutoMemory(
   const homeDir = home ?? homedir();
   const precedence = new Map<string, number>([
     [CLAUDE_MANAGED_SETTINGS, 0],
+    [CLAUDE_MAIN_LOCAL_SETTINGS, 1],
     [CLAUDE_LOCAL_SETTINGS, 1],
-    ['.claude/settings.json', 2],
-    ['~/.claude/settings.json', 3],
+    [CLAUDE_WORKTREE_LOCAL_SETTINGS, 2],
+    ['.claude/settings.json', 3],
+    ['~/.claude/settings.json', 4],
   ]);
   const layers: ClaudeAutoMemoryLayer[] = [];
   for (const [path, scope] of claudeSettingsLayers(root, homeDir)) {
@@ -2420,6 +2446,10 @@ export function claudeAutoMemoryWarnings(
   optedIn: boolean,
 ): string[] {
   const warnings: string[] = [];
+  const mainLocal = report.layers.find(
+    (layer) => layer.scope === CLAUDE_MAIN_LOCAL_SETTINGS,
+  );
+  const mainKeepsItOn = mainLocal?.status === 'set' && mainLocal.value !== false;
   if (!optedIn && claudeAutoMemoryEffective(report) !== false) {
     const effective =
       report.envValue !== undefined ||
@@ -2429,11 +2459,15 @@ export function claudeAutoMemoryWarnings(
     warnings.push(
       'Claude Code auto memory is on for this checkout' +
         ` (\`autoMemoryEnabled\` is ${effective}); it competes with the` +
-        ' configured Basic Memory routing. To turn it off for this' +
-        ' checkout only, opt in with' +
-        ' `setup_memory --project . --claude-skills' +
-        ' --claude-auto-memory off` — recorded in' +
-        ' .agents/memory/config.toml. The interactive /memory toggle' +
+        ' configured Basic Memory routing. ' +
+        (mainKeepsItOn
+          ? `To turn it off, change ${CLAUDE_MAIN_LOCAL_SETTINGS}: its` +
+            " value overrides the worktree's"
+          : 'To turn it off for this checkout only, opt in with' +
+            ' `setup_memory --project . --claude-skills' +
+            ' --claude-auto-memory off` — recorded in' +
+            ' .agents/memory/config.toml') +
+        '. The interactive /memory toggle' +
         ' writes ~/.claude/settings.json and disables it in every' +
         ' project',
     );
@@ -2448,8 +2482,7 @@ export function claudeAutoMemoryWarnings(
     warnings.push(
       `${CLAUDE_AUTO_MEMORY_ENV}=${pyRepr(report.envRaw ?? '')} keeps` +
         ' auto memory enabled for sessions in this environment; it' +
-        ` overrides \`autoMemoryEnabled: false\` in` +
-        ` ${CLAUDE_LOCAL_SETTINGS}`,
+        ' overrides `autoMemoryEnabled: false` in the local settings files',
     );
   } else if (report.envValue === false) {
     warnings.push(
@@ -2465,24 +2498,68 @@ export function claudeAutoMemoryWarnings(
     if (managed.status === 'unreadable') {
       warnings.push(
         `managed settings (${managed.scope}) cannot be inspected; a` +
-          ' managed `autoMemoryEnabled` value overrides' +
-          ` ${CLAUDE_LOCAL_SETTINGS}`,
+          ' managed `autoMemoryEnabled` value overrides the local settings files',
       );
     } else if (managed.status === 'set') {
       warnings.push(
         `managed settings (${managed.scope}) sets \`autoMemoryEnabled\`` +
-          ` to ${pyRepr(managed.value)}; it overrides` +
-          ` ${CLAUDE_LOCAL_SETTINGS}` +
+          ` to ${pyRepr(managed.value)}; it overrides the local settings files` +
           (managed.value === true ? ' — auto memory stays enabled' : ''),
       );
     }
   }
+  const worktreeLocal = report.layers.find(
+    (layer) => layer.scope === CLAUDE_WORKTREE_LOCAL_SETTINGS,
+  );
+  if (mainLocal?.status === 'unreadable') {
+    warnings.push(
+      `${CLAUDE_MAIN_LOCAL_SETTINGS} cannot be read; an` +
+        ' `autoMemoryEnabled` value there overrides the worktree\'s',
+    );
+  } else if (
+    mainLocal?.status === 'set' &&
+    ((optedIn && mainKeepsItOn) ||
+      (worktreeLocal?.status === 'set' &&
+        !pyEq(mainLocal.value, worktreeLocal.value)))
+  ) {
+    warnings.push(
+      `${CLAUDE_MAIN_LOCAL_SETTINGS} sets \`autoMemoryEnabled\` to` +
+        ` ${pyRepr(mainLocal.value)}; it overrides` +
+        ` ${CLAUDE_WORKTREE_LOCAL_SETTINGS}`,
+    );
+  }
   warnings.push(
     'runtime-only sources (`--settings`, `--setting-sources`) can set' +
-      ` \`autoMemoryEnabled\` above ${CLAUDE_LOCAL_SETTINGS} and cannot` +
+      ' `autoMemoryEnabled` above the local settings files and cannot' +
       ' be inspected',
   );
   return warnings;
+}
+
+/**
+ * Claude's effective project record and the trust evidence for a checkout.
+ * Local entries and recorded choices come only from the record Claude uses;
+ * workspace trust may be recorded under either the main checkout or the
+ * worktree path.
+ */
+function claudeRecordState(
+  root: string,
+  data: unknown,
+): { record: Dict; trusted: boolean } {
+  const projects = isDict(data) ? dictGet(data, 'projects') : undefined;
+  if (!isDict(projects)) return { record: {}, trusted: false };
+  const found = dictGet(projects, claudeProjectRecordRoot(root));
+  const record: Dict = isDict(found) ? found : {};
+  const worktreeKeys = [...new Set([resolvePath(root), resolve(root)])];
+  const trusted = [
+    record,
+    ...worktreeKeys.map((key) => dictGet(projects, key)),
+  ].some(
+    (candidate) =>
+      isDict(candidate) &&
+      dictGet(candidate, 'hasTrustDialogAccepted') === true,
+  );
+  return { record, trusted };
 }
 
 /** Local-scope shadowing, user-scope duplicates and approval state. */
@@ -2495,7 +2572,6 @@ function claudeShadowing(
   const failures: string[] = [];
   const warnings: string[] = [];
   const path = join(home, '.claude.json');
-  let record: Dict = new Map<string, unknown>();
   let data: unknown = null;
   if (isFile(path)) {
     try {
@@ -2508,16 +2584,14 @@ function claudeShadowing(
           ' user-scope shadowing unverified',
       );
     }
-    if (isDict(data)) {
-      const projects = dictGetOr(data, 'projects', {});
-      const found = isDict(projects) ? dictGetOr(projects, root, {}) : {};
-      record = isDict(found) ? found : new Map<string, unknown>();
-    } else if (data !== null && data !== undefined) {
+    if (!isDict(data) && data !== null && data !== undefined) {
       warnings.push(
         '~/.claude.json has an unexpected shape;' + ' shadowing unverified',
       );
     }
   }
+  const recordState = claudeRecordState(root, data);
+  const record = recordState.record;
   const servers = dictGetOr(record, 'mcpServers', {});
   const entry = isDict(servers) ? dictGet(servers, name) : undefined;
   if (isDict(entry)) {
@@ -2570,7 +2644,14 @@ function claudeShadowing(
       );
     }
   }
-  const [status, detail] = claudeApproval(root, name, home, record, warnings);
+  const [status, detail] = claudeApproval(
+    root,
+    name,
+    home,
+    record,
+    warnings,
+    recordState.trusted,
+  );
   if (status === 'disabled') {
     failures.push(
       `Claude Code records \`${name}\` in disabledMcpjsonServers` +
@@ -2606,14 +2687,12 @@ function claudeShadowing(
  * A `disabledMcpjsonServers` entry rejects the server in every permission
  * mode once its settings layer applies. User, managed and untracked
  * local-settings rejections apply before trust; committed project-settings
- * rejections apply after trust. Approvals count from the sources that apply
- * without workspace trust — user and managed settings and the recorded
- * interactive choice in `~/.claude.json` (`--settings` is not inspectable
- * here). Claude
- * Code 2.1.207 and later apply `.claude/settings.local.json` approvals only
- * after trust, and committed project settings apply only once the workspace
- * is trusted; 'committed' reports that caveat instead of counting as
- * approval.
+ * rejections apply after trust. In a linked worktree either local file can
+ * approve after trust, and a rejection in either wins. Only user and managed
+ * approvals count without trust (`--settings` is not inspectable here).
+ * Approvals in local settings (since Claude Code 2.1.207), committed project
+ * settings and the `~/.claude.json` record wait for it; 'committed' reports
+ * that caveat instead of counting as approval.
  */
 function claudeApproval(
   root: string,
@@ -2621,12 +2700,12 @@ function claudeApproval(
   home: string,
   record: Dict,
   warnings: string[],
+  trusted: boolean,
 ): [string, string] {
   const disabled: string[] = [];
   const trustGatedDisabled: string[] = [];
   const enabled: string[] = [];
   const trustGated: string[] = [];
-  const trusted = dictGet(record, 'hasTrustDialogAccepted') === true;
   for (const [path, scope, rejectionAppliesUntrusted] of claudeSettingsLayers(
     root,
     home,
@@ -2651,7 +2730,8 @@ function claudeApproval(
       dictGet(data, 'enableAllProjectMcpServers') === true
     ) {
       const appliesBeforeTrust =
-        rejectionAppliesUntrusted && scope !== CLAUDE_LOCAL_SETTINGS;
+        scope === '~/.claude/settings.json' ||
+        scope === CLAUDE_MANAGED_SETTINGS;
       (appliesBeforeTrust ? enabled : trustGated).push(scope);
     }
   }
@@ -2661,7 +2741,7 @@ function claudeApproval(
   }
   recorded = dictGetOr(record, 'enabledMcpjsonServers', []);
   if (Array.isArray(recorded) && pyContains(recorded, name)) {
-    enabled.push('~/.claude.json project record');
+    trustGated.push('~/.claude.json project record');
   }
   if (trustGatedDisabled.length && !trusted) {
     warnings.push(
@@ -2705,14 +2785,12 @@ export function claudeEntryState(
   } catch {
     return 'unverified';
   }
-  const projects = isDict(data) ? dictGet(data, 'projects') : undefined;
-  const found = isDict(projects) ? dictGet(projects, root) : undefined;
-  const record: Dict = isDict(found) ? found : {};
+  const { record, trusted } = claudeRecordState(root, data);
   const off = dictGet(record, 'disabledMcpServers');
   if (Array.isArray(off) && pyContains(off, name)) return 'off';
   if (!projectEntry) return 'approved';
   const warnings: string[] = [];
-  const [status] = claudeApproval(root, name, home, record, warnings);
+  const [status] = claudeApproval(root, name, home, record, warnings, trusted);
   if (warnings.length) return 'unverified';
   return status;
 }

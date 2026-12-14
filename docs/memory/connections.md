@@ -126,14 +126,10 @@ authorized procedure in the
    tracked file's consumer-owned entry instead of writing it, and refuses a
    conflicting same-name entry.
 5. **Approvals, per client.** Claude Code approves a project `.mcp.json`
-   server through `enabledMcpjsonServers` or `enableAllProjectMcpServers` in
-   user or managed settings, or through a one-time interactive prompt
-   (recorded in `~/.claude.json`). In Claude Code 2.1.207 and later,
-   untracked `.claude/settings.local.json` approvals apply once the workspace
-   is trusted, as do committed `.claude/settings.json` entries. A
-   `disabledMcpjsonServers` rejection in user, managed or untracked local
-   settings applies before trust; a committed project-settings rejection
-   applies once the workspace is trusted.
+   server through a settings file or a one-time interactive prompt. Most
+   approvals count only once the workspace is trusted, and linked worktrees
+   share them with the main checkout: see
+   [which approvals count](../claude.md#review-the-connection-scope).
    Non-interactive `claude -p` and Agent SDK sessions with the projectSettings source enabled load project servers
    without the interactive prompt according to upstream; this is unverified
    here. Approval is warning-only: verify effective tools in both T3/SDK
@@ -252,11 +248,13 @@ configuration.
 | Devin | — | no generated file; T3 ACP exposure is only one possible source, so a missing T3 registration means unknown | — | — |
 | Grok / others | — | generic client steps until integrated | — | — |
 
-Shadowing detection inspects `~/.claude.json` (this path's local scope and
-the user scope), the accessible Claude settings files
+Shadowing detection inspects `~/.claude.json` (the effective checkout
+record's local scope and the user scope), the accessible Claude settings files
 (`~/.claude/settings.json`, managed settings, `.claude/settings.local.json`
 and committed `.claude/settings.json` — `--settings`, `--setting-sources`
-and permission modes are runtime-only and documented here as uninspectable),
+and permission modes are runtime-only and documented here as uninspectable).
+In a linked worktree outside Windows, both the main checkout's and the
+worktree's local settings files are inspected. Detection also reads
 `$CODEX_HOME/config.toml` or `~/.codex/config.toml` (trust, including the
 main-checkout fallback for linked worktrees, and the user layer's
 field-level contributions), and these accessible OpenCode layers:

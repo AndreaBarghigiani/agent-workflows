@@ -205,9 +205,10 @@ JetBrains and Zed are always `unknown` because the toolkit reads none of their
 configuration. Devin is too: it may import Claude's files, but the toolkit
 can't verify that it does.
 
-A Claude entry is also `unknown` when `CLAUDE_CONFIG_DIR` is set, and in a
-linked Git worktree: Claude keeps that worktree's approvals and `/mcp` choices
-under the main checkout, which the toolkit doesn't read.
+A Claude entry is also `unknown` when `CLAUDE_CONFIG_DIR` is set. In a linked
+Git worktree, the toolkit reads Claude's entries, approvals and `/mcp` choices
+where Claude keeps them: under the main checkout. See
+[the Claude guide](claude.md#review-the-connection-scope).
 
 `finding_count` counts what the owner can act on: a manifest notice, an
 unreadable file, a memory choice or server name that can't be read, or an

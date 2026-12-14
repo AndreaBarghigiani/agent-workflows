@@ -22,7 +22,6 @@ import {
   codexTrusted,
   tomlLoads,
 } from '../memory_connections.ts';
-import { runGit } from './git.ts';
 import { readText } from './pyio.ts';
 
 type Dict = Record<string, unknown> | Map<string, unknown>;
@@ -172,21 +171,6 @@ function memoryServer(root: string): { server: string } | { problem: string } {
     : { problem: 'the configured memory server name is not a plain name' };
 }
 
-/**
- * Claude keeps a linked worktree's switch-offs, approvals and local entries
- * under the main checkout, where the inventory doesn't look.
- */
-function isLinkedWorktree(root: string): boolean {
-  const { status, stdout } = runGit(root, [
-    'rev-parse',
-    '--path-format=absolute',
-    '--git-dir',
-    '--git-common-dir',
-  ]);
-  const [gitDir, commonDir] = stdout.trim().split('\n');
-  return status === 0 && gitDir !== commonDir;
-}
-
 interface HarnessContext {
   root: string;
   home: string;
@@ -267,13 +251,6 @@ function classifyHarness(
       'unknown',
       'an entry was found, but CLAUDE_CONFIG_DIR changes which files Claude' +
         ' reads',
-    );
-  }
-  if (client === 'claude' && isLinkedWorktree(context.root)) {
-    return row(
-      'unknown',
-      'an entry was found, but this is a linked worktree and the settings' +
-        " Claude keeps under the main checkout weren't read",
     );
   }
   if (matches.every((entry) => context.t3Sources.has(entry.source))) {

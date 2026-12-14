@@ -187,16 +187,31 @@ this checkout boundary.
 For an opted-in consumer (routing `[connection] clients` includes `claude`),
 the helpers generate the project-scope entry instead: a git-ignored root
 `.mcp.json` with an `mcpServers.<name>` HTTP entry rendered from the machine
-profile — `Bearer ${VAR}` placeholder, never a value. A local-scope entry for
-the checkout path or a `disabledMcpjsonServers` record in an applicable
-settings file shadows or disables it and is reported, never edited. Approval
-comes from `enabledMcpjsonServers` or `enableAllProjectMcpServers` in user or managed
-settings, or from a one-time interactive prompt recorded per checkout in
-`~/.claude.json`. In Claude Code 2.1.207 and later, approvals in untracked
-`.claude/settings.local.json` apply only once the workspace is trusted, just
-like committed `.claude/settings.json` entries. An untracked local-settings
-rejection in `disabledMcpjsonServers` still applies before trust, while a
-committed settings rejection applies once the workspace is trusted. A pending approval
+profile — `Bearer ${VAR}` placeholder, never a value. A local-scope entry in
+the checkout's project record or a `disabledMcpjsonServers` record in an applicable
+settings file shadows or disables it and is reported, never edited.
+
+Approval comes from `enabledMcpjsonServers` or `enableAllProjectMcpServers`
+in a settings file, or from a one-time interactive prompt. When it counts:
+
+| Source | Approval | Rejection (`disabledMcpjsonServers`) |
+| --- | --- | --- |
+| User or managed settings | Straight away | Straight away |
+| `.claude/settings.local.json`, untracked | Once the workspace is trusted (Claude Code 2.1.207 and later) | Straight away |
+| `.claude/settings.json`, or a tracked local file | Once the workspace is trusted | Once the workspace is trusted |
+| A prompt answer recorded in `~/.claude.json` | Once the workspace is trusted | Straight away |
+
+In a linked worktree, checked with Claude Code 2.1.346 on macOS:
+
+- Local entries, `/mcp` switch-offs and recorded prompt answers come only from
+  the main checkout's record in `~/.claude.json`.
+- Trust recorded for the main checkout or for the worktree is enough.
+- Claude reads the main checkout's `.claude/settings.local.json` and the
+  worktree's. An approval in either counts, and a rejection in either wins.
+- Two exceptions use only the worktree's file: a bare repository such as
+  `project.git`, and Windows, according to Claude's documentation.
+
+A pending approval
 is reported as a warning, not a hard blocker: `claude -p` and Agent SDK
 sessions with the projectSettings source enabled load project `.mcp.json`
 servers without the interactive prompt according to upstream.
@@ -265,6 +280,8 @@ managed (`/etc/claude-code/managed-settings.json`), `--settings` /
 `--setting-sources` runtime sources, untracked `.claude/settings.local.json`,
 committed `.claude/settings.json`, then user `~/.claude/settings.json`
 (`$CLAUDE_CONFIG_DIR`, when set, relocates the user file only).
+In a linked worktree outside Windows, the main checkout's local file ranks
+directly above the worktree's own local file.
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY` overrides the key
 for a session in either direction — `1`/`true`/`yes`/`on` disables auto
 memory, `0`/`false`/`no`/`off` enables it — so a host can keep it off
@@ -283,7 +300,8 @@ the choice as `[claude] auto_memory = "off"` in the reviewed routing
 without the flag — the plan notes the recorded opt-in instead — and it
 merges `autoMemoryEnabled: false` into the untracked
 `.claude/settings.local.json`, preserving unrelated keys and JSON
-formatting. It refuses, before any write, when the file is tracked (untrack
+formatting. In a linked worktree this write still uses the worktree's own
+local file. It refuses, before any write, when the file is tracked (untrack
 it and keep it ignored; the helper adds no ignore entry), when its JSON is
 unparseable or not an object, and when it already sets
 `autoMemoryEnabled: true` — an explicit owner choice it never overrides. The
@@ -292,13 +310,15 @@ merge affects only the setting. Existing notes stay under
 owner's to do.
 
 `--check` is read-only and reports the effective setting across the
-inspectable layers. An opted-in consumer whose local file no longer carries
-`autoMemoryEnabled: false` fails with a repair command; a higher-precedence
-source that wins — a managed `autoMemoryEnabled` value, a recognized env
-override — is a warning naming the winner, and runtime-only sources plus
-unreadable managed settings are flagged as uninspectable rather than
-assumed. A consumer that never opted in gets an exit-0 warning that auto
-memory is on together with the opt-in command. An unrecognized
+inspectable layers. In a linked worktree it warns when the main checkout's
+local file overrides the worktree's or can't be read. An opted-in consumer whose
+own local file no longer carries `autoMemoryEnabled: false` fails with a
+repair command. A higher-precedence source that wins — a managed
+`autoMemoryEnabled` value or a recognized env override — is a warning naming
+the winner, and runtime-only sources plus unreadable managed settings are
+flagged as uninspectable rather than assumed. A consumer that never opted in
+gets an exit-0 warning that auto memory is on together with the opt-in
+command. An unrecognized
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY` value is reported, not guessed.
 
 Anthropic documents the setting, its precedence, and the environment

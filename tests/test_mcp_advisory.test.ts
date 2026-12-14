@@ -401,7 +401,7 @@ describe('McpAdvisoryTests', () => {
     assert.match(advisory.manifest.notice ?? '', /configure-mcp/);
   });
 
-  test('a linked worktree leaves a Claude entry unknown', () => {
+  test('a linked worktree reads the main checkout record', () => {
     const git = (...args: string[]) =>
       assert.equal(spawnSync('git', ['-C', root, ...args]).status, 0);
     git('-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit',
@@ -415,7 +415,7 @@ describe('McpAdvisoryTests', () => {
     memory('enabled');
     const claude = row(build(), 'claude');
     assert.equal(claude.status, 'unknown');
-    assert.match(claude.reason, /linked worktree/);
+    assert.match(claude.reason, /switched off/);
   });
 
   test('an entry in one T3 instance does not register Antigravity', () => {
