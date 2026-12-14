@@ -11,7 +11,7 @@ numbering restarts here.
 
 ### Added
 
-- Memory-enabled consumers can record the owner-confirmed Basic Memory server release and confirmation date in the reviewed routing table `[server]`. `memory_preflight` uses that record when `--server-release` is absent, reports its source and date, and reports an explicit differing flag without changing the record. Setup and update preserve the value, generated routing instructions carry it for preflights in checkouts where local `config.toml` is absent, and the memory docs warn that the MCP handshake version is not the server release. A consumer pinned at v0.4.0 cannot read routing with the new table because that release validates top-level keys strictly; update the pin before recording it. See [issue #54](https://github.com/AndreaBarghigiani/agent-workflows/issues/54).
+- A project can record its Basic Memory server release and the date the owner confirmed it, in a `[server]` table in `.agents/memory/config.toml`. `memory_preflight` uses the record when `--server-release` is absent and names its source and date; a flag wins for that run, and a difference is reported. Setup also writes the record into the generated `.agents/memory/config.md`, which the preflight reads where `config.toml` is absent. Pins without this feature, including v0.4.0, refuse the new table: update the pin before recording the release. See [issue #54](https://github.com/AndreaBarghigiani/agent-workflows/issues/54).
 
 ### Fixed
 

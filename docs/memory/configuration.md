@@ -87,43 +87,33 @@ release = "1.0.0"
 confirmed_on = 2026-11-16
 ```
 
-`release` is the plain server version string and `confirmed_on` is the real
-calendar date on which the owner confirmed it. A TOML local date is preferred;
-a quoted `YYYY-MM-DD` string is accepted. The date is provenance, not a
-freshness check: an old date does not change the compatibility verdict. Both
-fields are required, and the table has no other keys. An invalid record is a
-reviewed-input error naming the field; it is never treated as an unknown
-server.
+Both fields are required. `release` is the plain version string.
+`confirmed_on` is the date the owner confirmed it, as a TOML date or a quoted
+`YYYY-MM-DD` string. It shows how old the record is and never changes the
+verdict. To add, change or remove the record, edit `config.toml` and rerun
+setup. Only the owner supplies the value: the version in the MCP handshake
+[is not the Basic Memory release](compatibility.md#server-release-identity).
 
-The version in the MCP handshake is not the Basic Memory server release.
-Agents must not fill in, replace, or infer this record from the handshake,
-tool list, project names, or a guess. Recording or changing it is an
-owner-reviewed edit to `config.toml`; no new setup flag or configuration file
-is needed.
+`memory_preflight` uses the record when `--server-release` is absent and says
+which file and date it came from. A flag wins for that run. If the two differ,
+apart from a leading `v`, the output reports both and leaves the record
+unchanged. A record that can't be read is reported with the reason, and the
+verdict is `unknown` unless a flag is given. Setup refuses it.
 
-Version compatibility: a library pinned at v0.4.0 validates routing strictly
-and refuses the unknown `[server]` table before setup or checks. Record it only
-after the consumer's pin includes this feature. Before rolling the library
-back to v0.4.0, remove the table; otherwise the older helper refuses the
-routing.
+**Other checkouts.** Git ignores `.agents/memory/` by default, so
+`config.toml` reaches another machine or a worktree only when the project
+shares it (`--share-config`). Setup also writes the release and date into the
+generated `.agents/memory/config.md`, and the preflight reads them there when
+`config.toml` is absent. That file travels when the project tracks it as
+`memory.routing_source`: after changing the record, run
+`t3_readiness --reconcile-routing-source` and commit the result. Setup with a
+`--portable` file that has no `[server]` table restores the record from
+`config.md` and says so. Where neither file travels, record the release again.
 
-`memory_preflight` uses this record when `--server-release` is absent. An
-explicit owner-supplied flag wins for that run, after normalizing an optional
-leading `v`; when the two differ the output reports both and leaves the
-record unchanged. With neither a record nor a flag, the release remains
-unknown.
-
-Setup regenerates the routing instructions when the record is added, changed
-or removed. When present, the generated `.agents/memory/config.md` carries the
-same release and date in human-readable text and in a helper-owned marker.
-Because `.agents/memory/` is ignored by default, `config.toml` reaches another
-machine or worktree only when the consumer deliberately shares configuration
-(`--share-config` or a reviewed ignore edit). The generated `config.md` can
-travel further when the consumer tracks it as `memory.routing_source`; where
-`config.toml` is absent, preflight reads the generated marker and portable
-setup input that omits `[server]` restores the record into the new local
-`config.toml`. If neither file travels, the record does not travel and must
-be recorded again after a fresh owner review.
+**Older pins.** v0.4.0, and any other pin without this feature, refuses a
+`config.toml` with a `[server]` table. Update the pin first, then record the
+release. To go back, see
+[the rollback steps](consumer-update.md#go-back).
 
 Once routing is configured, agents use those scopes without asking the user to
 choose a project again. Pass the project explicitly on scoped tools rather than

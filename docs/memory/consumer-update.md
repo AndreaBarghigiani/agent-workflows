@@ -70,11 +70,8 @@ Record these and keep them with the update handoff:
    node .agent-workflows/bin/agent-workflows.ts memory_preflight --project . --server-release 1.0.0
    ```
 
-   A flag wins over the record for that run. If they differ after normalizing
-   an optional leading `v`, the output reports both and leaves the record
-   unchanged. It prints a record of the pin, the memory choice, each skill's
-   source and ref, and the state of the generated instructions, followed by a
-   verdict.
+   It prints a record of the pin, the memory choice, each skill's source and
+   ref, and the state of the generated instructions, followed by a verdict.
 5. Run both `--check` commands, then the consumer's own required checks. With
    customized instructions, `setup_memory.ts --check` keeps failing until the
    file is reconciled; that is the existing protection, not a new fault.
@@ -88,17 +85,14 @@ Record these and keep them with the update handoff:
 
 Exit 1 is an error, such as an unreadable lock file, and is also a stop.
 
-The preflight reads local files only. It cannot discover the server's release.
-The version in the MCP handshake is not the Basic Memory server release, so
-never use it for the flag or record. Read the release on the service host;
-either record it in reviewed routing as described in
-[the configuration contract](configuration.md#recording-the-server-release) or
-pass it in for that run. The preflight accepts only the exact pairs in the
-[compatibility contract](compatibility.md): a newer release, even a patch
-release, is `unknown` until it is reviewed and added there. It trusts what
-`skills-lock.json` records; it does not read the skill files, the
-`.claude/skills` links or any client's tool list. It describes the state after
-the update, so it does not replace the record taken before it.
+The preflight reads local files only. It cannot discover the server's release,
+so read that on the service host, then
+[record it](configuration.md#recording-the-server-release) or pass it in. It
+accepts only the exact pairs in the [compatibility contract](compatibility.md):
+a newer release, even a patch release, is `unknown` until it is reviewed and
+added there. It trusts what `skills-lock.json` records; it does not read the
+skill files, the `.claude/skills` links or any client's tool list. It describes
+the state after the update, so it does not replace the record taken before it.
 
 ## After the files are right
 
@@ -117,10 +111,13 @@ reached, report memory as unverified, not as failed and not as working.
 
 ## Go back
 
-Use the commit recorded before the update. If routing carries a `[server]`
-record, remove that table before running a helper pinned at v0.4.0 or older:
-those releases validate top-level routing keys strictly and refuse it. The
-record is non-secret and can be recorded again after owner review.
+Use the commit recorded before the update.
+
+If `.agents/memory/config.toml` has a `[server]` table and the older pin
+doesn't support it (v0.4.0 and earlier don't), remove the table and run the
+current `setup_memory` before step 2. The older helpers refuse both the table
+and the generated instructions that mention the release. Note the value, so the
+owner can record it again later.
 
 1. Remove the upstream skills:
 

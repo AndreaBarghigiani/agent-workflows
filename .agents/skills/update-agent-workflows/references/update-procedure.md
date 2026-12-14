@@ -191,12 +191,9 @@ Follow-up results that still need the owner:
   of these commands.
 - `memory_preflight` reads local files only. Any nonzero exit is a stop to
   report with the printed reasons: `incompatible` (3), `unknown` (4) or an
-  error (1). Never treat `unknown` as a pass. Use a reviewed `[server]`
-  record when routing carries one; otherwise `--server-release` must be an
-  owner-confirmed value supplied for that run. A differing explicit flag wins
-  for that run, is reported, and does not edit the record. Never guess the
-  flag or fill the record from the MCP handshake: the handshake version is
-  not the Basic Memory server release. For a memory-enabled consumer, follow
+  error (1). Never treat `unknown` as a pass. Without a
+  [recorded release](../../../../docs/memory/configuration.md#recording-the-server-release),
+  ask the owner for `--server-release`. For a memory-enabled consumer, follow
   `docs/memory/consumer-update.md` in the library and record the previous
   pin, the installation flags, any server-release record, and the instruction
   state before changing anything; that record is what a rollback needs.

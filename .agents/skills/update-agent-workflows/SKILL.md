@@ -36,12 +36,9 @@ approves the refresh and — unless the owner asks to keep it local-only — its
 scoped commit. The existing
 `install`, `setup_memory`, `t3_readiness` and `memory_preflight` commands
 remain the writes; run the ones the plan names only after the owner has
-accepted the plan. When the plan names `memory_preflight`, use a reviewed
-`[server]` record when routing carries one; otherwise the release must be an
-owner-confirmed `--server-release` for that run. The version in the MCP
-handshake is not the Basic Memory server release: never guess the flag or
-fill the record from it. A differing explicit flag wins for that run, is
-reported, and leaves the record unchanged.
+accepted the plan. `memory_preflight` uses the server release recorded in the
+project's routing, or an owner-confirmed `--server-release`. Never take the
+release from the MCP handshake and never guess it.
 
 What stays with you and the owner, never the command: choosing the target
 (an agreed reviewed revision, a tag resolved to its SHA, or an explicit

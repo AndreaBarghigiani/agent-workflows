@@ -267,6 +267,8 @@ test('test_differing_flag_is_used_reported_and_leaves_record', withConsumer((c) 
   assert.match(reason, /recorded server release '1\.0\.0'/);
   assert.match(reason, /confirmed on 2026-11-16/);
   assert.match(reason, /leaving the record unchanged/);
+  // An empty flag is still a flag: it never falls back to the record.
+  assert.equal(c.verdict('')[0], 'unknown');
   assert.equal(readText(target), before);
 }));
 
@@ -293,7 +295,8 @@ test('test_unreviewed_record_is_kept_and_old_date_changes_no_verdict', withConsu
   );
 }));
 
-test('test_invalid_server_record_is_an_input_error_naming_the_field', withConsumer((c) => {
+test('test_invalid_server_record_is_reported_and_never_a_pass', withConsumer((c) => {
+  c.upstream('v1.0.0');
   const target = join(c.root, '.agents/memory/config.toml');
   for (const [table, field] of [
     ['[server]\nrelease = "1.0.0"\n', 'server.confirmed_on'],
@@ -306,9 +309,14 @@ test('test_invalid_server_record_is_an_input_error_naming_the_field', withConsum
       '[server]\nrelease = ["1.0.0"]\nconfirmed_on = 2026-11-16\n',
       'server.release',
     ],
+    // The TOML parser rejects these two itself, so it names the line.
     [
       '[server]\nrelease = 1.0.0\nconfirmed_on = 2026-11-16\n',
-      'server.release',
+      'illegal character in numeric literal \\(at line',
+    ],
+    [
+      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-02-30\n',
+      'invalid date, datetime or time value \\(at line',
     ],
     [
       '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16\nsource = "host"\n',
@@ -319,27 +327,32 @@ test('test_invalid_server_record_is_an_input_error_naming_the_field', withConsum
       'server.confirmed_on',
     ],
     [
-      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-02-30\n',
-      'server.confirmed_on',
-    ],
-    [
-      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-02-29\n',
-      'server.confirmed_on',
-    ],
-    [
       '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16T00:00:00\n',
       'server.confirmed_on',
     ],
   ] as [string, string][]) {
     writeText(target, CONFIG + table);
-    assert.throws(() => preflight.preflight(c.root), new RegExp(field));
+    const [verdict, reason] = c.verdict();
+    assert.equal(verdict, 'unknown', table);
+    assert.match(reason, /could not be read: .*\.agents\/memory\/config\.toml/);
+    assert.match(reason, new RegExp(field));
+    assert.doesNotMatch(reason, /No --server-release/);
+    // An explicit flag still decides this run; the bad record is reported.
+    const [flagged, flaggedReason] = c.verdict('1.0.0');
+    assert.equal(flagged, 'compatible', table);
+    assert.match(flaggedReason, /using --server-release for this run/);
+    assert.match(flaggedReason, new RegExp(field));
   }
+  writeText(target, CONFIG + SERVER_RECORD + 'x = = 1\n');
+  assert.equal(c.verdict()[0], 'unknown');
+  assert.match(c.verdict()[1], /config\.toml: .*\(at line/);
   unlinkSync(target);
   writeText(
     join(c.root, '.agents/memory/config.md'),
     '<!-- agent-workflows:memory-server-release: {"release":"1.0.0","confirmed_on":"2026-02-30"} -->\n',
   );
-  assert.throws(() => preflight.preflight(c.root), /server\.confirmed_on/);
+  assert.equal(c.verdict()[0], 'unknown');
+  assert.match(c.verdict()[1], /config\.md: .*server\.confirmed_on/);
 }));
 
 test('test_mixed_missing_and_broken_skills', withConsumer((c) => {

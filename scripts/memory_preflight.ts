@@ -22,6 +22,7 @@ import { jsonDumps } from './memory_connections.ts';
 import {
   expected_instructions,
   server_release_selection,
+  type ServerReleaseSelection,
 } from './setup_memory.ts';
 import { runGit } from './lib/git.ts';
 import { readText } from './lib/pyio.ts';
@@ -280,7 +281,14 @@ export function preflight(
     ];
     return record;
   }
-  const recorded = server_release_selection(root);
+  let recorded: ServerReleaseSelection | null = null;
+  let recordError: string | null = null;
+  try {
+    recorded = server_release_selection(root);
+  } catch (error) {
+    if (!(error instanceof ValueError)) throw error;
+    recordError = errorText(error);
+  }
   const explicit = server_release !== null;
   const effectiveRelease = explicit
     ? server_release
@@ -301,6 +309,7 @@ export function preflight(
   record['recorded_server_release_confirmed_on'] =
     recorded?.confirmed_on ?? null;
   record['server_release_mismatch'] = differs;
+  record['recorded_server_release_error'] = recordError;
   const lockPath = join(root, SKILLS_LOCK);
   let lock: unknown = {};
   if (isFile(lockPath)) {
@@ -339,6 +348,13 @@ export function preflight(
     reasons.push(
       `Using server release ${pyRepr(recorded.release)} recorded in` +
         ` ${recorded.origin} (confirmed on ${recorded.confirmed_on}).`,
+    );
+  }
+  if (recordError !== null) {
+    reasons.push(
+      'The recorded server release could not be read' +
+        (explicit ? '; using --server-release for this run' : '') +
+        `: ${recordError}`,
     );
   }
   if (differs && recorded !== null) {
@@ -381,10 +397,13 @@ export function preflight(
     );
   } else if (effectiveRelease === null) {
     verdict = 'unknown';
-    reasons.push(
-      'No --server-release or recorded server release given; the server' +
-        ' cannot be discovered locally. Read its version on the service host.',
-    );
+    if (recordError === null) {
+      reasons.push(
+        'No --server-release or recorded server release given; the server' +
+          ' cannot be discovered locally. Read its version on the service' +
+          ' host.',
+      );
+    }
   } else if (serverSurface === null) {
     verdict = 'unknown';
     reasons.push(

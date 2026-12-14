@@ -1271,9 +1271,51 @@ test('test_server_record_is_generated_into_instructions_and_checked', withConsum
     generated,
     /agent-workflows:memory-server-release: \{"release":"1\.0\.0","confirmed_on":"2026-11-16"\}/,
   );
-  apply(c);
-  apply(c, { check: true });
+  for (const result of [apply(c), apply(c, { check: true })]) {
+    assert.deepEqual(result['server'], {
+      release: '1.0.0',
+      confirmed_on: '2026-11-16',
+    });
+  }
   assert.equal(readText(join(c.root, '.agents/memory/config.md')), generated);
+}));
+
+test('test_combined_routing_changes_are_stale_and_edits_stay_customized', withConsumer((c) => {
+  const target = join(c.root, '.agents/memory/config.toml');
+  const instructions = join(c.root, '.agents/memory/config.md');
+  const servers = ['', SERVER_RECORD, SERVER_RECORD.replace('1.0.0', '1.0.1')];
+  const connections = [
+    '',
+    '[connection]\nclients = ["claude"]\n',
+    '[connection]\nclients = ["claude", "codex"]\n',
+  ];
+  const variants = servers.flatMap((server) =>
+    connections.flatMap((connection) =>
+      ['basic_memory', 'other_memory'].map(
+        (name) =>
+          CONFIG.replace(
+            /^mcp_server = .*$/m,
+            `mcp_server = "${name}"`,
+          ) + connection + server,
+      ),
+    ),
+  );
+  mkdirSync(dirname(target), { recursive: true });
+  for (const before of variants) {
+    writeText(target, before);
+    const [generated] = setup.expected_instructions(c.root);
+    for (const after of variants) {
+      writeText(target, after);
+      writeText(instructions, generated);
+      assert.equal(
+        setup.expected_instructions(c.root)[1],
+        before === after ? 'current' : 'stale',
+        `${before}\n=>\n${after}`,
+      );
+      writeText(instructions, generated + 'Owner note.\n');
+      assert.equal(setup.expected_instructions(c.root)[1], 'customized');
+    }
+  }
 }));
 
 test('test_server_record_add_change_and_remove_are_stale_not_customized', withConsumer((c) => {
@@ -1315,7 +1357,7 @@ test('test_invalid_server_record_is_rejected_before_setup_writes', withConsumer(
     CONFIG + '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-02-30\n',
   );
   const invalidDate = snapshot(c.root);
-  throwsRegex(() => apply(c), /server\.confirmed_on/);
+  throwsRegex(() => apply(c), /config\.toml: .*invalid date/);
   assertTreeEqual(snapshot(c.root), invalidDate);
 }));
 
@@ -1323,7 +1365,11 @@ test('test_portable_input_preserves_release_recorded_in_generated_routing', with
   apply(c, { portable: CONFIG + SERVER_RECORD });
   const generated = readText(join(c.root, '.agents/memory/config.md'));
   unlinkSync(join(c.root, '.agents/memory/config.toml'));
-  apply(c, { portable: CONFIG });
+  const restored = apply(c, { portable: CONFIG });
+  assert.match(
+    (restored['warnings'] as string[]).join(' '),
+    /restored release 1\.0\.0 \(confirmed on 2026-11-16\)/,
+  );
   assert.equal(
     readText(join(c.root, '.agents/memory/config.toml')),
     CONFIG + '\n' + SERVER_RECORD,

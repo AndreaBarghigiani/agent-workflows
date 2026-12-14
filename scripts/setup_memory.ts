@@ -444,58 +444,15 @@ export type ServerReleaseSelection = ServerReleaseRecord & {
 export const SERVER_RELEASE_MARKER =
   /<!-- agent-workflows:memory-server-release: (\{[^\r\n]*\}) -->/;
 const SERVER_RELEASE_RE = /^[A-Za-z0-9][A-Za-z0-9.+_-]*$/;
-const SERVER_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-function leapYear(year: number): boolean {
-  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-}
-
+/** Whether `value` is a real calendar date written as YYYY-MM-DD. */
 function calendarDate(value: string): boolean {
-  const match = SERVER_DATE_RE.exec(value);
-  if (match === null) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
-  const days = [31, leapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return day <= days[month - 1];
-}
-
-/**
- * Validate server scalar literals that TOML parsing can lose before structural
- * validation. `release` must be a quoted string, so malformed numerics such as
- * `1.0.0` can name the field even when the document itself is invalid TOML.
- * smol-toml also normalizes an out-of-range local-date day through JavaScript's
- * Date constructor (`2026-02-30` becomes March 2), losing the authored value.
- * Quoted strings and datetimes still go through parsed-value validation below.
- */
-function validate_server_literals(content: string): void {
-  const assignment =
-    /^(?:confirmed_on|["']confirmed_on["'])[ \t]*=[ \t]*(\d{4}-\d{2}-\d{2})[ \t]*(?:#.*)?$/;
-  const releaseAssignment =
-    /^(?:release|["']release["'])[ \t]*=[ \t]*(\S)/;
-  let inServer = false;
-  for (const line of content.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('[')) {
-      inServer = /^\[\s*server\s*\]/.test(trimmed);
-      continue;
-    }
-    if (!inServer) continue;
-    const release = releaseAssignment.exec(trimmed);
-    if (release !== null && !['"', "'"].includes(release[1])) {
-      throw new ValueError(
-        'server.release must be a plain version string using letters,' +
-          " digits, '.', '_', '+' or '-'",
-      );
-    }
-    const match = assignment.exec(trimmed);
-    if (match !== null && !calendarDate(match[1])) {
-      throw new ValueError(
-        'server.confirmed_on must be a real calendar date in YYYY-MM-DD',
-      );
-    }
-  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
 }
 
 function validate_server_release(server: unknown): ServerReleaseRecord {
@@ -592,37 +549,29 @@ function parse_server_release_marker(
 /**
  * The recorded server release, preferring reviewed config.toml and falling
  * back to the generated-instructions marker only when that input is absent.
- * Unrelated malformed routing stays the caller's ordinary routing problem;
- * a malformed server record itself is an input error naming the field.
+ * Throws ValueError naming the file when the routing or the record in it
+ * cannot be read.
  */
 export function server_release_selection(
   root: string,
 ): ServerReleaseSelection | null {
   const target = join(root, '.agents/memory/config.toml');
   if (isFile(target)) {
-    let parsed: Dict;
-    const content = readText(target);
-    validate_server_literals(content);
+    const origin = '.agents/memory/config.toml';
+    const parsed = parse_routing(readText(target), origin);
     try {
-      parsed = parse_routing(content, '.agents/memory/config.toml');
+      const record = server_release_record(parsed);
+      return record === null ? null : { ...record, origin };
     } catch (error) {
       if (!(error instanceof ValueError)) throw error;
-      return null;
+      throw new ValueError(routing_diagnostic(origin, error));
     }
-    const record = server_release_record(parsed);
-    return record === null
-      ? null
-      : { ...record, origin: '.agents/memory/config.toml' };
   }
   const instructions = join(root, '.agents/memory/config.md');
   if (!isFile(instructions)) return null;
-  const record = parse_server_release_marker(
-    readText(instructions),
-    '.agents/memory/config.md',
-  );
-  return record === null
-    ? null
-    : { ...record, origin: '.agents/memory/config.md' };
+  const origin = '.agents/memory/config.md';
+  const record = parse_server_release_marker(readText(instructions), origin);
+  return record === null ? null : { ...record, origin };
 }
 
 function serverReleaseToml(record: ServerReleaseRecord): string {
@@ -785,7 +734,6 @@ export function routing_diagnostic(origin: string, error: unknown): string {
 /** Parse routing TOML, identifying the failing artifact on any failure. */
 export function parse_routing(content: string, origin: string): Dict {
   try {
-    validate_server_literals(content);
     return tomlLoads(content) as Dict;
   } catch (error) {
     if (!isValueOrOSError(error)) throw error;
@@ -857,75 +805,49 @@ const CONNECTION_COMMAND = '`setup_memory_connections`';
 const PYTHON_CONNECTION_COMMAND = '`setup_memory_connections.py`';
 
 /**
+ * `data` with the settings `current` says it was generated from: its MCP
+ * server name, client selection and recorded server release. Text generated
+ * from the result equals `current` only when nobody edited the file.
+ */
+function generated_from(data: Dict, current: string): Dict {
+  let previous = dictWithout(dictWithout(data, 'connection'), 'server');
+  const server = SERVER_LINE.exec(current);
+  if (server !== null) {
+    previous = dictSpread(
+      previous,
+      'memory',
+      dictSpread(dictGet(data, 'memory') as Dict, 'mcp_server', server[1]),
+    );
+  }
+  const clients = CONNECTION_MARKER.exec(current);
+  if (clients !== null) {
+    previous = dictSpread(previous, 'connection', {
+      clients: clients[1].split(' '),
+    });
+  }
+  try {
+    const release = parse_server_release_marker(
+      current,
+      '.agents/memory/config.md',
+    );
+    if (release !== null) previous = dictSpread(previous, 'server', release);
+  } catch {
+    // Setup never writes a malformed marker, so the file was edited; the
+    // text generated without it won't match and stays customized.
+  }
+  return previous;
+}
+
+/**
  * Generated texts setup may replace unreviewed under ``data``.
  *
  * Besides earlier generated variants, this accepts text generated for another
- * MCP server name, so renaming ``mcp_server`` regenerates untouched
- * instructions while hand-edited ones stay preserved for review.
+ * MCP server name, client selection or recorded server release, in any
+ * combination, so changing them regenerates untouched instructions while
+ * hand-edited ones stay preserved for review.
  */
 export function replaceable_generated(data: Dict, current: string): string[] {
-  const texts: string[] = [policy(data)];
-  if (connectionClients(data).length) {
-    // Opting into connections later marks untouched instructions stale,
-    // not customized: the pre-opt-in text stays replaceable.
-    texts.push(policy(dictWithout(data, 'connection')));
-  }
-  const marker = current ? CONNECTION_MARKER.exec(current) : null;
-  if (
-    marker &&
-    !pyListEq(
-      marker[1].split(' '),
-      connectionClients(data),
-    )
-  ) {
-    // Changing the client selection likewise regenerates untouched text.
-    texts.push(
-      policy(
-        dictSpread(data, 'connection', {
-          clients: marker[1].split(' '),
-        }),
-      ),
-    );
-  }
-  const server = server_release_record(data);
-  let markerRelease: ServerReleaseRecord | null = null;
-  if (current) {
-    try {
-      markerRelease = parse_server_release_marker(
-        current,
-        '.agents/memory/config.md',
-      );
-    } catch {
-      // A hand-edited or malformed marker is not generated text setup may
-      // replace; leaving it unmatched keeps the instructions customized.
-    }
-  }
-  if (server !== null && markerRelease === null) {
-    // Adding the record marks untouched instructions stale, not customized.
-    texts.push(policy(dictWithout(data, 'server')));
-  }
-  if (
-    markerRelease !== null &&
-    (server === null ||
-      server.release !== markerRelease.release ||
-      server.confirmed_on !== markerRelease.confirmed_on)
-  ) {
-    // Changing or removing the record likewise regenerates untouched text.
-    texts.push(policy(dictSpread(data, 'server', markerRelease)));
-  }
-  const match = current ? SERVER_LINE.exec(current) : null;
-  const memory = dictGet(data, 'memory') as Dict;
-  if (match && match[1] !== dictGet(memory, 'mcp_server')) {
-    texts.push(
-      policy(
-        dictSpread(
-          data,
-          'memory',
-          dictSpread(memory, 'mcp_server', match[1]),
-        ),
-      ),
-    );
-  }
+  const texts = [policy(data), policy(generated_from(data, current))];
   return texts.flatMap((text) => {
     const forms = [text];
     if (text.includes(CONNECTION_COMMAND)) {
@@ -1328,6 +1250,8 @@ export interface SetupPreflight {
    * as an owner question. An unreadable or invalid profile stays an
    * ordinary refusal raised from the preflight itself. */
   missingProfileError: ValueError | null;
+  /** Facts about this run that setup() reports with its warnings. */
+  notices: string[];
 }
 
 /**
@@ -1388,6 +1312,7 @@ export function setup_preflight(
   const instructions = contained(root, join(root, '.agents/memory/config.md'));
   let content: string;
   let origin: string;
+  const notices: string[] = [];
   if (existsSync(target)) {
     content = readText(target);
     origin = relative(root, target);
@@ -1415,6 +1340,11 @@ export function setup_preflight(
           serverReleaseToml(restored);
         origin +=
           ' plus the server release recorded in .agents/memory/config.md';
+        notices.push(
+          `The --portable input has no [server] table; restored release` +
+            ` ${restored.release} (confirmed on ${restored.confirmed_on})` +
+            ' from .agents/memory/config.md',
+        );
       }
     }
   } else {
@@ -1456,6 +1386,11 @@ export function setup_preflight(
   } catch (error) {
     if (!(error instanceof ValueError)) throw error;
     throw new ValueError(routing_diagnostic(origin, error));
+  }
+  // The result is printed as JSON, so carry the date as plain text.
+  const recordedServer = server_release_record(data);
+  if (recordedServer !== null) {
+    data = dictSpread(data, 'server', recordedServer);
   }
   const generated = policy(data);
   const currentInstructions = existsSync(instructions)
@@ -1750,6 +1685,7 @@ export function setup_preflight(
     autoMemoryReport,
     autoMemoryRepair,
     missingProfileError,
+    notices,
   };
 }
 
@@ -1775,10 +1711,12 @@ export function setup(
   // about the higher-precedence sources that outrank the file it writes,
   // while --check additionally reports a still-enabled auto memory to a
   // consumer that never opted in.
-  const autoWarnings =
-    pre.autoMemoryReport !== null && (pre.autoMemoryOff || check)
+  const ownWarnings = [
+    ...pre.notices,
+    ...(pre.autoMemoryReport !== null && (pre.autoMemoryOff || check)
       ? claudeAutoMemoryWarnings(pre.autoMemoryReport, pre.autoMemoryOff)
-      : [];
+      : []),
+  ];
   if (check) {
     install(pre.source, pre.root, {
       skills: pre.names,
@@ -1790,7 +1728,7 @@ export function setup(
       root: pre.root,
       ...Object.fromEntries(dictItems(pre.data)),
     };
-    if (autoWarnings.length) checked['warnings'] = autoWarnings;
+    if (ownWarnings.length) checked['warnings'] = ownWarnings;
     return checked;
   }
   if (pre.updatedIgnore !== pre.ignore) {
@@ -1831,10 +1769,10 @@ export function setup(
       pre.connection[4],
     );
     outcome['rendered_connections'] = written;
-    warnings.push(...autoWarnings);
+    warnings.push(...ownWarnings);
     if (warnings.length) outcome['warnings'] = warnings;
-  } else if (autoWarnings.length) {
-    outcome['warnings'] = autoWarnings;
+  } else if (ownWarnings.length) {
+    outcome['warnings'] = ownWarnings;
   }
   return outcome;
 }
