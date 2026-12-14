@@ -2677,7 +2677,7 @@ function claudeApproval(
  * Whether Claude Code would load an entry, for read-only reports: 'off' when
  * `/mcp` switched the server off for this checkout, otherwise 'approved' or,
  * for a project `.mcp.json` entry, `claudeApproval`'s state. 'unverified'
- * means a settings layer could not be read.
+ * means a file that decides this could not be read.
  *
  * Claude Code 2.1.207 and later also wait for workspace trust before they
  * apply an untracked `.claude/settings.local.json`.
@@ -2689,7 +2689,12 @@ export function claudeEntryState(
   projectEntry: boolean,
 ): string {
   const path = join(home, '.claude.json');
-  const data = isFile(path) ? jsonLoads(readText(path)) : null;
+  let data: unknown = null;
+  try {
+    if (isFile(path)) data = jsonLoads(readText(path));
+  } catch {
+    return 'unverified';
+  }
   const projects = isDict(data) ? dictGet(data, 'projects') : undefined;
   const found = isDict(projects) ? dictGet(projects, root) : undefined;
   const record: Dict = isDict(found) ? found : {};

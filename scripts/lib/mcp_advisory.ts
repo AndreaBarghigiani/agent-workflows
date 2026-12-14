@@ -8,7 +8,7 @@
  */
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { read_capabilities } from '../install.ts';
+import { CAPABILITIES_FILE, read_capabilities } from '../install.ts';
 import {
   discoverMcpRegistrations,
   mcpPathState,
@@ -22,6 +22,7 @@ import {
   codexTrusted,
   tomlLoads,
 } from '../memory_connections.ts';
+import { runGit } from './git.ts';
 import { readText } from './pyio.ts';
 
 type Dict = Record<string, unknown> | Map<string, unknown>;
@@ -171,12 +172,29 @@ function memoryServer(root: string): { server: string } | { problem: string } {
     : { problem: 'the configured memory server name is not a plain name' };
 }
 
+/**
+ * Claude keeps a linked worktree's switch-offs, approvals and local entries
+ * under the main checkout, where the inventory doesn't look.
+ */
+function isLinkedWorktree(root: string): boolean {
+  const { status, stdout } = runGit(root, [
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-dir',
+    '--git-common-dir',
+  ]);
+  const [gitDir, commonDir] = stdout.trim().split('\n');
+  return status === 0 && gitDir !== commonDir;
+}
+
 interface HarnessContext {
   root: string;
   home: string;
   env: Record<string, string | undefined>;
   registrations: readonly RegistrationReport[];
   unreadableClients: ReadonlySet<string>;
+  /** Files that belong to one T3 provider instance. */
+  t3Sources: ReadonlySet<string>;
 }
 
 /** Why the client may ignore an enabled entry, or null. */
@@ -204,7 +222,7 @@ function entryProblem(
     case 'pending':
       return 'the project entry has no recorded approval';
     default:
-      return 'the approval of the project entry could not be checked';
+      return 'a Claude file that decides whether it loads could not be read';
   }
 }
 
@@ -250,6 +268,16 @@ function classifyHarness(
       'an entry was found, but CLAUDE_CONFIG_DIR changes which files Claude' +
         ' reads',
     );
+  }
+  if (client === 'claude' && isLinkedWorktree(context.root)) {
+    return row(
+      'unknown',
+      'an entry was found, but this is a linked worktree and the settings' +
+        " Claude keeps under the main checkout weren't read",
+    );
+  }
+  if (matches.every((entry) => context.t3Sources.has(entry.source))) {
+    return row('unknown', 'only a T3 instance has an entry');
   }
   const scopes = ['checkout-local', 'project', 'user'];
   const usable = matches
@@ -301,7 +329,10 @@ export function buildMcpAdvisory(input: McpAdvisoryInput): McpAdvisory {
     return advisory;
   };
   try {
-    memory.applicable = read_capabilities(root) === 'enabled';
+    memory.applicable =
+      mcpPathState(join(root, CAPABILITIES_FILE)) === 'unreadable'
+        ? null
+        : read_capabilities(root) === 'enabled';
   } catch {
     memory.applicable = null;
   }
@@ -347,6 +378,11 @@ export function buildMcpAdvisory(input: McpAdvisoryInput): McpAdvisory {
     env,
     registrations: discovery.registrations,
     unreadableClients: new Set(unreadable.map((source) => source.client)),
+    t3Sources: new Set(
+      discovery.sources
+        .filter((source) => source.path.startsWith('~/.t3/'))
+        .map((source) => source.id),
+    ),
   };
   for (const harness of discovery.harness_detection.harnesses) {
     if (harness.presence !== 'detected') continue;

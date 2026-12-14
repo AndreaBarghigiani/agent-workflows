@@ -202,11 +202,16 @@ JetBrains and Zed are always `unknown` because the toolkit reads none of their
 configuration. Devin is too: it may import Claude's files, but the toolkit
 can't verify that it does.
 
+A Claude entry is also `unknown` when `CLAUDE_CONFIG_DIR` is set, and in a
+linked Git worktree: Claude keeps that worktree's approvals and `/mcp` choices
+under the main checkout, which the toolkit doesn't read.
+
 `finding_count` counts what the owner can act on: a manifest notice, an
 unreadable file, a memory choice or server name that can't be read, or an
 entry that is disabled, unapproved, untrusted or malformed. `unknown_count`
 counts the `unknown` rows, so one harness can appear in both. In JSON, `state`
-is `incomplete` when any part could not be read.
+is `incomplete` when a client file, the manifest or the memory settings could
+not be read.
 
 A dispatcher at v0.4.0 or older has no `mcp` section, so the first report
 comes from the plan run after adopting the new revision.

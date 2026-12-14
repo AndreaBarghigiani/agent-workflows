@@ -186,12 +186,16 @@ describe('McpAdvisoryTests', () => {
     assert.deepEqual(advisory.memory.harnesses, []);
     assert.equal(advisory.finding_count, 0);
 
-    project('.agent-workflows-capabilities.json', '{broken');
-    advisory = build();
-    assert.equal(advisory.memory.applicable, null);
-    assert.equal(advisory.state, 'incomplete');
-    assert.equal(advisory.finding_count, 1);
-    assert.match(text(advisory), /memory choice could not be read/);
+    const choice = join(root, '.agent-workflows-capabilities.json');
+    for (const create of [unreadable['malformed file'], unreadable.directory]) {
+      rmSync(choice);
+      create(choice);
+      advisory = build();
+      assert.equal(advisory.memory.applicable, null);
+      assert.equal(advisory.state, 'incomplete');
+      assert.equal(advisory.finding_count, 1);
+      assert.match(text(advisory), /memory choice could not be read/);
+    }
   });
 
   test('an unusable memory server name is reported without echoing it', () => {
@@ -336,7 +340,7 @@ describe('McpAdvisoryTests', () => {
       claudeEntry();
       approve('.claude/settings.json');
     }],
-    ['an unreadable approval', 'claude', /could not be checked/, true, () => {
+    ['an unreadable approval', 'claude', /could not be read/, true, () => {
       claudeEntry();
       project('.claude/settings.json', '{broken');
     }],
@@ -382,6 +386,48 @@ describe('McpAdvisoryTests', () => {
     );
     assert.equal(claude.status, 'unknown');
     assert.match(claude.reason, /CLAUDE_CONFIG_DIR/);
+  });
+
+  test('an unusable ~/.claude.json affects only the Claude row', () => {
+    memory('enabled');
+    claudeEntry();
+    user('.claude.json', '');
+    project('.agents/mcp_config.json', {
+      mcpServers: { basic_memory: { serverUrl: ENDPOINT } },
+    });
+    const advisory = build();
+    assert.match(row(advisory, 'claude').reason, /could not be read/);
+    assert.equal(row(advisory, 'antigravity').status, 'registered');
+    assert.match(advisory.manifest.notice ?? '', /configure-mcp/);
+  });
+
+  test('a linked worktree leaves a Claude entry unknown', () => {
+    const git = (...args: string[]) =>
+      assert.equal(spawnSync('git', ['-C', root, ...args]).status, 0);
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit',
+      '--allow-empty', '-qm', 'base');
+    git('worktree', 'add', '-q', join(temp, 'linked'));
+    claudeUser(
+      { disabledMcpServers: ['basic_memory'] },
+      { basic_memory: SERVER },
+    );
+    root = join(temp, 'linked');
+    memory('enabled');
+    const claude = row(build(), 'claude');
+    assert.equal(claude.status, 'unknown');
+    assert.match(claude.reason, /linked worktree/);
+  });
+
+  test('an entry in one T3 instance does not register Antigravity', () => {
+    memory('enabled');
+    project('.agents/mcp_config.json', { mcpServers: {} });
+    user('.t3/userdata/providers/antigravity/private-one/config/mcp_config.json', {
+      mcpServers: { basic_memory: { serverUrl: ENDPOINT } },
+    });
+    const advisory = build();
+    assert.equal(row(advisory, 'antigravity').status, 'unknown');
+    assert.match(row(advisory, 'antigravity').reason, /only a T3 instance/);
+    assert.ok(!JSON.stringify(advisory).includes('private-one'));
   });
 
   test('an unsupported platform is reported inside the section', () => {
