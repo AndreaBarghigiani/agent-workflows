@@ -105,6 +105,19 @@ records its evidence and status (`proposed`, `unverified`,
 translating outside-helper clients. Any unverified or rejected external
 proposal refuses `apply`.
 
+OpenCode inspection covers the same four project files as discovery:
+`opencode.json`, `opencode.jsonc`, `.opencode/opencode.json` and
+`.opencode/opencode.jsonc`. Automated writes remain limited to
+`opencode.json`: the helper keeps writing there when it already exists and
+may create it only when no OpenCode project file exists. When only
+alternate OpenCode files exist, a missing service becomes a no-write manual
+paste action naming the exact redacted entry and the highest-precedence
+existing destination file; the helper never rewrites those files or creates a
+competing `opencode.json` beside them. Same-name registrations in two
+project files are conflicts naming both files. Unreadable, malformed,
+symlinked or outside-checkout OpenCode files never count as absent, and
+`apply` re-checks the project-file slots before writing.
+
 In `check` output, inspected remote registration endpoints keep only safe
 facts — scheme, optional port and host classification — with the host rendered
 as `<redacted-host>`. A host may be named only when the exact URL is declared
@@ -120,12 +133,15 @@ stay redacted as `<local_config_ref:...>`. Owner-selected source registrations
 are references too: a remote endpoint not exactly declared in the manifest, or
 a stdio argv beyond a safe executable plus simple flags, appears as
 `<source_ref:client/registration>`, and the plan records the source client
-file's digest. Hidden remote `source_ref` endpoints are machine-local. When
-such a hidden URL carries userinfo, a query string or a fragment, the plan
-emits a redacted diagnostic naming only those component kinds so the owner
-reviews the source entry before applying. `apply` re-reads that source
-registration from the checkout, resolves the placeholder only in memory for
-the write payload, and refreshes a still-redacted plan; a changed source file
+file's digest. OpenCode source references also carry the project file they
+were read from, so apply does not silently follow a registration that moved
+between OpenCode files. Hidden remote `source_ref` endpoints are
+machine-local. When such a hidden URL carries userinfo, a query string or a
+fragment, the plan emits a redacted diagnostic naming only those component
+kinds so the owner reviews the source entry before applying. `apply`
+re-reads that source registration from the checkout, resolves the
+placeholder only in memory for the write payload, and refreshes a
+still-redacted plan; a changed source file
 makes the plan stale before any write. A `command_ref` command may remain
 visible only when it is a safe bare executable followed by simple flags.
 Paths, URLs, whitespace-bearing tokens, bare hostnames or IP addresses, host
