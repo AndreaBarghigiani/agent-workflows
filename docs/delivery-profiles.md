@@ -93,8 +93,13 @@ overrides for the session without a file.
 Before launching, the coordinator checks the chosen models against the client's
 live capabilities. For `orchestrator` that check includes whether the harness
 can actually launch a child coordinator on the resolved provider and model.
-When a chosen model is unavailable or cannot launch the required child task it
-says so and asks; it never substitutes another model silently.
+When a chosen model is missing from the capability list, the coordinator first
+searches for its exact ID, because a listing can be shortened. If the model is
+still not listed, cannot launch the required child task, or is reported
+unavailable by the provider, the coordinator stops, says so and asks the owner
+before launching that role. It never substitutes another model. It describes a
+missing model as "not listed: may be hidden, omitted or withdrawn", and says
+"withdrawn" only with evidence from the provider.
 
 ## Choosing values interactively
 
@@ -117,14 +122,17 @@ models.
 
 Discovery comes from the connected harness at creation time, never from this
 document or memory. In T3 Code, `orchestrator_capabilities` returns
-`providerInstanceId`, launchable model IDs and option variants; store that
+`providerInstanceId`, launchable model IDs and option variants; because the
+reply can be a truncated short list, the inventory skill reads it and then
+makes targeted searches or reports the remaining omitted count. Store that
 vocabulary directly — `provider` is the `providerInstanceId`, `model` the
 launchable model ID, `reasoning` the matching option value — so profiles are
 consumable by delegate-style launches with zero translation. OpenCode-native
-sessions expose a structured `models` listing, and CLI harnesses have their own
-list commands (for example `devin models`). When no discovery surface is
-reachable, exact IDs come from the owner and the lack of live verification is
-disclosed rather than hidden.
+sessions expose a structured `models` listing. Machine-local CLI harnesses may
+also have read-only list commands (for example `devin models`); those lists do
+not establish that the current session can launch the models. When no
+discovery surface is reachable, exact IDs come from the owner and the lack of
+live verification is disclosed rather than hidden.
 
 ## Setup and updates
 

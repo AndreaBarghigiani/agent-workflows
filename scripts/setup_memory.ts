@@ -133,6 +133,15 @@ function dictSpread(mapping: Dict, key: string, value: unknown): Dict {
   return copy;
 }
 
+/** A copy of `mapping` without `key`, preserving insertion order. */
+function dictWithout(mapping: Dict, key: string): Dict {
+  const copy = new Map<string, unknown>();
+  for (const [k, member] of dictItems(mapping)) {
+    if (k !== key) copy.set(k, member);
+  }
+  return copy;
+}
+
 /**
  * Python truthiness over parsed values (`x or {}`-style expressions):
  * `None`, `False`, `0`, `0.0`, `''`, `[]` and `{}` are falsy — NaN and
@@ -423,6 +432,175 @@ missing, contradictory or outside the configured scopes. Routing identifies the
 destination; it does not authorize writes or expand the current task's scope.
 `;
 
+export interface ServerReleaseRecord {
+  release: string;
+  confirmed_on: string;
+}
+
+export type ServerReleaseSelection = ServerReleaseRecord & {
+  origin: string;
+};
+
+export const SERVER_RELEASE_MARKER =
+  /<!-- agent-workflows:memory-server-release: (\{[^\r\n]*\}) -->/;
+const SERVER_RELEASE_RE = /^[A-Za-z0-9][A-Za-z0-9.+_-]*$/;
+
+/** Whether `value` is a real calendar date written as YYYY-MM-DD. */
+function calendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+function validate_server_release(server: unknown): ServerReleaseRecord {
+  if (!isDict(server)) {
+    throw new ValueError(
+      'Expected [server] with only release and confirmed_on values',
+    );
+  }
+  const keys = dictKeys(server);
+  for (const key of ['release', 'confirmed_on']) {
+    if (!keys.includes(key)) {
+      throw new ValueError(`Expected server.${key} in the [server] table`);
+    }
+  }
+  const extra = keys.filter(
+    (key) => !['release', 'confirmed_on'].includes(key),
+  );
+  if (extra.length) {
+    throw new ValueError(
+      `Unexpected server.${extra[0]}; expected [server] with only` +
+        ' release and confirmed_on values',
+    );
+  }
+  const release = dictGet(server, 'release');
+  if (typeof release !== 'string' || !SERVER_RELEASE_RE.test(release)) {
+    throw new ValueError(
+      'server.release must be a plain version string using letters,' +
+        " digits, '.', '_', '+' or '-'",
+    );
+  }
+  const confirmedValue = dictGet(server, 'confirmed_on');
+  const confirmed =
+    typeof confirmedValue === 'string' && calendarDate(confirmedValue)
+      ? confirmedValue
+      : confirmedValue instanceof TomlDate && confirmedValue.isDate()
+        ? confirmedValue.toISOString()
+        : null;
+  if (confirmed === null) {
+    throw new ValueError(
+      'server.confirmed_on must be a real calendar date in YYYY-MM-DD',
+    );
+  }
+  return { release, confirmed_on: confirmed };
+}
+
+/** The validated optional server-release record in reviewed routing. */
+export function server_release_record(data: Dict): ServerReleaseRecord | null {
+  const server = dictGetOr(data, 'server', undefined);
+  if (server === undefined || server === null) return null;
+  return validate_server_release(server);
+}
+
+/** Generated config.md paragraph + machine-readable release marker. */
+export function serverReleaseGuidance(
+  record: ServerReleaseRecord,
+): string {
+  const marker = JSON.stringify({
+    release: record.release,
+    confirmed_on: record.confirmed_on,
+  });
+  return `Recorded Basic Memory server release: \`${record.release}\`, confirmed on
+${record.confirmed_on}.
+The version in the MCP handshake is not the Basic Memory release. Never fill in
+or replace this record from the handshake.
+<!-- agent-workflows:memory-server-release: ${marker} -->
+`;
+}
+
+function parse_server_release_marker(
+  content: string,
+  origin: string,
+): ServerReleaseRecord | null {
+  const marker = SERVER_RELEASE_MARKER.exec(content);
+  if (!marker) return null;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(marker[1]);
+  } catch {
+    throw new ValueError(
+      `Invalid server release record in ${origin}: the marker is not` +
+        ' valid JSON; preserve and review',
+    );
+  }
+  try {
+    return validate_server_release(decoded);
+  } catch (error) {
+    if (!(error instanceof ValueError)) throw error;
+    throw new ValueError(
+      `Invalid server release record in ${origin}: ${error.message}`,
+    );
+  }
+}
+
+/** `readText` whose failure is a ValueError naming the routing file. */
+function readRouting(path: string, origin: string): string {
+  try {
+    return readText(path);
+  } catch (error) {
+    throw new ValueError(
+      routing_diagnostic(
+        origin,
+        error instanceof UnicodeDecodeError ? error : pyOsError(error),
+      ),
+    );
+  }
+}
+
+/**
+ * The recorded server release, preferring reviewed config.toml and falling
+ * back to the generated-instructions marker only when that input is absent.
+ * Throws ValueError naming the file when the routing or the record in it
+ * cannot be read.
+ */
+export function server_release_selection(
+  root: string,
+): ServerReleaseSelection | null {
+  const target = join(root, '.agents/memory/config.toml');
+  // A directory or a dangling link at config.toml is damaged routing, not an
+  // absent file, so it never falls back to config.md.
+  if (lstatOrNull(target) !== null) {
+    const origin = '.agents/memory/config.toml';
+    const parsed = parse_routing(readRouting(target, origin), origin);
+    try {
+      const record = server_release_record(parsed);
+      return record === null ? null : { ...record, origin };
+    } catch (error) {
+      if (!(error instanceof ValueError)) throw error;
+      throw new ValueError(routing_diagnostic(origin, error));
+    }
+  }
+  const instructions = join(root, '.agents/memory/config.md');
+  if (!isFile(instructions)) return null;
+  const origin = '.agents/memory/config.md';
+  const record = parse_server_release_marker(
+    readRouting(instructions, origin),
+    origin,
+  );
+  return record === null ? null : { ...record, origin };
+}
+
+function serverReleaseToml(record: ServerReleaseRecord): string {
+  return (
+    '[server]\n' +
+    `release = ${JSON.stringify(record.release)}\n` +
+    `confirmed_on = ${record.confirmed_on}\n`
+  );
+}
+
 const SLUG_NAME = '[a-z0-9][a-z0-9-]{0,62}';
 const SLUG_RE = new RegExp(`^${SLUG_NAME}$`);
 const SCOPE_RE = new RegExp(`^(?:${SLUG_NAME}/)?${SLUG_NAME}$`);
@@ -441,12 +619,13 @@ export function config_data(data: unknown): unknown {
         'memory',
         'connection',
         'claude',
+        'server',
       ]),
     )
   ) {
     throw new ValueError(
       'Expected schema_version, project and memory tables' +
-        ' (plus optional connection and claude tables)',
+        ' (plus optional connection, claude and server tables)',
     );
   }
   const version = dictGet(data, 'schema_version');
@@ -540,6 +719,7 @@ export function config_data(data: unknown): unknown {
       throw new ValueError('Duplicate connection client');
     }
   }
+  server_release_record(data as Dict);
   const claude = dictGetOr(data, 'claude', undefined);
   if (claude !== undefined && claude !== null) {
     if (!isDict(claude) || !keySetEquals(claude, new Set(['auto_memory']))) {
@@ -609,6 +789,10 @@ do not blindly retry or overwrite. If MCP is unavailable, report unsaved memory
 in the session handoff. There is no custom local queue or automatic replay.
 No verification wrapper, milestone block, capture hook or NAS mount is required.
 `;
+  const server = server_release_record(data);
+  if (server !== null) {
+    text += '\n' + serverReleaseGuidance(server);
+  }
   const clients = connectionClients(data);
   if (clients.length) {
     text += '\n' + connectionGuidance(clients as string[]);
@@ -640,53 +824,49 @@ const CONNECTION_COMMAND = '`setup_memory_connections`';
 const PYTHON_CONNECTION_COMMAND = '`setup_memory_connections.py`';
 
 /**
+ * `data` with the settings `current` says it was generated from: its MCP
+ * server name, client selection and recorded server release. Text generated
+ * from the result equals `current` only when nobody edited the file.
+ */
+function generated_from(data: Dict, current: string): Dict {
+  let previous = dictWithout(dictWithout(data, 'connection'), 'server');
+  const server = SERVER_LINE.exec(current);
+  if (server !== null) {
+    previous = dictSpread(
+      previous,
+      'memory',
+      dictSpread(dictGet(data, 'memory') as Dict, 'mcp_server', server[1]),
+    );
+  }
+  const clients = CONNECTION_MARKER.exec(current);
+  if (clients !== null) {
+    previous = dictSpread(previous, 'connection', {
+      clients: clients[1].split(' '),
+    });
+  }
+  try {
+    const release = parse_server_release_marker(
+      current,
+      '.agents/memory/config.md',
+    );
+    if (release !== null) previous = dictSpread(previous, 'server', release);
+  } catch {
+    // Setup never writes a malformed marker, so the file was edited; the
+    // text generated without it won't match and stays customized.
+  }
+  return previous;
+}
+
+/**
  * Generated texts setup may replace unreviewed under ``data``.
  *
  * Besides earlier generated variants, this accepts text generated for another
- * MCP server name, so renaming ``mcp_server`` regenerates untouched
- * instructions while hand-edited ones stay preserved for review.
+ * MCP server name, client selection or recorded server release, in any
+ * combination, so changing them regenerates untouched instructions while
+ * hand-edited ones stay preserved for review.
  */
 export function replaceable_generated(data: Dict, current: string): string[] {
-  const texts: string[] = [policy(data)];
-  if (connectionClients(data).length) {
-    // Opting into connections later marks untouched instructions stale,
-    // not customized: the pre-opt-in text stays replaceable.
-    const without = new Map<string, unknown>();
-    for (const [key, value] of dictItems(data)) {
-      if (key !== 'connection') without.set(key, value);
-    }
-    texts.push(policy(without));
-  }
-  const marker = current ? CONNECTION_MARKER.exec(current) : null;
-  if (
-    marker &&
-    !pyListEq(
-      marker[1].split(' '),
-      connectionClients(data),
-    )
-  ) {
-    // Changing the client selection likewise regenerates untouched text.
-    texts.push(
-      policy(
-        dictSpread(data, 'connection', {
-          clients: marker[1].split(' '),
-        }),
-      ),
-    );
-  }
-  const match = current ? SERVER_LINE.exec(current) : null;
-  const memory = dictGet(data, 'memory') as Dict;
-  if (match && match[1] !== dictGet(memory, 'mcp_server')) {
-    texts.push(
-      policy(
-        dictSpread(
-          data,
-          'memory',
-          dictSpread(memory, 'mcp_server', match[1]),
-        ),
-      ),
-    );
-  }
+  const texts = [policy(data), policy(generated_from(data, current))];
   return texts.flatMap((text) => {
     const forms = [text];
     if (text.includes(CONNECTION_COMMAND)) {
@@ -1089,6 +1269,8 @@ export interface SetupPreflight {
    * as an owner question. An unreadable or invalid profile stays an
    * ordinary refusal raised from the preflight itself. */
   missingProfileError: ValueError | null;
+  /** Facts about this run that setup() reports with its warnings. */
+  notices: string[];
 }
 
 /**
@@ -1149,6 +1331,7 @@ export function setup_preflight(
   const instructions = contained(root, join(root, '.agents/memory/config.md'));
   let content: string;
   let origin: string;
+  const notices: string[] = [];
   if (existsSync(target)) {
     content = readText(target);
     origin = relative(root, target);
@@ -1167,6 +1350,22 @@ export function setup_preflight(
   } else if (portable !== null) {
     content = portable;
     origin = 'the supplied --portable input';
+    const portableParsed = parse_routing(content, origin);
+    if (!dictHas(portableParsed, 'server')) {
+      const restored = server_release_selection(root);
+      if (restored !== null && restored.origin === '.agents/memory/config.md') {
+        content +=
+          (content.endsWith('\n') ? '\n' : '\n\n') +
+          serverReleaseToml(restored);
+        origin +=
+          ' plus the server release recorded in .agents/memory/config.md';
+        notices.push(
+          `The --portable input has no [server] table; restored release` +
+            ` ${restored.release} (confirmed on ${restored.confirmed_on})` +
+            ' from .agents/memory/config.md',
+        );
+      }
+    }
   } else {
     throw new ValueError(
       `Missing ${relative(root, target)}; the enabled Basic Memory` +
@@ -1206,6 +1405,11 @@ export function setup_preflight(
   } catch (error) {
     if (!(error instanceof ValueError)) throw error;
     throw new ValueError(routing_diagnostic(origin, error));
+  }
+  // The result is printed as JSON, so carry the date as plain text.
+  const recordedServer = server_release_record(data);
+  if (recordedServer !== null) {
+    data = dictSpread(data, 'server', recordedServer);
   }
   const generated = policy(data);
   const currentInstructions = existsSync(instructions)
@@ -1500,6 +1704,7 @@ export function setup_preflight(
     autoMemoryReport,
     autoMemoryRepair,
     missingProfileError,
+    notices,
   };
 }
 
@@ -1525,10 +1730,12 @@ export function setup(
   // about the higher-precedence sources that outrank the file it writes,
   // while --check additionally reports a still-enabled auto memory to a
   // consumer that never opted in.
-  const autoWarnings =
-    pre.autoMemoryReport !== null && (pre.autoMemoryOff || check)
+  const ownWarnings = [
+    ...pre.notices,
+    ...(pre.autoMemoryReport !== null && (pre.autoMemoryOff || check)
       ? claudeAutoMemoryWarnings(pre.autoMemoryReport, pre.autoMemoryOff)
-      : [];
+      : []),
+  ];
   if (check) {
     install(pre.source, pre.root, {
       skills: pre.names,
@@ -1540,7 +1747,7 @@ export function setup(
       root: pre.root,
       ...Object.fromEntries(dictItems(pre.data)),
     };
-    if (autoWarnings.length) checked['warnings'] = autoWarnings;
+    if (ownWarnings.length) checked['warnings'] = ownWarnings;
     return checked;
   }
   if (pre.updatedIgnore !== pre.ignore) {
@@ -1581,10 +1788,10 @@ export function setup(
       pre.connection[4],
     );
     outcome['rendered_connections'] = written;
-    warnings.push(...autoWarnings);
+    warnings.push(...ownWarnings);
     if (warnings.length) outcome['warnings'] = warnings;
-  } else if (autoWarnings.length) {
-    outcome['warnings'] = autoWarnings;
+  } else if (ownWarnings.length) {
+    outcome['warnings'] = ownWarnings;
   }
   return outcome;
 }

@@ -152,12 +152,17 @@ shows the exact redacted entry and the highest-precedence existing file to
 paste it into, preserving comments and unrelated settings. When the redacted
 entry resolves to private or machine-local values and the target is inside a
 Git worktree, the manual instruction first requires the same repository
-`.gitignore` boundary that `apply` enforces. Unreadable, malformed,
-non-regular, symlink-looping or outside-checkout OpenCode files never count
-as absent; a symlink whose regular-file target stays inside the checkout is
-inspected like the target. A dangling link counts as present when its target
-would be inside the checkout, and as absent when it points outside. `apply`
-re-checks all four project-file slots immediately before writing.
+`.gitignore` boundary that `apply` enforces. An empty or whitespace-only
+OpenCode JSON/JSONC file is readable as zero registrations, but it still
+counts as an existing file for this destination choice: an empty canonical
+`opencode.json` can receive the confirmed write, while an empty alternate-only
+project keeps the manual paste action and no competing canonical file is
+created. Unreadable, malformed, non-regular, symlink-looping or
+outside-checkout OpenCode files never count as absent; a symlink whose
+regular-file target stays inside the checkout is inspected like the target. A
+dangling link counts as present when its target would be inside the checkout,
+and as absent when it points outside. `apply` re-checks all four project-file
+slots immediately before writing.
 
 Known limit: when `opencode.json` is itself a link to another OpenCode project
 file, an applied write replaces the link with a regular file and leaves the

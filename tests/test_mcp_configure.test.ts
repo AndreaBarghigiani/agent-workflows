@@ -29,7 +29,10 @@ import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
 import { OPENCODE_PROJECT_PATHS } from '../scripts/lib/opencode_config.ts';
 import type { McpSelections } from '../scripts/mcp_selections.ts';
 import { ValueError } from '../scripts/lib/pyerrors.ts';
-import { endpointReport } from '../scripts/mcp_discover.ts';
+import {
+  discoverMcpRegistrations,
+  endpointReport,
+} from '../scripts/mcp_discover.ts';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(ROOT);
@@ -260,6 +263,17 @@ function makeTemp(): string {
 
 function readJson(path: string): unknown {
   return pyJsonLoads(readFileSync(path, 'utf8'));
+}
+
+function writeTextFile(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content, 'utf8');
+}
+
+function copyBareProject(temp: string): string {
+  const root = join(temp, 'project');
+  cpSync(APPLY_BARE, root, { recursive: true });
+  return root;
 }
 
 // --- InspectionTests ----------------------------------------------------
@@ -2198,6 +2212,129 @@ test('test_unreadable_client_file_is_explicit', () => {
   }
 });
 
+test('test_discover_and_check_agree_over_empty_and_malformed_files', () => {
+  type Format = 'json' | 'toml';
+  const emptyDiagnostic =
+    'configuration file is empty; treating it as zero registrations';
+  const clientCases: { client: string; rel: string; format: Format }[] = [
+    { client: 'claude', rel: '.mcp.json', format: 'json' },
+    { client: 'codex', rel: '.codex/config.toml', format: 'toml' },
+    { client: 'opencode', rel: 'opencode.json', format: 'json' },
+    { client: 'opencode', rel: 'opencode.jsonc', format: 'json' },
+    { client: 'opencode', rel: '.opencode/opencode.json', format: 'json' },
+    { client: 'opencode', rel: '.opencode/opencode.jsonc', format: 'json' },
+    { client: 'antigravity', rel: '.agents/mcp_config.json', format: 'json' },
+  ];
+  const contentCases: {
+    name: string;
+    content: Record<Format, string>;
+    bytes?: Record<Format, Uint8Array>;
+    readable: Record<Format, boolean>;
+  }[] = [
+    {
+      name: 'empty',
+      content: { json: '', toml: '' },
+      readable: { json: true, toml: true },
+    },
+    {
+      name: 'whitespace-only',
+      content: { json: ' \t\r\n', toml: ' \t\r\n' },
+      readable: { json: true, toml: true },
+    },
+    {
+      name: 'comments-only',
+      content: {
+        json: '// only a comment\n/* and a block comment */\n',
+        toml: '# only a comment\n',
+      },
+      readable: { json: false, toml: true },
+    },
+    {
+      name: 'byte-order-mark-only',
+      content: { json: '\ufeff', toml: '\ufeff' },
+      readable: { json: false, toml: true },
+    },
+    {
+      name: 'truncated',
+      content: { json: '{"mcpServers":', toml: '[mcp_servers' },
+      readable: { json: false, toml: false },
+    },
+    {
+      name: 'undecodable',
+      content: { json: '', toml: '' },
+      bytes: {
+        json: new Uint8Array([0xff]),
+        toml: new Uint8Array([0xff]),
+      },
+      readable: { json: false, toml: false },
+    },
+  ];
+  for (const clientCase of clientCases) {
+    for (const contentCase of contentCases) {
+      const temp = makeTemp();
+      try {
+        const root = join(temp, 'project');
+        const home = join(temp, 'home');
+        const xdg = join(temp, 'xdg');
+        const pathDir = join(temp, 'bin');
+        for (const directory of [root, home, xdg, pathDir]) {
+          mkdirSync(directory, { recursive: true });
+        }
+        const target = join(root, ...clientCase.rel.split('/'));
+        mkdirSync(dirname(target), { recursive: true });
+        const bytes = contentCase.bytes?.[clientCase.format];
+        if (bytes === undefined) {
+          writeFileSync(target, contentCase.content[clientCase.format], 'utf8');
+        } else {
+          writeFileSync(target, bytes);
+        }
+        const report = discoverMcpRegistrations({
+          root,
+          home,
+          env: { HOME: home, XDG_CONFIG_HOME: xdg, PATH: pathDir },
+        });
+        const source = report.sources.find(
+          (candidate) =>
+            candidate.client === clientCase.client &&
+            candidate.scope === 'project' &&
+            candidate.path === clientCase.rel,
+        );
+        assert.ok(
+          source,
+          `missing discovery source for ${clientCase.client}/${clientCase.rel}`,
+        );
+        const block = get(
+          mc.inspectProject(root, [clientCase.client]),
+          clientCase.client,
+        );
+        const label = `${clientCase.client}/${clientCase.rel}/${contentCase.name}`;
+        const discoverReadable = source.inspection === 'ok';
+        const checkReadable = get(block, 'readable') === true;
+        assert.equal(checkReadable, discoverReadable, label);
+        assert.equal(
+          discoverReadable,
+          contentCase.readable[clientCase.format],
+          label,
+        );
+        if (
+          clientCase.format === 'json' &&
+          (contentCase.name === 'empty' || contentCase.name === 'whitespace-only')
+        ) {
+          assert.ok(source.diagnostics.includes(emptyDiagnostic), label);
+          assert.ok(
+            (get(block, 'diagnostics') as string[]).includes(
+              `${clientCase.rel}: ${emptyDiagnostic}`,
+            ),
+            label,
+          );
+        }
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
 // smol-toml hands TOML calendar values back as `TomlDate` objects while
 // `tomllib` produces `datetime` values — neither is a dict, so these
 // fields degrade to unknown-inspection exactly like any other non-table.
@@ -2510,6 +2647,147 @@ function planFor(
     { machine: (options.machine ?? APPLY_MACHINE) as Dict },
   );
 }
+
+test('test_empty_project_files_match_absent_check_and_plan_states', () => {
+  const cases = [
+    { client: 'claude', rel: '.mcp.json' },
+    { client: 'opencode', rel: 'opencode.json' },
+    { client: 'antigravity', rel: '.agents/mcp_config.json' },
+  ];
+  for (const testCase of cases) {
+    for (const content of ['', ' \t\n']) {
+      const contentLabel = content === '' ? 'empty' : 'whitespace-only';
+      const absentTemp = makeTemp();
+      const emptyTemp = makeTemp();
+      try {
+        const absentRoot = copyBareProject(absentTemp);
+        const emptyRoot = copyBareProject(emptyTemp);
+        writeTextFile(
+          join(emptyRoot, ...testCase.rel.split('/')),
+          content,
+        );
+        const options = {
+          machine: APPLY_MACHINE as unknown as Dict,
+          clients: [testCase.client],
+        };
+        const absentReport = mc.assess(absentRoot, {
+          ...options,
+          mapping: APPLY_MAPPING,
+        });
+        const emptyReport = mc.assess(emptyRoot, {
+          ...options,
+          mapping: APPLY_MAPPING,
+        });
+        for (const service of ['tracker', 'lint']) {
+          assert.equal(
+            get(result(emptyReport, service, testCase.client), 'state'),
+            get(result(absentReport, service, testCase.client), 'state'),
+            `${testCase.client}/${service}/${contentLabel} check state`,
+          );
+        }
+        const block = get(
+          mc.inspectProject(emptyRoot, [testCase.client]),
+          testCase.client,
+        );
+        assert.equal(get(block, 'present'), true, testCase.client);
+        assert.equal(get(block, 'readable'), true, testCase.client);
+        assert.ok(
+          (get(block, 'diagnostics') as string[]).includes(
+            `${testCase.rel}: configuration file is empty; treating it as zero registrations`,
+          ),
+          `${testCase.client}/${contentLabel}`,
+        );
+
+        const selections = {
+          tracker: { clients: [testCase.client] },
+          lint: { clients: [testCase.client] },
+        };
+        const absentPlan = mc.buildPlan(
+          absentRoot,
+          APPLY_MAPPING,
+          selections,
+          options,
+        );
+        const emptyPlan = mc.buildPlan(
+          emptyRoot,
+          APPLY_MAPPING,
+          selections,
+          options,
+        );
+        assert.deepEqual(
+          get(emptyPlan, 'diagnostics'),
+          [
+            ...(get(absentPlan, 'diagnostics') as string[]),
+            `${testCase.rel}: configuration file is empty; treating it as zero registrations`,
+          ],
+          `${testCase.client}/${contentLabel} plan diagnostics`,
+        );
+        for (const service of ['tracker', 'lint']) {
+          const absentAction = action(absentPlan, service, testCase.client);
+          const emptyAction = action(emptyPlan, service, testCase.client);
+          assert.equal(
+            get(emptyAction, 'action'),
+            get(absentAction, 'action'),
+            `${testCase.client}/${service}/${contentLabel} plan action`,
+          );
+          assert.equal(
+            get(emptyAction, 'file'),
+            get(absentAction, 'file'),
+            `${testCase.client}/${service}/${contentLabel} plan file`,
+          );
+        }
+      } finally {
+        rmSync(absentTemp, { recursive: true, force: true });
+        rmSync(emptyTemp, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('test_empty_alternate_opencode_file_gets_v2_manual_entry_only', () => {
+  for (const rel of [
+    'opencode.jsonc',
+    '.opencode/opencode.json',
+    '.opencode/opencode.jsonc',
+  ]) {
+    const temp = makeTemp();
+    try {
+      const root = copyBareProject(temp);
+      writeTextFile(join(root, ...rel.split('/')), '');
+      const plan = mc.buildPlan(
+        root,
+        APPLY_MAPPING,
+        { tracker: { clients: ['opencode'] } },
+        {
+          machine: APPLY_MACHINE as unknown as Dict,
+          clients: ['opencode'],
+        },
+      );
+      const planned = action(plan, 'tracker', 'opencode');
+      assert.equal(get(planned, 'action'), 'unsupported', rel);
+      assert.equal(get(planned, 'file'), rel, rel);
+      const manual = get(planned, 'manual');
+      assert.equal(get(manual, 'file'), rel, rel);
+      assert.equal(get(manual, 'key_path'), 'mcp.servers.tracker', rel);
+      assert.equal(get(manual, 'key_form'), 'v2', rel);
+      assert.ok(
+        String(get(manual, 'form_note')).includes('target form cannot be told'),
+        rel,
+      );
+      assert.ok(
+        String(get(manual, 'snippet')).includes('"servers"'),
+        `${rel} snippet uses mcp.servers`,
+      );
+
+      const outcome = mc.apply(confirm(plan));
+      assert.deepEqual(get(outcome, 'files_written'), [], rel);
+      assert.equal(existsSync(join(root, 'opencode.json')), false, rel);
+      assert.equal(readFileSync(join(root, ...rel.split('/')), 'utf8'), '', rel);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+});
 
 test('test_plan_classifies_every_selected_pair', () => {
   const plan = planFor(['memory', 'tracker', 'lint', 'blocked', 'moved']);
@@ -2849,6 +3127,171 @@ test('test_round_trip_per_client_and_unrelated_preserved', () => {
   }
 });
 
+test('test_apply_writes_valid_files_for_empty_destinations', () => {
+  const cases = [
+    { client: 'claude', rel: '.mcp.json', service: 'tracker' },
+    { client: 'opencode', rel: 'opencode.json', service: 'tracker' },
+    { client: 'antigravity', rel: '.agents/mcp_config.json', service: 'lint' },
+  ];
+  for (const testCase of cases) {
+    const temp = makeTemp();
+    try {
+      const root = copyBareProject(temp);
+      writeTextFile(join(root, ...testCase.rel.split('/')), '');
+      if (testCase.client === 'claude') {
+        writeTextFile(join(root, '.claude', 'settings.local.json'), '');
+      }
+      const selections: Record<string, unknown> = {};
+      selections[testCase.service] = { clients: [testCase.client] };
+      const plan = mc.buildPlan(
+        root,
+        APPLY_MAPPING,
+        selections,
+        {
+          machine: APPLY_MACHINE as unknown as Dict,
+          clients: [testCase.client],
+        },
+      );
+      assert.equal(
+        get(action(plan, testCase.service, testCase.client), 'action'),
+        'add',
+        testCase.client,
+      );
+      const outcome = mc.apply(confirm(plan), undefined, {
+        machine: APPLY_MACHINE as unknown as Dict,
+      });
+      assert.ok(
+        (get(outcome, 'files_written') as string[]).includes(testCase.rel),
+        testCase.client,
+      );
+      const text = readFileSync(join(root, ...testCase.rel.split('/')), 'utf8');
+      assert.ok(text.startsWith('{\n  "'), `${testCase.client} formatting`);
+      assert.ok(text.endsWith('\n'), `${testCase.client} trailing newline`);
+      const written = readJson(join(root, ...testCase.rel.split('/')));
+      if (testCase.client === 'claude') {
+        assert.equal(
+          get(get(get(written, 'mcpServers'), 'tracker'), 'url'),
+          'https://tracker.example.test/mcp',
+        );
+        const settings = readJson(join(root, '.claude', 'settings.local.json'));
+        assert.deepEqual(
+          toPlain(get(get(settings, 'permissions'), 'allow')),
+          ['mcp__tracker'],
+        );
+      } else if (testCase.client === 'opencode') {
+        assert.equal(
+          get(get(get(get(written, 'mcp'), 'servers'), 'tracker'), 'type'),
+          'remote',
+        );
+      } else {
+        assert.equal(
+          get(get(get(written, 'mcpServers'), 'lint'), 'command'),
+          'lint-mcp',
+        );
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('test_empty_claude_settings_record_no_approvals_and_undecodable_settings_block', () => {
+  const temp = makeTemp();
+  try {
+    const root = copyBareProject(temp);
+    const settings = join(root, '.claude', 'settings.local.json');
+    const options = {
+      machine: APPLY_MACHINE as unknown as Dict,
+      clients: ['claude'],
+    };
+    const approvalsError = (): unknown =>
+      get(
+        get(get(mc.inspectProject(root, ['claude']), 'claude'), 'approvals'),
+        'error',
+      );
+    for (const content of ['', ' \t\r\n']) {
+      writeTextFile(settings, content);
+      assert.equal(approvalsError(), null);
+    }
+    const bytes = new Uint8Array([0xff]);
+    writeFileSync(settings, bytes);
+    assert.match(
+      approvalsError() as string,
+      /^unreadable \.claude\/settings\.local\.json: /,
+    );
+    const plan = mc.buildPlan(
+      root,
+      APPLY_MAPPING,
+      { tracker: { clients: ['claude'] } },
+      options,
+    );
+    assert.throws(() => mc.apply(confirm(plan)));
+    assert.deepEqual(Array.from(readFileSync(settings)), Array.from(bytes));
+    assert.equal(existsSync(join(root, '.mcp.json')), false);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_empty_canonical_opencode_file_stays_the_destination_beside_an_alternate', () => {
+  const temp = makeTemp();
+  try {
+    const root = copyBareProject(temp);
+    const alternate = '{\n  // owner notes\n  "theme": "system"\n}\n';
+    writeTextFile(join(root, 'opencode.json'), '');
+    writeTextFile(join(root, 'opencode.jsonc'), alternate);
+    const plan = mc.buildPlan(
+      root,
+      APPLY_MAPPING,
+      { tracker: { clients: ['opencode'] } },
+      {
+        machine: APPLY_MACHINE as unknown as Dict,
+        clients: ['opencode'],
+      },
+    );
+    const planned = action(plan, 'tracker', 'opencode');
+    assert.equal(get(planned, 'action'), 'add');
+    assert.equal(get(planned, 'file'), 'opencode.json');
+    assert.deepEqual(get(mc.apply(confirm(plan)), 'files_written'), [
+      'opencode.json',
+    ]);
+    assert.equal(readFileSync(join(root, 'opencode.jsonc'), 'utf8'), alternate);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_empty_alternate_opencode_does_not_redirect_canonical_write', () => {
+  const temp = makeTemp();
+  try {
+    const root = copyBareProject(temp);
+    writeTextFile(join(root, 'opencode.json'), '');
+    writeTextFile(join(root, 'opencode.jsonc'), '');
+    const plan = mc.buildPlan(
+      root,
+      APPLY_MAPPING,
+      { tracker: { clients: ['opencode'] } },
+      {
+        machine: APPLY_MACHINE as unknown as Dict,
+        clients: ['opencode'],
+      },
+    );
+    const planned = action(plan, 'tracker', 'opencode');
+    assert.equal(get(planned, 'action'), 'add');
+    assert.equal(get(planned, 'file'), 'opencode.json');
+    const outcome = mc.apply(confirm(plan));
+    assert.deepEqual(get(outcome, 'files_written'), ['opencode.json']);
+    const written = readJson(join(root, 'opencode.json'));
+    assert.equal(
+      get(get(get(get(written, 'mcp'), 'servers'), 'tracker'), 'url'),
+      'https://tracker.example.test/mcp',
+    );
+    assert.equal(readFileSync(join(root, 'opencode.jsonc'), 'utf8'), '');
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('test_stale_plan_refusal_names_the_file_and_writes_nothing', () => {
   const root = ensureApplyRoot();
   const plan = confirm(rootPlan(['tracker']));
@@ -2858,6 +3301,153 @@ test('test_stale_plan_refusal_names_the_file_and_writes_nothing', () => {
   const caught = throwsRegex(() => mc.apply(plan));
   assert.ok(caught.message.includes('.mcp.json'));
   assert.equal(readFileSync(path, 'utf8'), mutated);
+});
+
+test('test_empty_destination_digest_still_refuses_a_post_plan_change', () => {
+  const cases = [
+    { client: 'claude', rel: '.mcp.json', service: 'tracker' },
+    { client: 'opencode', rel: 'opencode.json', service: 'tracker' },
+    { client: 'antigravity', rel: '.agents/mcp_config.json', service: 'lint' },
+  ];
+  for (const testCase of cases) {
+    const temp = makeTemp();
+    try {
+      const root = copyBareProject(temp);
+      const target = join(root, ...testCase.rel.split('/'));
+      writeTextFile(target, '');
+      const selections: Record<string, unknown> = {};
+      selections[testCase.service] = { clients: [testCase.client] };
+      const plan = mc.buildPlan(
+        root,
+        APPLY_MAPPING,
+        selections,
+        {
+          machine: APPLY_MACHINE as unknown as Dict,
+          clients: [testCase.client],
+        },
+      );
+      assert.equal(
+        get(action(plan, testCase.service, testCase.client), 'action'),
+        'add',
+        testCase.client,
+      );
+      writeTextFile(target, ' \n');
+      const caught = throwsRegex(() => mc.apply(confirm(plan)));
+      assert.ok(caught.message.includes('changed since the plan was built'));
+      assert.ok(caught.message.includes(testCase.rel));
+      assert.equal(readFileSync(target, 'utf8'), ' \n', testCase.client);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('test_malformed_client_files_block_and_are_never_overwritten', () => {
+  const cases: {
+    client: string;
+    rel: string;
+    service: string;
+    content: string;
+    bytes?: Uint8Array;
+  }[] = [
+    {
+      client: 'claude',
+      rel: '.mcp.json',
+      service: 'tracker',
+      content: '{"mcpServers":',
+    },
+    {
+      client: 'opencode',
+      rel: 'opencode.json',
+      service: 'tracker',
+      content: '{"mcp":',
+    },
+    {
+      client: 'antigravity',
+      rel: '.agents/mcp_config.json',
+      service: 'lint',
+      content: '{"mcpServers":',
+    },
+    {
+      client: 'claude',
+      rel: '.mcp.json',
+      service: 'tracker',
+      content: '',
+      bytes: new Uint8Array([0xff]),
+    },
+    {
+      client: 'opencode',
+      rel: 'opencode.json',
+      service: 'tracker',
+      content: '',
+      bytes: new Uint8Array([0xff]),
+    },
+    {
+      client: 'antigravity',
+      rel: '.agents/mcp_config.json',
+      service: 'lint',
+      content: '',
+      bytes: new Uint8Array([0xff]),
+    },
+    ...['\ufeff', '// only a comment\n'].flatMap((content) => [
+      { client: 'claude', rel: '.mcp.json', service: 'tracker', content },
+      { client: 'opencode', rel: 'opencode.json', service: 'tracker', content },
+      {
+        client: 'antigravity',
+        rel: '.agents/mcp_config.json',
+        service: 'lint',
+        content,
+      },
+    ]),
+  ];
+  for (const testCase of cases) {
+    const temp = makeTemp();
+    try {
+      const root = copyBareProject(temp);
+      const target = join(root, ...testCase.rel.split('/'));
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, testCase.bytes ?? testCase.content);
+      const report = mc.assess(root, {
+        machine: APPLY_MACHINE as unknown as Dict,
+        mapping: APPLY_MAPPING,
+        clients: [testCase.client],
+      });
+      assert.equal(
+        get(result(report, testCase.service, testCase.client), 'state'),
+        'unknown-inspection',
+        testCase.client,
+      );
+      const selections: Record<string, unknown> = {};
+      selections[testCase.service] = { clients: [testCase.client] };
+      const plan = mc.buildPlan(
+        root,
+        APPLY_MAPPING,
+        selections,
+        {
+          machine: APPLY_MACHINE as unknown as Dict,
+          clients: [testCase.client],
+        },
+      );
+      assert.equal(
+        get(action(plan, testCase.service, testCase.client), 'action'),
+        'unsupported',
+        testCase.client,
+      );
+      const outcome = mc.apply(confirm(plan));
+      assert.deepEqual(get(outcome, 'files_written'), [], testCase.client);
+      if (testCase.bytes === undefined) {
+        assert.equal(readFileSync(target, 'utf8'), testCase.content, testCase.client);
+      } else {
+        assert.deepEqual(
+          Array.from(readFileSync(target)),
+          Array.from(testCase.bytes),
+          testCase.client,
+        );
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
 });
 
 test('test_absent_destination_appearing_is_stale', () => {

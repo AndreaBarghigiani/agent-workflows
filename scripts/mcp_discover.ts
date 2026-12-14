@@ -40,6 +40,10 @@ import {
   type InspectEntry,
 } from './mcp_configure.ts';
 import { parseJsonc, tomlLoads } from './memory_connections.ts';
+import {
+  EMPTY_CLIENT_CONFIG_DIAGNOSTIC,
+  isEmptyClientConfigText,
+} from './lib/empty_config.ts';
 import { OPENCODE_PROJECT_PATHS } from './lib/opencode_config.ts';
 import { pyJson } from './lib/pyjson.ts';
 import { pyJsonLoads } from './lib/pyloads.ts';
@@ -521,12 +525,10 @@ function parseDocument(
   if (client === 'codex') {
     return { doc: tomlLoads(text), diagnostics: [] };
   }
-  if (/^[ \t\r\n]*$/.test(text)) {
+  if (isEmptyClientConfigText(text)) {
     return {
       doc: {},
-      diagnostics: [
-        'configuration file is empty; treating it as zero registrations',
-      ],
+      diagnostics: [EMPTY_CLIENT_CONFIG_DIAGNOSTIC],
     };
   }
   let strictError: unknown = null;
