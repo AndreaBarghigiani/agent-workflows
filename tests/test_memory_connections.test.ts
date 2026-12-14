@@ -1363,12 +1363,14 @@ test('test_claude_entry_state_applies_local_approval_only_with_trust', withConsu
   writeFile(userSettings, JSON.stringify({ enabledMcpjsonServers: [name] }));
   assert.equal(state(), 'approved');
   unlinkSync(userSettings);
-  c.claudeHome({
-    projects: {
-      [c.root]: { enabledMcpjsonServers: [name] },
-    },
-  });
-  assert.equal(state(), 'approved');
+  for (const [trusted, expected] of [[false, 'committed'], [true, 'approved']]) {
+    c.claudeHome({
+      projects: {
+        [c.root]: { hasTrustDialogAccepted: trusted, enabledMcpjsonServers: [name] },
+      },
+    });
+    assert.equal(state(), expected);
+  }
 }));
 
 test('test_claude_user_settings_approval_and_committed_caveat', withConsumer((c) => {

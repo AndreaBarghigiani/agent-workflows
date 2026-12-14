@@ -5,26 +5,16 @@
  * recorded approvals under the main checkout's record. Git tells the two
  * apart by giving the worktree a private git dir inside the common one.
  */
-import { existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
 import { runGit } from './git.ts';
 
-/**
- * `Path.resolve(strict=False)`: resolve the deepest existing ancestor and
- * append any missing components, matching the path handling nearby.
- */
-function resolvePath(path: string): string {
-  const absolute = resolve(path);
-  let existing = absolute;
-  const missing: string[] = [];
-  while (!existsSync(existing)) {
-    const parent = dirname(existing);
-    if (parent === existing) break;
-    missing.unshift(basename(existing));
-    existing = parent;
+function real(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
   }
-  const base = realpathSync(existing);
-  return missing.length ? join(base, ...missing) : base;
 }
 
 /**
@@ -35,28 +25,20 @@ function resolvePath(path: string): string {
  * If Git cannot answer, treat the checkout as ordinary.
  */
 export function claudeProjectRecordRoot(root: string): string {
-  const ownRoot = resolvePath(root);
-  let gitDir = '';
-  let commonDir = '';
+  let answer: ReturnType<typeof runGit>;
   try {
-    const result = runGit(root, [
+    answer = runGit(root, [
       'rev-parse',
       '--path-format=absolute',
       '--git-dir',
       '--git-common-dir',
     ]);
-    const lines = result.stdout.trim().split('\n');
-    if (result.status === 0 && lines.length >= 2) {
-      [gitDir, commonDir] = lines;
-    }
   } catch {
-    return ownRoot;
+    return real(root);
   }
-  if (!gitDir || !commonDir) return ownRoot;
-  const resolvedGitDir = resolvePath(gitDir);
-  const resolvedCommonDir = resolvePath(commonDir);
-  if (resolvedGitDir === resolvedCommonDir) return ownRoot;
-  return basename(resolvedCommonDir) === '.git'
-    ? resolvePath(dirname(resolvedCommonDir))
-    : resolvedCommonDir;
+  const [gitDir, commonDir] = answer.stdout.trim().split('\n');
+  if (answer.status !== 0 || !gitDir || !commonDir) return real(root);
+  const common = real(commonDir);
+  if (real(gitDir) === common) return real(root);
+  return basename(common) === '.git' ? dirname(common) : common;
 }

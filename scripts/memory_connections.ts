@@ -2674,14 +2674,11 @@ function claudeShadowing(
  * mode once its settings layer applies. User, managed and untracked
  * local-settings rejections apply before trust; committed project-settings
  * rejections apply after trust. In a linked worktree either local file can
- * approve after trust, and a rejection in either wins. Approvals count from
- * the sources that apply without workspace trust — user and managed settings
- * and the recorded interactive choice in `~/.claude.json` (`--settings` is
- * not inspectable here). Claude Code 2.1.207 and later apply
- * `.claude/settings.local.json` approvals only after trust, and committed
- * project settings apply only once the workspace is trusted; 'committed'
- * reports that caveat instead of counting as
- * approval.
+ * approve after trust, and a rejection in either wins. Only user and managed
+ * approvals count without trust (`--settings` is not inspectable here).
+ * Approvals in local settings (since Claude Code 2.1.207), committed project
+ * settings and the `~/.claude.json` record wait for it; 'committed' reports
+ * that caveat instead of counting as approval.
  */
 function claudeApproval(
   root: string,
@@ -2730,7 +2727,7 @@ function claudeApproval(
   }
   recorded = dictGetOr(record, 'enabledMcpjsonServers', []);
   if (Array.isArray(recorded) && pyContains(recorded, name)) {
-    enabled.push('~/.claude.json project record');
+    trustGated.push('~/.claude.json project record');
   }
   if (trustGatedDisabled.length && !trusted) {
     warnings.push(

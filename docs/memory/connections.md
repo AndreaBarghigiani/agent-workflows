@@ -63,10 +63,7 @@ authorized procedure in the
   covers its worktrees; an explicit `[projects."<worktree>"]` entry — with
   an explicit trust level — takes precedence over that fallback. Claude
   Code approves a project `.mcp.json` server through settings or a one-time
-  interactive prompt. In a linked worktree, Claude reads local entries,
-  `/mcp` switch-offs and recorded prompt answers only from the main
-  checkout's project record, while trust counts from either record.
-  `claude -p` and Agent SDK sessions with the projectSettings source enabled load project
+  interactive prompt; `claude -p` and Agent SDK sessions with the projectSettings source enabled load project
   servers without that prompt according to upstream; this remains unverified here. Codex trust is a check failure; Claude approval is a warning requiring live verification.
 - A partial move can leave the same server name in several scopes; that is
   reported, not cleaned up automatically.
@@ -129,17 +126,10 @@ authorized procedure in the
    tracked file's consumer-owned entry instead of writing it, and refuses a
    conflicting same-name entry.
 5. **Approvals, per client.** Claude Code approves a project `.mcp.json`
-   server through `enabledMcpjsonServers` or `enableAllProjectMcpServers` in
-   user or managed settings, or through a one-time interactive prompt
-   (recorded in `~/.claude.json`). In Claude Code 2.1.207 and later,
-   untracked `.claude/settings.local.json` approvals apply once the workspace
-   is trusted, as do committed `.claude/settings.json` entries. A
-   `disabledMcpjsonServers` rejection in user, managed or untracked local
-   settings applies before trust; a committed project-settings rejection
-   applies once the workspace is trusted. In a linked worktree outside
-   Windows, Claude reads the main checkout's and the worktree's local
-   settings files. An approval in either counts after trust, and a rejection
-   in either wins.
+   server through a settings file or a one-time interactive prompt. Most
+   approvals count only once the workspace is trusted, and linked worktrees
+   share them with the main checkout: see
+   [which approvals count](../claude.md#review-the-connection-scope).
    Non-interactive `claude -p` and Agent SDK sessions with the projectSettings source enabled load project servers
    without the interactive prompt according to upstream; this is unverified
    here. Approval is warning-only: verify effective tools in both T3/SDK

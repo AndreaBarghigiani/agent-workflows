@@ -189,20 +189,28 @@ the helpers generate the project-scope entry instead: a git-ignored root
 `.mcp.json` with an `mcpServers.<name>` HTTP entry rendered from the machine
 profile — `Bearer ${VAR}` placeholder, never a value. A local-scope entry in
 the checkout's project record or a `disabledMcpjsonServers` record in an applicable
-settings file shadows or disables it and is reported, never edited. Approval
-comes from `enabledMcpjsonServers` or `enableAllProjectMcpServers` in user or managed
-settings, or from a one-time interactive prompt recorded per checkout in
-`~/.claude.json`. In a linked worktree, local entries, `/mcp` switch-offs
-and recorded prompt answers come only from the main checkout's project
-record. Workspace trust counts from either the main checkout's record or the
-worktree's. In Claude Code 2.1.207 and later, approvals in untracked
-`.claude/settings.local.json` apply only once the workspace is trusted, just
-like committed `.claude/settings.json` entries. Outside Windows, Claude reads
-both the main checkout's local file and the worktree's in a linked worktree;
-an approval in either counts after trust, and a rejection in either wins. On
-Windows the local file stays with the worktree. An untracked local-settings
-rejection in `disabledMcpjsonServers` still applies before trust, while a
-committed settings rejection applies once the workspace is trusted. A pending approval
+settings file shadows or disables it and is reported, never edited.
+
+Approval comes from `enabledMcpjsonServers` or `enableAllProjectMcpServers`
+in a settings file, or from a one-time interactive prompt. When it counts:
+
+| Source | Approval | Rejection (`disabledMcpjsonServers`) |
+| --- | --- | --- |
+| User or managed settings | Straight away | Straight away |
+| `.claude/settings.local.json`, untracked | Once the workspace is trusted (Claude Code 2.1.207 and later) | Straight away |
+| `.claude/settings.json`, or a tracked local file | Once the workspace is trusted | Once the workspace is trusted |
+| A prompt answer recorded in `~/.claude.json` | Once the workspace is trusted | Straight away |
+
+In a linked worktree, checked with Claude Code 2.1.346 on macOS:
+
+- Local entries, `/mcp` switch-offs and recorded prompt answers come only from
+  the main checkout's record in `~/.claude.json`.
+- Trust recorded for the main checkout or for the worktree is enough.
+- Claude reads the main checkout's `.claude/settings.local.json` and the
+  worktree's. An approval in either counts, and a rejection in either wins. On
+  Windows, Claude's documentation says the file stays with the worktree.
+
+A pending approval
 is reported as a warning, not a hard blocker: `claude -p` and Agent SDK
 sessions with the projectSettings source enabled load project `.mcp.json`
 servers without the interactive prompt according to upstream.

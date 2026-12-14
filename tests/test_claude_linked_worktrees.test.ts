@@ -149,6 +149,7 @@ test('Claude reads the main checkout record in a linked worktree', (t) => {
   const f = worktreeFixture(t);
   writeClaudeJson(f.home, {
     [f.main]: {
+      hasTrustDialogAccepted: true,
       disabledMcpServers: ['switched_off'],
       disabledMcpjsonServers: ['rejected'],
       enabledMcpjsonServers: ['approved'],
@@ -164,6 +165,7 @@ test('a Claude record stored only under the worktree path is ignored', (t) => {
   const f = worktreeFixture(t);
   writeClaudeJson(f.home, {
     [f.linked]: {
+      hasTrustDialogAccepted: true,
       mcpServers: { [SERVER]: localEntry() },
       disabledMcpServers: [SERVER],
       enabledMcpjsonServers: [SERVER],
