@@ -5,9 +5,14 @@
  * recorded approvals under the main checkout's record. Git tells the two
  * apart by giving the worktree a private git dir inside the common one.
  */
-import { realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { runGit } from './git.ts';
+
+export const CLAUDE_MAIN_LOCAL_SETTINGS =
+  "the main checkout's .claude/settings.local.json";
+export const CLAUDE_WORKTREE_LOCAL_SETTINGS =
+  "the worktree's .claude/settings.local.json";
 
 function real(path: string): string {
   try {
@@ -44,4 +49,23 @@ export function claudeProjectRecordRoot(root: string): string {
   const common = real(commonDir);
   if (real(gitDir) === common) return real(root);
   return basename(common) === '.git' ? dirname(common) : common;
+}
+
+/**
+ * The main checkout whose local settings Claude also reads, or null.
+ *
+ * Claude reads no main-checkout file on Windows, and none when the record
+ * root has no `.git` entry — the bare-repository case, where the record key
+ * is the bare directory itself rather than a checkout beside it.
+ */
+export function claudeMainLocalSettingsRoot(root: string): string | null {
+  const recordRoot = claudeProjectRecordRoot(root);
+  if (
+    recordRoot === real(root) ||
+    process.platform === 'win32' ||
+    !existsSync(join(recordRoot, '.git'))
+  ) {
+    return null;
+  }
+  return recordRoot;
 }

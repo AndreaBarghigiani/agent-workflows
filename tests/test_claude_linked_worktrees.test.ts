@@ -259,27 +259,34 @@ test('a rejection in either local settings file wins over the other approval', (
   }
 });
 
-test('each local settings file keeps its own tracked state', (t) => {
-  const f = worktreeFixture(t);
-  writeJson(join(f.main, LOCAL_SETTINGS), {
-    disabledMcpjsonServers: [SERVER],
-  });
-  git(f.main, ['add', LOCAL_SETTINGS]);
-  writeClaudeJson(f.home, {});
-  const layers = claudeSettingsLayers(f.linked, f.home);
-  const mainLayer = layers.find(([, scope]) =>
-    scope === "the main checkout's .claude/settings.local.json",
-  );
-  const worktreeLayer = layers.find(([, scope]) =>
-    scope === "the worktree's .claude/settings.local.json",
-  );
-  assert.equal(mainLayer?.[2], false, 'tracked main file');
-  assert.equal(worktreeLayer?.[2], true, 'untracked worktree file');
+test('a rejection in a tracked local file counts with and without trust', (t) => {
+  for (const checkout of ['main', 'linked'] as const) {
+    const f = worktreeFixture(t);
+    const settingsRoot = checkout === 'main' ? f.main : f.linked;
+    writeJson(join(settingsRoot, LOCAL_SETTINGS), {
+      disabledMcpjsonServers: [SERVER],
+    });
+    git(settingsRoot, ['add', LOCAL_SETTINGS]);
 
-  writeClaudeJson(f.home, {
-    [f.main]: { hasTrustDialogAccepted: true },
-  });
-  assert.equal(claudeEntryState(f.linked, SERVER, f.home, true), 'disabled');
+    writeClaudeJson(f.home, {});
+    assert.equal(
+      claudeEntryState(f.linked, SERVER, f.home, true),
+      'disabled',
+      `${checkout} file without trust`,
+    );
+    writeClaudeJson(f.home, {
+      [f.main]: { hasTrustDialogAccepted: true },
+    });
+    assert.equal(
+      claudeEntryState(f.linked, SERVER, f.home, true),
+      'disabled',
+      `${checkout} file with trust`,
+    );
+  }
+
+  const f = worktreeFixture(t);
+  const layers = claudeSettingsLayers(f.linked, f.home);
+  assert.ok(layers.every((layer) => layer.length === 2));
 });
 
 test('the main checkout local settings value outranks the worktree value', (t) => {
