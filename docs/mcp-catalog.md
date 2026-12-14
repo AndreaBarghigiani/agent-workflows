@@ -38,8 +38,12 @@ followed as installation instructions by the helper.
 
 ## Read-only offer report
 
+Commands use the default consumer dispatcher path; see [dispatcher
+paths](../README.md#dispatcher-paths) for the library checkout or a custom
+submodule path.
+
 ```bash
-node bin/agent-workflows.ts mcp_configure catalog --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure catalog --root . \
   [--machine-selections FILE]
 ```
 
@@ -100,7 +104,7 @@ decisions for suppressed recipes refuse rather than being ignored.
 Preview the exact outcome with:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure activate-catalog --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure activate-catalog --root . \
   --decisions DECISIONS_JSON [--selections-file FILE]
 ```
 
