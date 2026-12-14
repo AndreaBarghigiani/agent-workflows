@@ -43,6 +43,9 @@ reports:
   flags that apply to this checkout, and the reason for each decision.
 - `follow_ups`: the `setup_memory`, `t3_readiness` and `memory_preflight`
   commands that apply, in order, and when each runs.
+- `git`: advisory findings from local Git state: the branch is behind its
+  upstream, or the old and new pins have separate histories. They never become
+  stops and never change the exit code.
 - `mcp`: advisory findings about this machine's MCP registrations, defined in
   [MCP discovery](../../../../docs/mcp-discovery.md#update-plan-advisory).
   They never become stops and never change the exit code.
@@ -60,6 +63,13 @@ reports:
   the helper adds the ignore entry. Existing ignore rules are never
   removed.
 - `notes`: facts to carry into the handoff.
+
+Present the Git findings to the owner with the plan review, even when there
+are none, and include the notes about what could not be checked. The plan
+compares local refs that may be old. If the branch is behind, let the owner
+decide whether to update it first; don't fetch or switch branches for them.
+Separate histories are not a downgrade, even when the version number is lower;
+the library's `CHANGELOG.md` explains the new numbering.
 
 Present the MCP findings to the owner with the plan review: both counts, the
 manifest notice, unreadable files, and each harness with its reason. Say that
@@ -269,6 +279,17 @@ git ls-tree FETCH_HEAD -- <library-path>
 ```
 
 Report the update as landed only when that listing shows the new pin SHA.
+
+A local `git merge` doesn't move the submodule, even with
+`submodule.recurse=true`. After merging, run:
+
+```bash
+git submodule update -- <library-path>
+git submodule status -- <library-path>
+```
+
+The status line must show the new pin SHA without a leading `+`, `-` or `U`.
+Otherwise the consumer's checks run against the old library.
 
 ## Verify and hand off
 

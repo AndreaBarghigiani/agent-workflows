@@ -35,8 +35,8 @@ The install step writes the clone-local `submodule.recurse=true` to the shared
 `.gitmodules`, and another clone stays unset until install or update runs
 there. The setting applies to every submodule in the consumer. With Git 2.56,
 `pull`, `checkout`, `switch`, `reset`, `restore`, `fetch`, `grep`, `push` and
-`read-tree` recurse into initialized submodules. `clone` and `ls-files` do
-not, and neither does `git worktree add`; `branch` recurses only when
+`read-tree` recurse into initialized submodules. `clone`, `merge` and
+`ls-files` do not, and neither does `git worktree add`; `branch` recurses only when
 `submodule.propagateBranches` is also enabled, which this install does not
 set. When `push.recurseSubmodules` is unset, push defaults to
 `--recurse-submodules=on-demand`, so it tries to publish a recorded submodule
@@ -52,8 +52,10 @@ recurse;
 This setting does not initialize or move a submodule checkout. A fresh clone
 or newly added worktree can still need one `git submodule update --init`, and
 a checkout already behind the recorded gitlink still needs one
-`git submodule update`. Each worktree has its own submodule checkout, so a
-pull in one worktree moves only that worktree's submodule.
+`git submodule update`. So does a checkout after a local `git merge`, which
+doesn't move the submodule either; `git submodule status` shows no leading `+`
+once it matches. Each worktree has its own submodule checkout, so a pull in one
+worktree moves only that worktree's submodule.
 
 Each checkout has its own links and local routing. A clean clone can initialize
 the pin and repeat the consumer's selected setup; it should not copy credentials

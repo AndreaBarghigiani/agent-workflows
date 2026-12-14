@@ -441,6 +441,19 @@ function head(): string {
   return gitOk(ctx.source, 'rev-parse', 'HEAD');
 }
 
+/** Put the consumer branch one commit behind a local upstream branch. */
+function makeConsumerBehindUpstream(): void {
+  const branch = gitOk(ctx.project, 'symbolic-ref', '--short', 'HEAD');
+  gitOk(ctx.project, 'checkout', '-q', '-b', 'upstream');
+  gitOk(
+    ctx.project,
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '-q', '--allow-empty', '-m', 'ahead',
+  );
+  gitOk(ctx.project, 'checkout', '-q', branch);
+  gitOk(ctx.project, 'branch', '-q', '--set-upstream-to=upstream');
+}
+
 /**
  * Replace the fixture's full submodule with a `tree:0` partial clone
  * checked out at `checkout`. Only that commit's trees are fetched; other
@@ -937,6 +950,24 @@ describe('UpdatePlanTests', () => {
     assert.ok(stopCodes(document).includes('target-unavailable'));
     const stop = document.stops.find((entry) => entry.code === 'target-unavailable');
     assert.ok(stop?.message.includes('git submodule init'), stop?.message);
+  });
+
+  test('test_git_findings_compare_the_pins_without_lazy_fetches', () => {
+    const local: string[][] = [];
+    const document = updatePlan.plan(ctx.source, ctx.project, {
+      target: ctx.target,
+      machine: machine(),
+      runGitImpl: (root, args, extraEnv) => {
+        if (extraEnv?.GIT_NO_LAZY_FETCH === '1') local.push(args);
+        return updatePlan.runPlanGit(root, args, extraEnv);
+      },
+    });
+    assert.equal(document.git.pins.state, 'related');
+    assert.equal(document.git.finding_count, 0);
+    assert.deepEqual(
+      local.find((args) => args[0] === 'merge-base'),
+      ['merge-base', ctx.pin, ctx.target],
+    );
   });
 
   test('test_fetch_runs_only_for_a_target_not_already_present', () => {
@@ -3905,6 +3936,35 @@ describe('DispatcherTests', () => {
     assert.match(dirty.stdout, /stop \[dirty\]/);
     assert.match(dirty.stdout, /^mcp findings: 0 to review, 0 unknown \(this machine only\)$/m);
     unlinkSync(join(ctx.source, 'dirty.txt'));
+  });
+
+  test('test_git_findings_print_before_stops_and_keep_exit_unchanged', () => {
+    buildFixture({ dispatcher: true });
+    makeConsumerBehindUpstream();
+    writeText(join(ctx.source, 'dirty.txt'), 'x\n');
+    const result = runDispatcher(
+      join(ctx.source, 'bin/agent-workflows.ts'),
+      ['update', 'plan', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(result.status, 3);
+    assert.match(result.stdout, /^git findings: 1 to review$/m);
+    const section = result.stdout.indexOf('Git findings:');
+    const stop = result.stdout.indexOf('stop [');
+    assert.ok(section >= 0, result.stdout);
+    assert.ok(stop >= 0, result.stdout);
+    assert.ok(section < stop, result.stdout);
+
+    const json = runDispatcher(
+      join(ctx.source, 'bin/agent-workflows.ts'),
+      ['update', 'plan', '--project', '.', '--json'],
+      ctx.project,
+    );
+    assert.equal(json.status, 3);
+    const document = JSON.parse(json.stdout) as updatePlan.PlanDocument;
+    assert.equal(document.git.branch.state, 'behind');
+    assert.equal(document.git.branch.behind, 1);
+    assert.equal(document.git.finding_count, 1);
   });
 
   test('test_pinned_dispatcher_reports_mcp_findings_without_changing_exit', () => {

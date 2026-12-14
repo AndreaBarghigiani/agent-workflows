@@ -2259,7 +2259,7 @@ const HELP_TEXT =
   'verifies that the local value is exactly the single string `true` without\n' +
   'writing Git config. With Git 2.56, pull, checkout, switch, reset, restore,\n' +
   'fetch, grep, push and read-tree recurse into initialized submodules. Clone,\n' +
-  'ls-files and `git worktree add` do not. `branch` recurses only when\n' +
+  'merge, ls-files and `git worktree add` do not. `branch` recurses only when\n' +
   '`submodule.propagateBranches` is also enabled, which this install does not\n' +
   'set. When `push.recurseSubmodules` is unset, push defaults to\n' +
   '`--recurse-submodules=on-demand`. A recursive branch checkout without\n' +

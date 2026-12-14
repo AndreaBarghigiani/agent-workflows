@@ -392,7 +392,8 @@ configuration. With Git 2.56:
 
 - `pull`, `checkout`, `switch`, `reset`, `restore`, `fetch`, `grep`, `push`
   and `read-tree` recurse into initialized submodules.
-- `clone` and `ls-files` do not recurse, and neither does `git worktree add`.
+- `clone`, `merge` and `ls-files` do not recurse, and neither does
+  `git worktree add`.
   `branch` recurses only when `submodule.propagateBranches` is also enabled;
   this installation does not set that policy.
 - When `push.recurseSubmodules` is unset, `push` defaults to
@@ -411,8 +412,10 @@ configuration. With Git 2.56:
 The setting does not initialize or move a submodule checkout. A fresh clone
 and a newly added worktree can still need one `git submodule update --init`;
 a checkout already behind the recorded gitlink still needs one
-`git submodule update`. Each worktree has its own submodule checkout, so a
-pull in one worktree moves only that worktree's submodule.
+`git submodule update`. So does a checkout after a local `git merge`, which
+doesn't move the submodule either; `git submodule status` shows no leading `+`
+once it matches. Each worktree has its own submodule checkout, so a pull in one
+worktree moves only that worktree's submodule.
 
 To adopt another reviewed revision, use
 [`update-agent-workflows`](.agents/skills/update-agent-workflows/SKILL.md) to
