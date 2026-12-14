@@ -3245,7 +3245,7 @@ test('test_unusual_client_files_are_reported_not_missing', () => {
   ];
   for (const target of targets) {
     for (const kind of kinds) {
-      const temp = realpathSync(makeTemp());
+      const temp = makeTemp();
       try {
         const root = copyBareProject(temp);
         const file = join(root, ...target.rel.split('/'));
@@ -3331,7 +3331,7 @@ test('test_unusual_client_files_are_reported_not_missing', () => {
 
 test('test_unusual_claude_settings_is_reported_in_check_and_plan', () => {
   if (process.platform === 'win32') return;
-  const temp = realpathSync(makeTemp());
+  const temp = makeTemp();
   try {
     const root = copyBareProject(temp);
     const settings = join(root, '.claude', 'settings.local.json');
@@ -3390,7 +3390,7 @@ test('test_unusual_file_in_plan_is_not_replaced_beside_another_client', () => {
   const kinds: UnusualTargetKind[] = ['fifo', 'broken-link', 'directory'];
   for (const target of targets) {
     for (const kind of kinds) {
-      const temp = realpathSync(makeTemp());
+      const temp = makeTemp();
       try {
         const root = copyBareProject(temp);
         const file = join(root, ...target.rel.split('/'));
@@ -3461,7 +3461,7 @@ test('test_apply_refuses_unusual_destination_that_appears_after_plan', () => {
   const kinds: UnusualTargetKind[] = ['fifo', 'broken-link', 'directory'];
   for (const target of targets) {
     for (const kind of kinds) {
-      const temp = realpathSync(makeTemp());
+      const temp = makeTemp();
       try {
         const root = copyBareProject(temp);
         const clients = [target.client, target.witness];
@@ -3540,6 +3540,65 @@ test('test_apply_refuses_unusual_destination_that_appears_after_plan', () => {
       } finally {
         rmSync(temp, { recursive: true, force: true });
       }
+    }
+  }
+});
+
+test('test_parent_that_is_not_a_directory_is_reported_and_never_partly_applied', () => {
+  const targets = [
+    { client: 'claude', parent: '.claude', rel: '.claude/settings.local.json' },
+    { client: 'codex', parent: '.codex', rel: '.codex/config.toml' },
+  ];
+  const selections = { lint: { clients: ['codex'] }, tracker: { clients: ['claude'] } };
+  const options = {
+    machine: APPLY_MACHINE as unknown as Dict,
+    clients: ['codex', 'claude'],
+  };
+  for (const target of targets) {
+    for (const kind of ['file', 'broken-link']) {
+      const temp = makeTemp();
+      try {
+        const root = copyBareProject(temp);
+        const before = mc.buildPlan(root, APPLY_MAPPING, selections, options);
+        const parent = join(root, target.parent);
+        if (kind === 'file') writeTextFile(parent, 'owner file\n');
+        else symlinkSync('missing-target', parent);
+        const message = `${target.rel} is under ${target.parent}, which is not a directory`;
+
+        const after = mc.buildPlan(root, APPLY_MAPPING, selections, options);
+        const planned = action(after, target.client === 'claude' ? 'tracker' : 'lint', target.client);
+        assert.equal(get(planned, 'action'), 'unsupported', `${target.rel}/${kind}`);
+        assert.ok(
+          (get(planned, 'diagnostics') as string[]).some((text) => text.includes(message)),
+        );
+        assert.throws(
+          () => mc.apply(confirm(before), undefined, { machine: options.machine }),
+          new RegExp(`${target.parent}.*no files written`),
+        );
+        assert.equal(existsSync(join(root, '.mcp.json')), false);
+        assert.equal(existsSync(join(root, '.codex', 'config.toml')), false);
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('test_unusual_requirements_manifest_is_reported_not_missing', () => {
+  if (process.platform === 'win32') return;
+  for (const kind of ['fifo', 'broken-link', 'directory'] as UnusualTargetKind[]) {
+    const temp = makeTemp();
+    try {
+      const root = join(temp, 'project');
+      createUnusualTarget(join(root, '.agents', 'mcp-requirements.json'), kind);
+      const manifest = get(mc.assess(root, { clients: ['claude'] }), 'manifest');
+      assert.equal(get(manifest, 'present'), true);
+      assert.equal(
+        get(manifest, 'error'),
+        `.agents/mcp-requirements.json is ${UNUSUAL_TARGET_DESCRIPTIONS[kind]}; it was not read`,
+      );
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
     }
   }
 });

@@ -2116,8 +2116,8 @@ function inspectRegularClientPath(
       present: true,
       regular: false,
       diagnostic:
-        `${relativePath} is ${probe.description}, not a regular file; ` +
-        'it was not read and will not be replaced',
+        `${relativePath} is ${probe.description}; it was not read and ` +
+        'will not be replaced',
     };
   }
   return {
@@ -2131,7 +2131,6 @@ function inspectRegularClientPath(
 
 /** Refuse a non-regular write destination before any planned write starts. */
 function refuseUnusualWritePath(root: string, relativePath: string): void {
-  if ((OPENCODE_PROJECT_PATHS as readonly string[]).includes(relativePath)) return;
   const probe = probeRegularFile(join(root, relativePath));
   if (probe.state === 'unusual') {
     throw new ValueError(
@@ -8223,7 +8222,6 @@ export function apply(
   const requireCheckout = (
     rel: string,
     machineLocal = false,
-    checkUnusual = true,
   ): Dict => {
     const destination = inspectDestination(resolvedRoot, rel, {
       home: options?.home,
@@ -8239,7 +8237,6 @@ export function apply(
           `destination ${rel} resolves outside the project root; refusing — no files written`,
       );
     }
-    if (checkUnusual) refuseUnusualWritePath(resolvedRoot, rel);
     return destination;
   };
 
@@ -8288,7 +8285,6 @@ export function apply(
       const checked = requireCheckout(
         destPath,
         dictGet(proposal, 'machine_local') === true,
-        false,
       );
       if (dictGet(checked, 'allowed') !== true) {
         throw new ValueError(
@@ -8540,6 +8536,7 @@ export function apply(
       writes.set(PERSONAL_OWNERSHIP, ownershipText);
     }
   }
+  for (const rel of writes.keys()) refuseUnusualWritePath(resolvedRoot, rel);
   for (const [rel, text] of writes) {
     atomic(join(resolvedRoot, rel), text);
     dictSet(dictGet(planDict, 'files') as Dict, rel, new Map<string, unknown>([

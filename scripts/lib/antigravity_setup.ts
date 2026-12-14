@@ -7,7 +7,7 @@ export const ANTIGRAVITY_DESTINATION = '.agents/mcp_config.json';
 
 /** Install/update advisory. The setup command validates prerequisites and conflicts. */
 export function antigravitySetupNotice(root: string): string | null {
-  if (existsSync(join(root, ANTIGRAVITY_DESTINATION))) return null;
+  if (probeRegularFile(join(root, ANTIGRAVITY_DESTINATION)).state !== 'absent') return null;
   if (existsSync(join(root, ANTIGRAVITY_SETUP))) {
     return 'Antigravity project registration is missing; run the opted-in setup_antigravity_mcp command.';
   }

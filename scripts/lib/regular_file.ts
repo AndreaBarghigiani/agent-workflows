@@ -1,5 +1,6 @@
 /** Regular-file probes that never open the probed path. */
 import { lstatSync, statSync, type Stats } from 'node:fs';
+import { basename, dirname } from 'node:path';
 
 export type RegularFileProbe =
   | { state: 'absent' }
@@ -16,6 +17,14 @@ function typeLabel(stats: Stats): string {
   return 'an unusual file';
 }
 
+/** The parent's name when something that isn't a directory takes its place. */
+function blockedParent(path: string): string | null {
+  const parent = dirname(path);
+  if (!lstatSync(parent, { throwIfNoEntry: false })) return null;
+  const directory = statSync(parent, { throwIfNoEntry: false })?.isDirectory();
+  return directory ? null : basename(parent);
+}
+
 /**
  * Classify a path without following content into it. A symlink to a regular
  * file is a file; a dangling or non-file target is unusual rather than absent.
@@ -26,8 +35,14 @@ export function probeRegularFile(path: string): RegularFileProbe {
     lexical = lstatSync(path);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { state: 'absent' };
-    return { state: 'error', error };
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return { state: 'error', error };
+    try {
+      const parent = blockedParent(path);
+      if (parent === null) return { state: 'absent' };
+      return { state: 'unusual', description: `under ${parent}, which is not a directory` };
+    } catch (parentError) {
+      return { state: 'error', error: parentError };
+    }
   }
 
   let resolved: Stats;

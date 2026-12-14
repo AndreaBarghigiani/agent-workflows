@@ -1,7 +1,9 @@
 // Machine-local personal MCP registration tests (issue #11).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -83,6 +85,26 @@ function confirmedApply(plan: unknown, docs: unknown) {
     machineSelections: selections(docs),
   });
 }
+
+test('an unusual ownership file stops apply before any write', () => {
+  if (process.platform === 'win32') return;
+  for (const kind of ['fifo', 'broken-link', 'directory']) {
+    const root = rootWithIgnores(temp());
+    const docs = personalDocument({ claude: ['--claude'] });
+    const ownership = join(root, '.agents/mcp-personal.json');
+    if (kind === 'fifo') assert.equal(spawnSync('mkfifo', [ownership]).status, 0);
+    else if (kind === 'broken-link') symlinkSync('missing-target', ownership);
+    else mkdirSync(ownership);
+    const before = lstatSync(ownership).ino;
+    const plan = build(root, docs, ['personal'], ['claude']);
+    assert.throws(
+      () => confirmedApply(plan, docs),
+      /\.agents\/mcp-personal\.json is a .*no files written/,
+    );
+    assert.equal(lstatSync(ownership).ino, before);
+    assert.equal(existsSync(join(root, '.mcp.json')), false);
+  }
+});
 
 test('personal stdio entries reach every checkout client native syntax, stay redacted, and reapply cleanly', () => {
   const base = temp();
