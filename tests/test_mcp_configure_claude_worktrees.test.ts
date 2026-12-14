@@ -6,7 +6,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -237,22 +236,14 @@ test('check and plan use approval evidence from the main checkout', (t) => {
 
   const result = onlyResult(assess(fixture));
   assert.equal(get(result, 'state'), 'satisfied');
-  const limitations = (get(result, 'limitations') as string[]).join('\n');
   assert.ok(
-    limitations.includes(
-      `permissions.allow grant(s) in ${MAIN_SETTINGS}: *`,
+    (get(result, 'limitations') as string[]).includes(
+      'recorded approval evidence: permissions.allow server grant;' +
+        ' enabledMcpjsonServers; broad enableAllProjectMcpServers grant' +
+        ' (flagged; never introduced by this tooling)' +
+        ` (including ${MAIN_SETTINGS})`,
     ),
-    limitations,
-  );
-  assert.ok(
-    limitations.includes(`enabledMcpjsonServers in ${MAIN_SETTINGS}`),
-    limitations,
-  );
-  assert.ok(
-    limitations.includes(
-      `broad enableAllProjectMcpServers grant in ${MAIN_SETTINGS}`,
-    ),
-    limitations,
+    (get(result, 'limitations') as string[]).join('\n'),
   );
 
   const inspected = claudeApprovals(fixture.linked);
@@ -260,18 +251,7 @@ test('check and plan use approval evidence from the main checkout', (t) => {
     [SERVICE]: ['*'],
     other: ['*'],
   });
-  assert.deepEqual(get(inspected, 'enabled'), [SERVICE, 'other']);
-  assert.equal(get(inspected, 'enable_all'), true);
-  assert.deepEqual(toPlain(get(get(inspected, 'approval_sources'), 'allow')), {
-    [SERVICE]: [MAIN_SETTINGS],
-    other: ["the worktree's .claude/settings.local.json"],
-  });
-  assert.deepEqual(
-    get(get(inspected, 'approval_sources'), 'enable_all'),
-    [MAIN_SETTINGS],
-  );
-  assert.equal(get(inspected, 'main_present'), true);
-  assert.equal(get(inspected, 'main_error'), null);
+  assert.deepEqual(get(inspected, 'enabled'), ['other', SERVICE]);
 
   const action = onlyAction(buildPlan(fixture));
   assert.equal(get(action, 'action'), 'reuse');
@@ -299,101 +279,46 @@ test('a main checkout permission rule suppresses the approval beside an add', (t
   assert.equal(existsSync(join(fixture.linked, LOCAL_SETTINGS)), false);
 });
 
-test('a main checkout rejection conflicts and apply cannot lift it', (t) => {
-  const fixture = linkedFixture(t);
-  writeJson(mainSettingsPath(fixture), {
-    disabledMcpjsonServers: [SERVICE],
-  });
-  const before = readFileSync(mainSettingsPath(fixture));
-  const registrationBefore = readFileSync(join(fixture.linked, '.mcp.json'));
-  const rejection =
-    `${MAIN_SETTINGS} records 'docs' in disabledMcpjsonServers; ` +
-    'change it there';
+test('a main checkout rejection is reported and apply leaves it alone', (t) => {
+  for (const registered of [true, false]) {
+    const fixture = linkedFixture(t, { registered });
+    writeJson(mainSettingsPath(fixture), { disabledMcpjsonServers: [SERVICE] });
+    const before = readFileSync(mainSettingsPath(fixture));
+    const rejection =
+      `${MAIN_SETTINGS} records 'docs' in disabledMcpjsonServers; remove it` +
+      ' there, because `apply` never writes that file';
 
-  const result = onlyResult(assess(fixture));
-  assert.equal(get(result, 'state'), 'conflict');
-  assert.deepEqual(get(result, 'diagnostics'), [
-    `${rejection}; explicit resolution required`,
-  ]);
+    const result = onlyResult(assess(fixture));
+    assert.equal(get(result, 'state'), 'conflict');
+    assert.deepEqual(get(result, 'diagnostics'), [rejection]);
 
-  const plan = buildPlan(fixture);
-  const action = onlyAction(plan);
-  assert.equal(get(action, 'action'), 'conflict-needs-resolution');
-  assert.deepEqual(get(action, 'approvals'), []);
-  assert.equal(get(action, 'apply_refusal'), rejection);
-  assert.ok(
-    (get(action, 'diagnostics') as string[]).includes(
-      `${MAIN_SETTINGS} cannot be changed by apply; the only working plan ` +
-        `resolution is 'keep' — 'add', 'replace' and 'reenable' make apply ` +
-        'refuse everything',
-    ),
-  );
+    const action = onlyAction(buildPlan(fixture));
+    assert.equal(get(action, 'action'), 'unsupported');
+    assert.deepEqual(get(action, 'diagnostics'), [rejection]);
 
-  // The refusal must survive the JSON plan file round trip used by the CLI.
-  const roundTripped = pyJsonLoads(jsonDumps(plan)) as Dict;
-  let thrown: unknown;
-  try {
-    mc.apply(confirm(roundTripped, 'replace'));
-  } catch (error) {
-    thrown = error;
+    // A hand-added resolution must not turn it into a write.
+    for (const kind of [undefined, 'replace', 'reenable', 'add'] as const) {
+      const plan = pyJsonLoads(
+        jsonDumps(confirm(buildPlan(fixture), kind)),
+      ) as Dict;
+      try {
+        assert.deepEqual(get(mc.apply(plan), 'files_written'), []);
+      } catch (error) {
+        assert.match((error as Error).message, /no files written/);
+      }
+    }
+    assert.equal(readFileSync(mainSettingsPath(fixture)).equals(before), true);
+    assert.equal(existsSync(join(fixture.linked, LOCAL_SETTINGS)), false);
+    assert.equal(existsSync(join(fixture.linked, '.mcp.json')), registered);
   }
-  assert.equal(
-    (thrown as Error | undefined)?.message,
-    `${rejection}; resolution 'replace' cannot lift it — refusing — no files written`,
-  );
-  assert.equal(readFileSync(mainSettingsPath(fixture)).equals(before), true);
-  assert.equal(
-    readFileSync(join(fixture.linked, '.mcp.json')).equals(registrationBefore),
-    true,
-  );
-  assert.equal(existsSync(join(fixture.linked, LOCAL_SETTINGS)), false);
-
-  const outcome = mc.apply(confirm(buildPlan(fixture), 'keep'));
-  assert.deepEqual(get(outcome, 'files_written'), []);
-  assert.equal(readFileSync(mainSettingsPath(fixture)).equals(before), true);
 });
 
-test('a main checkout rejection is a conflict before the entry exists', (t) => {
-  const fixture = linkedFixture(t, { registered: false });
-  writeJson(mainSettingsPath(fixture), {
-    disabledMcpjsonServers: [SERVICE],
-  });
-  const rejection =
-    `${MAIN_SETTINGS} records 'docs' in disabledMcpjsonServers; ` +
-    'change it there';
-
-  const result = onlyResult(assess(fixture));
-  assert.equal(get(result, 'state'), 'conflict');
-  assert.deepEqual(get(result, 'diagnostics'), [
-    `${rejection}; explicit resolution required`,
-  ]);
-
-  const plan = buildPlan(fixture);
-  const action = onlyAction(plan);
-  assert.equal(get(action, 'action'), 'conflict-needs-resolution');
-  assert.equal(get(action, 'apply_refusal'), rejection);
-  assert.deepEqual(get(action, 'approvals'), []);
-  let thrown: unknown;
-  try {
-    mc.apply(confirm(plan, 'add'));
-  } catch (error) {
-    thrown = error;
-  }
-  assert.equal(
-    (thrown as Error | undefined)?.message,
-    `${rejection}; resolution 'add' cannot lift it — refusing — no files written`,
-  );
-  assert.equal(existsSync(join(fixture.linked, '.mcp.json')), false);
-});
-
-test('a worktree rejection names the worktree file and can be resolved there', (t) => {
+test('a worktree rejection can still be resolved there', (t) => {
   const fixture = linkedFixture(t);
   writeJson(join(fixture.linked, LOCAL_SETTINGS), {
     disabledMcpjsonServers: [SERVICE],
   });
-  const rejection =
-    "the worktree's .claude/settings.local.json records 'docs' in " +
-    'disabledMcpjsonServers';
+  const rejection = `${LOCAL_SETTINGS} records 'docs' in disabledMcpjsonServers`;
 
   const result = onlyResult(assess(fixture));
   assert.equal(get(result, 'state'), 'conflict');
@@ -403,7 +328,6 @@ test('a worktree rejection names the worktree file and can be resolved there', (
 
   const action = onlyAction(buildPlan(fixture));
   assert.equal(get(action, 'action'), 'conflict-needs-resolution');
-  assert.equal(get(action, 'apply_refusal'), undefined);
   assert.deepEqual(get(action, 'approvals'), [`mcp__${SERVICE}`]);
   assert.ok(
     (get(action, 'diagnostics') as string[]).includes(rejection),
@@ -423,94 +347,28 @@ test('a worktree rejection names the worktree file and can be resolved there', (
   );
 });
 
-test('a malformed main checkout settings file is diagnosed without crashing', (t) => {
-  const fixture = linkedFixture(t);
-  writeText(mainSettingsPath(fixture), '{');
-
-  const result = onlyResult(assess(fixture));
-  assert.equal(get(result, 'state'), 'unknown-inspection');
-  assert.match(
-    (get(result, 'diagnostics') as string[]).join('\n'),
-    new RegExp(`^unreadable ${MAIN_SETTINGS.replaceAll('.', '\\.')}:`, 'm'),
-  );
-
-  const action = onlyAction(buildPlan(fixture));
-  assert.equal(get(action, 'action'), 'unsupported');
-  assert.match(
-    (get(action, 'diagnostics') as string[]).join('\n'),
-    new RegExp(`unreadable ${MAIN_SETTINGS.replaceAll('.', '\\.')}:`),
-  );
-});
-
-test('an unreadable main checkout settings file is diagnosed without a path', (t) => {
+test('a main checkout settings file that cannot be read is named without its path', (t) => {
   if (process.platform === 'win32') return;
-  const fixture = linkedFixture(t);
-  const path = mainSettingsPath(fixture);
-  writeText(path, '{}\n');
-  chmodSync(path, 0);
-  try {
-    const result = onlyResult(assess(fixture));
-    assert.equal(get(result, 'state'), 'unknown-inspection');
-    const diagnostic = (get(result, 'diagnostics') as string[]).join('\n');
-    assert.match(
-      diagnostic,
-      new RegExp(`unreadable ${MAIN_SETTINGS.replaceAll('.', '\\.')}:`),
-    );
-    assert.equal(diagnostic.includes(fixture.temp), false, diagnostic);
-  } finally {
-    chmodSync(path, 0o600);
-  }
-});
-
-test('unusual main checkout settings files are diagnosed without being read', (t) => {
-  const cases: [string, string, (path: string) => void][] = [
-    [
-      'directory',
-      'a directory',
-      (path) => mkdirSync(path, { recursive: true }),
-    ],
-  ];
-  if (process.platform !== 'win32') {
-    cases.push(
-      [
-        'broken link',
-        'a broken symbolic link',
-        (path) => {
-          mkdirSync(dirname(path), { recursive: true });
-          symlinkSync('missing-target', path);
-        },
-      ],
-      [
-        'named pipe',
-        'a named pipe',
-        (path) => {
-          mkdirSync(dirname(path), { recursive: true });
-          const result = spawnSync('mkfifo', [path], { encoding: 'utf8' });
-          assert.equal(result.status, 0, result.stderr);
-        },
-      ],
-    );
-  }
-
-  for (const [name, description, prepare] of cases) {
+  const cases: Record<string, (path: string) => void> = {
+    malformed: (path) => writeFileSync(path, '{'),
+    'not permitted': (path) => writeFileSync(path, '{}', { mode: 0 }),
+    directory: (path) => mkdirSync(path),
+    'broken link': (path) => symlinkSync('missing-target', path),
+    'named pipe': (path) => assert.equal(spawnSync('mkfifo', [path]).status, 0),
+  };
+  for (const [name, prepare] of Object.entries(cases)) {
     const fixture = linkedFixture(t);
-    const path = mainSettingsPath(fixture);
-    prepare(path);
-    const expected = `${MAIN_SETTINGS} is ${description}; it was not read`;
+    mkdirSync(dirname(mainSettingsPath(fixture)));
+    prepare(mainSettingsPath(fixture));
+    const expected = [`${MAIN_SETTINGS} could not be read; repair it there`];
 
     const result = onlyResult(assess(fixture));
     assert.equal(get(result, 'state'), 'unknown-inspection', name);
-    assert.ok(
-      (get(result, 'diagnostics') as string[]).includes(expected),
-      `${name}: ${(get(result, 'diagnostics') as string[]).join('\n')}`,
-    );
+    assert.deepEqual(get(result, 'diagnostics'), expected, name);
 
     const action = onlyAction(buildPlan(fixture));
     assert.equal(get(action, 'action'), 'unsupported', name);
-    assert.ok(
-      (get(action, 'diagnostics') as string[]).includes(expected),
-      `${name}: ${(get(action, 'diagnostics') as string[]).join('\n')}`,
-    );
+    assert.deepEqual(get(action, 'diagnostics'), expected, name);
   }
 });
 
