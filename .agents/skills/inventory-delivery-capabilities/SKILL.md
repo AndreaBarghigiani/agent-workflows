@@ -39,18 +39,14 @@ instead. Do not substitute a nearby model.
 
 ## Read the machine-local harness report
 
-From a consumer checkout, adjusting the library path if it is pinned
-elsewhere:
+From a consumer checkout:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts mcp_configure harnesses --root . --format json
 ```
 
-From a library checkout:
-
-```bash
-node bin/agent-workflows.ts mcp_configure harnesses --root . --format json
-```
+For a library checkout or custom submodule path, see [dispatcher
+paths](../../../README.md#dispatcher-paths).
 
 Check `kind: "harness-detection"` and `version: 1`; the fields are described in
 [harness detection](../../../docs/harness-detection.md). If the command is

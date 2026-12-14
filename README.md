@@ -277,6 +277,13 @@ Ordinary captures write to the configured project. Read that project first, then
 
 A **consumer** is the project checkout using this library. It needs a root `AGENTS.md` and Git. A native MCP connection to Basic Memory is needed only when configuring or using memory workflows. Node.js 22.18+ runs setup and library validation. No custom memory service or hook is installed.
 
+### Dispatcher paths
+
+Consumer-facing commands use the default submodule path, as in
+`node .agent-workflows/bin/agent-workflows.ts ...`. Inside this library's own
+checkout use `node bin/agent-workflows.ts ...` instead; when the submodule is
+pinned at another path, replace `.agent-workflows` with that path.
+
 ### 1. Add the library and install the versioned toolkit
 
 From the consumer root, set `library_sha` to the reviewed release commit that

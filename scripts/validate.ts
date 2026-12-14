@@ -29,6 +29,31 @@ function isFile(path: string): boolean {
   }
 }
 
+const CONSUMER_COMMAND_DOCS = new Set([
+  'docs/harness-detection.md',
+  'docs/mcp-catalog.md',
+  'docs/mcp-discovery.md',
+]);
+const LIBRARY_DISPATCHER =
+  /(^|[\s`"'(])(?:\.\/)?bin\/agent-workflows\.ts\b/;
+const DIRECT_SCRIPT =
+  /\bnode\s+(?:--\S+\s+)*["']?(?:\.\/)?scripts\/([A-Za-z0-9_-]+\.ts)\b/;
+
+function checkConsumerCommandPaths(file: string, content: string): void {
+  for (const [index, line] of content.split('\n').entries()) {
+    // A consumer may name its own scripts; only the library's are wrong.
+    const script = DIRECT_SCRIPT.exec(line)?.[1];
+    if (
+      LIBRARY_DISPATCHER.test(line) ||
+      (script !== undefined && isFile(join(import.meta.dirname, script)))
+    ) {
+      throw new ValueError(
+        `Library-only command path in consumer instructions: ${file}:${index + 1}`,
+      );
+    }
+  }
+}
+
 /** `yaml.safe_load` — PyYAML is YAML 1.1 and permissive on duplicate keys. */
 function safeLoad(text: string): unknown {
   const doc = parseDocument(text, {
@@ -139,7 +164,8 @@ function run(): number {
   }
 
   for (const file of markdownFiles(root, root)) {
-    const parts = relative(root, file).split('/');
+    const relativePath = relative(root, file);
+    const parts = relativePath.split('/');
     if (basename(file).startsWith('._') || basename(file) === '.DS_Store') {
       continue;
     }
@@ -160,13 +186,19 @@ function run(): number {
     ) {
       continue;
     }
-    for (const match of readText(file).matchAll(/\]\(([^)]+)\)/g)) {
+    const content = readText(file);
+    const skillFile =
+      parts.length > 3 && parts[0] === '.agents' && parts[1] === 'skills';
+    if (skillFile || CONSUMER_COMMAND_DOCS.has(relativePath)) {
+      checkConsumerCommandPaths(relativePath, content);
+    }
+    for (const match of content.matchAll(/\]\(([^)]+)\)/g)) {
       let target = match[1];
       if (target.includes('://') || target.startsWith('#')) continue;
       target = target.split('#', 1)[0];
       if (!existsSync(join(dirname(file), target))) {
         throw new ValueError(
-          `Broken supporting link: ${relative(root, file)} -> ${target}`,
+          `Broken supporting link: ${relativePath} -> ${target}`,
         );
       }
     }

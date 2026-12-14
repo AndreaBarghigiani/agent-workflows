@@ -11,10 +11,12 @@ referenced environment variables are set — by name only. It is exposed as
 ## Invocation
 
 ```sh
-node bin/agent-workflows.ts mcp_configure discover [--root ROOT] [--format json|summary|machine]
-node scripts/mcp_configure.ts discover [--root ROOT] [--format json|summary|machine]
-node scripts/mcp_discover.ts [--root ROOT] [--format json|summary|machine]
+node .agent-workflows/bin/agent-workflows.ts mcp_configure discover [--root ROOT] [--format json|summary|machine]
 ```
+
+The command uses the default consumer dispatcher path; see [dispatcher
+paths](../README.md#dispatcher-paths) for the library checkout or a custom
+submodule path.
 
 `--root` selects the project checkout and defaults to `.`. `json` is the
 default and prints the versioned inventory, including the harness-detection
@@ -27,8 +29,8 @@ Discovery itself writes nothing. In Bash, the machine descriptor can feed a
 check without creating a file:
 
 ```sh
-node bin/agent-workflows.ts mcp_configure check --root . \
-  --machine <(node bin/agent-workflows.ts mcp_configure discover --root . --format machine)
+node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . \
+  --machine <(node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format machine)
 ```
 
 Library callers use:
