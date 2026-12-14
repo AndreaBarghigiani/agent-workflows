@@ -12,9 +12,8 @@ Use its [provider discovery and selection guidance](references/provider-selectio
 when an update mentions an execution harness or provider.
 Use the consumer's check guidance to resolve exact required commands, context
 and scope. When a repository-wide formatter is configured, give the owner the
-documented generated and vendored paths to exclude, using the documented example
-when that formatter is covered; never edit the consumer's formatter
-configuration. Preserve local work, recorded capability choices, routing and
+[files it should skip](../../../docs/consumer-checks.md#files-a-formatter-should-skip);
+never edit its configuration. Preserve local work, recorded capability choices, routing and
 overrides. A pin update
 does not authorize editing shared-library source or another project.
 

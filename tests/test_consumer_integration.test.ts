@@ -253,30 +253,26 @@ function trackedFiles(root: string): Set<string> {
   return new Set(output === '' ? [] : output.split('\n'));
 }
 
-function formatterInventory(markdown: string): string[] {
-  const start = markdown.indexOf('## Keep generated and vendored files out of formatters');
-  const end = markdown.indexOf('\n## Evidence and approval', start);
-  assert.notEqual(start, -1, 'consumer check guidance has the formatter inventory');
-  assert.notEqual(end, -1, 'formatter inventory section ends before evidence guidance');
-  const paths: string[] = [];
-  for (const line of markdown.slice(start, end).split('\n')) {
-    if (!line.startsWith('| `')) continue;
-    const cells = line.split('|').map((cell) => cell.trim());
-    const matches = [...cells[1].matchAll(/`([^`]+)`/g)];
-    paths.push(...matches.map((match) => match[1]));
-  }
-  assert.ok(paths.length > 0, 'formatter inventory has documented paths');
-  return paths;
-}
-
-function inventoryCovers(inventory: string[], path: string): boolean {
-  return inventory.some((entry) => {
-    if (entry.endsWith('/')) {
-      const directory = entry.slice(0, -1);
-      return path === directory || path.startsWith(entry);
-    }
-    return path === entry;
-  });
+/** Paths in the formatter section: to skip, all named, and Biome's. */
+function formatterPaths(markdown: string): {
+  skip: string[];
+  documented: string[];
+  biome: string[];
+} {
+  const section = markdown
+    .split('## Files a formatter should skip\n')[1]
+    .split('\n## ')[0];
+  const [list, examples] = section.split('### Examples');
+  const paths = (text: string) =>
+    [...text.matchAll(/`([^`\s]+)`/g)].map((match) => match[1]);
+  const skip = list
+    .split('\n')
+    .filter((line) => line.startsWith('| `'))
+    .flatMap((line) => paths(line.split('|')[1]));
+  const biome = JSON.parse(examples.split('```json')[1].split('```')[0]) as {
+    files: { includes: string[] };
+  };
+  return { skip, documented: paths(list), biome: biome.files.includes };
 }
 
 function assertRefreshProbe(fixture: ConsumerFixture): void {
@@ -295,11 +291,11 @@ function assertRefreshProbe(fixture: ConsumerFixture): void {
   );
 }
 
-test('formatter inventory covers tracked files created by main consumer setup', (t) => {
+test('the formatter list covers every tracked file setup creates', (t) => {
   const fixture = consumerFixture(t);
 
   // Antigravity setup reads owner-reviewed inputs; seed them before the
-  // baseline so only setup output is compared with the documented inventory.
+  // baseline so only setup output is compared with the documented list.
   const publicRemote = JSON.parse(
     readText(join(MCP_FIXTURES, 'public-remote.json')),
   ) as { services: { guidance: string[] }[] };
@@ -384,20 +380,25 @@ clients = ["claude", "codex", "opencode"]
     .sort();
   assert.ok(created.length > 0, 'setup produced tracked files');
 
-  const inventory = formatterInventory(readText(
-    join(fixture.library, 'docs/consumer-checks.md'),
-  ));
-  const undocumented = created.filter(
-    (path) => !inventoryCovers(inventory, path),
+  const { skip, documented, biome } = formatterPaths(
+    readText(join(fixture.library, 'docs/consumer-checks.md')),
   );
   assert.deepEqual(
-    undocumented,
+    created.filter(
+      (path) =>
+        !documented.some((entry) =>
+          entry.endsWith('/') ? path.startsWith(entry) : path === entry),
+    ),
     [],
     'tracked files created by setup are missing from docs/consumer-checks.md',
   );
+  assert.deepEqual(
+    biome,
+    ['**', ...skip.map((path) => `!!${path.replace(/\/$/, '')}`)],
+    'the Biome example matches the list',
+  );
 
-  // Machine-local connection output is intentionally ignored, so it is not
-  // part of the tracked inventory even when generation is enabled.
+  // Machine-local connection output stays ignored, so it isn't in the list.
   for (const path of ['.mcp.json', '.codex/config.toml', 'opencode.json']) {
     assert.ok(existsSync(join(fixture.root, path)), `${path} was generated`);
     assert.ok(!tracked.has(path), `${path} must remain untracked`);
