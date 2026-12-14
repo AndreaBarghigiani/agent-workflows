@@ -73,8 +73,10 @@ Discover required lint and formatting checks for both issue-only and
 memory-enabled consumers from their root and path-specific `AGENTS.md`,
 engineering docs, and tooling configuration. Follow
 [`consumer check guidance`](../../../docs/consumer-checks.md); report exact
-commands, execution context, scope, conflicts, or missing declarations. Do not
-install tools or rewrite consumer policy.
+commands, execution context, scope, conflicts, or missing declarations. When a
+repository-wide formatter is configured, give the owner the
+[files it should skip](../../../docs/consumer-checks.md#files-a-formatter-should-skip);
+never edit its configuration. Do not install tools or rewrite consumer policy.
 
 This library's GitHub issue workflow requires configured `gh` access. Check
 `gh auth status` and a targeted read such as `gh issue view <number>
