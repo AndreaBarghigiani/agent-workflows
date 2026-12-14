@@ -41,6 +41,8 @@ related_projects = []
 mcp_server = "basic_memory_test"
 `;
 const LEGACY = 'd1f5c5265254de258fd928228291c261fb4c99b6';
+const SERVER_RECORD =
+  '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16\n';
 
 function writeText(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -197,6 +199,184 @@ test('test_unknowns_are_never_reported_as_compatible', withConsumer((c) => {
   }
   c.upstream('v1.0.0', undefined, 'someone/else');
   assert.equal(c.verdict('1.0.0')[0], 'unknown');
+}));
+
+test('test_recorded_release_matches_flag_and_names_source_and_date', withConsumer((c) => {
+  c.upstream('v1.0.0');
+  writeText(join(c.root, '.agents/memory/config.toml'), CONFIG + SERVER_RECORD);
+  const flagged = preflight.preflight(c.root, '1.0.0');
+  const recorded = preflight.preflight(c.root);
+  assert.equal(recorded['verdict'], 'compatible');
+  assert.equal(recorded['verdict'], flagged['verdict']);
+  assert.equal(recorded['server_release'], '1.0.0');
+  assert.equal(recorded['server_release_source'], 'recorded');
+  assert.equal(recorded['recorded_server_release'], '1.0.0');
+  assert.equal(recorded['recorded_server_release_confirmed_on'], '2026-11-16');
+  assert.equal(recorded['server_release_mismatch'], false);
+  const reason = (recorded['reasons'] as string[]).join(' ');
+  assert.match(reason, /recorded in \.agents\/memory\/config\.toml/);
+  assert.match(reason, /confirmed on 2026-11-16/);
+}));
+
+test('test_config_toml_release_wins_over_config_md_until_absent', withConsumer((c) => {
+  c.upstream('v1.0.0');
+  writeText(join(c.root, '.agents/memory/config.toml'), CONFIG + SERVER_RECORD);
+  writeText(
+    join(c.root, '.agents/memory/config.md'),
+    setup.serverReleaseGuidance({
+      release: '0.23.2',
+      confirmed_on: '2025-01-31',
+    }),
+  );
+  let record = preflight.preflight(c.root);
+  assert.equal(record['server_release'], '1.0.0');
+  assert.match(
+    (record['reasons'] as string[]).join(' '),
+    /config\.toml/,
+  );
+  writeText(join(c.root, '.agents/memory/config.toml'), CONFIG);
+  record = preflight.preflight(c.root);
+  assert.equal(record['server_release'], null);
+  assert.equal(record['server_release_source'], null);
+  assert.equal(record['verdict'], 'unknown');
+  unlinkSync(join(c.root, '.agents/memory/config.toml'));
+  record = preflight.preflight(c.root);
+  assert.equal(record['server_release'], '0.23.2');
+  assert.equal(record['server_release_source'], 'recorded');
+  assert.equal(record['verdict'], 'incompatible');
+  const reason = (record['reasons'] as string[]).join(' ');
+  assert.match(reason, /config\.md/);
+  assert.match(reason, /confirmed on 2025-01-31/);
+}));
+
+test('test_differing_flag_is_used_reported_and_leaves_record', withConsumer((c) => {
+  c.upstream('v1.0.0');
+  const target = join(c.root, '.agents/memory/config.toml');
+  writeText(target, CONFIG + SERVER_RECORD);
+  const before = readText(target);
+  const same = preflight.preflight(c.root, 'v1.0.0');
+  assert.equal(same['server_release_source'], 'flag');
+  assert.equal(same['server_release_mismatch'], false);
+  const record = preflight.preflight(c.root, '0.23.2');
+  assert.equal(record['server_release'], '0.23.2');
+  assert.equal(record['server_release_source'], 'flag');
+  assert.equal(record['server_release_mismatch'], true);
+  assert.equal(record['verdict'], 'incompatible');
+  const reason = (record['reasons'] as string[]).join(' ');
+  assert.match(reason, /--server-release '0\.23\.2' differs/);
+  assert.match(reason, /recorded server release '1\.0\.0'/);
+  assert.match(reason, /confirmed on 2026-11-16/);
+  assert.match(reason, /leaving the record unchanged/);
+  // An empty flag is still a flag: it never falls back to the record.
+  assert.equal(c.verdict('')[0], 'unknown');
+  assert.equal(readText(target), before);
+}));
+
+test('test_unreviewed_record_is_kept_and_old_date_changes_no_verdict', withConsumer((c) => {
+  c.upstream('v1.0.0');
+  const target = join(c.root, '.agents/memory/config.toml');
+  const unreviewed =
+    CONFIG +
+    '[server]\nrelease = "1.0.1"\nconfirmed_on = 2020-02-29\n';
+  writeText(target, unreviewed);
+  assert.equal(preflight.preflight(c.root)['verdict'], 'unknown');
+  assert.equal(preflight.preflight(c.root, '1.0.1')['verdict'], 'unknown');
+  assert.equal(readText(target), unreviewed);
+  writeText(target, CONFIG + SERVER_RECORD.replace('2026-11-16', '2020-02-29'));
+  assert.equal(preflight.preflight(c.root)['verdict'], 'compatible');
+  writeText(
+    target,
+    CONFIG + SERVER_RECORD.replace('confirmed_on = 2026-11-16', 'confirmed_on = "2026-11-16"'),
+  );
+  assert.equal(preflight.preflight(c.root)['verdict'], 'compatible');
+  assert.equal(
+    preflight.preflight(c.root)['recorded_server_release_confirmed_on'],
+    '2026-11-16',
+  );
+}));
+
+test('test_invalid_server_record_is_reported_and_never_a_pass', withConsumer((c) => {
+  c.upstream('v1.0.0');
+  const target = join(c.root, '.agents/memory/config.toml');
+  for (const [table, field] of [
+    ['[server]\nrelease = "1.0.0"\n', 'server.confirmed_on'],
+    ['[server]\nconfirmed_on = 2026-11-16\n', 'server.release'],
+    [
+      '[server]\nrelease = "1.0.0 beta"\nconfirmed_on = 2026-11-16\n',
+      'server.release',
+    ],
+    [
+      '[server]\nrelease = ["1.0.0"]\nconfirmed_on = 2026-11-16\n',
+      'server.release',
+    ],
+    // The TOML parser rejects these two itself, so it names the line.
+    [
+      '[server]\nrelease = 1.0.0\nconfirmed_on = 2026-11-16\n',
+      'illegal character in numeric literal \\(at line',
+    ],
+    [
+      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-02-30\n',
+      'invalid date, datetime or time value \\(at line',
+    ],
+    [
+      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16\nsource = "host"\n',
+      'server.source',
+    ],
+    [
+      '[server]\nrelease = "1.0.0"\nconfirmed_on = "2026-02-30"\n',
+      'server.confirmed_on',
+    ],
+    [
+      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16T00:00:00\n',
+      'server.confirmed_on',
+    ],
+  ] as [string, string][]) {
+    writeText(target, CONFIG + table);
+    const [verdict, reason] = c.verdict();
+    assert.equal(verdict, 'unknown', table);
+    assert.match(reason, /could not be read: .*\.agents\/memory\/config\.toml/);
+    assert.match(reason, new RegExp(field));
+    assert.doesNotMatch(reason, /No --server-release/);
+    // An explicit flag still decides this run; the bad record is reported.
+    const [flagged, flaggedReason] = c.verdict('1.0.0');
+    assert.equal(flagged, 'compatible', table);
+    assert.match(flaggedReason, /using --server-release for this run/);
+    assert.match(flaggedReason, new RegExp(field));
+  }
+  writeText(target, CONFIG + SERVER_RECORD + 'x = = 1\n');
+  assert.equal(c.verdict()[0], 'unknown');
+  assert.match(c.verdict()[1], /config\.toml: .*\(at line/);
+  unlinkSync(target);
+  writeText(
+    join(c.root, '.agents/memory/config.md'),
+    '<!-- agent-workflows:memory-server-release: {"release":"1.0.0","confirmed_on":"2026-02-30"} -->\n',
+  );
+  assert.equal(c.verdict()[0], 'unknown');
+  assert.match(c.verdict()[1], /config\.md: .*server\.confirmed_on/);
+  assert.match(
+    preflight.preflight(c.root)['recorded_server_release_error'] as string,
+    /config\.md: .*server\.confirmed_on/,
+  );
+  // Undecodable text is reported by name, and the flag still decides.
+  writeFileSync(join(c.root, '.agents/memory/config.md'), Buffer.from([0xff]));
+  assert.equal(c.verdict()[0], 'unknown');
+  assert.match(c.verdict()[1], /routing in \.agents\/memory\/config\.md/);
+  assert.equal(c.verdict('1.0.0')[0], 'compatible');
+  // Damaged routing never falls back to the record in config.md.
+  writeText(
+    join(c.root, '.agents/memory/config.md'),
+    setup.serverReleaseGuidance({
+      release: '1.0.0',
+      confirmed_on: '2026-11-16',
+    }),
+  );
+  assert.equal(c.verdict()[0], 'compatible');
+  mkdirSync(target);
+  assert.equal(c.verdict()[0], 'unknown');
+  assert.match(c.verdict()[1], /routing in \.agents\/memory\/config\.toml/);
+  rmSync(target, { recursive: true });
+  symlinkSync('missing.toml', target);
+  assert.equal(c.verdict()[0], 'unknown');
 }));
 
 test('test_mixed_missing_and_broken_skills', withConsumer((c) => {

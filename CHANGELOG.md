@@ -11,6 +11,7 @@ numbering restarts here.
 
 ### Added
 
+- A project can record its Basic Memory server release and the date the owner confirmed it, in a `[server]` table in `.agents/memory/config.toml`. `memory_preflight` uses the record when `--server-release` is absent and names its source and date; a flag wins for that run, and a difference is reported. Setup also writes the record into the generated `.agents/memory/config.md`, which the preflight reads where `config.toml` is absent. Pins without this feature, including v0.4.0, refuse the new table: update the pin before recording the release. See [issue #54](https://github.com/AndreaBarghigiani/agent-workflows/issues/54).
 - `inventory-delivery-capabilities` now reads the machine-local harness report, separates session-launchable providers from installed harness CLIs and unchecked cases, covers truncated T3 model catalogs with targeted searches or explicit partial counts, and avoids treating an unlisted model as withdrawn without provider evidence. See [issue #13](https://github.com/AndreaBarghigiani/agent-workflows/issues/13).
 
 ### Fixed

@@ -69,6 +69,8 @@ mcp_server = "basic_memory"
 `;
 const CONNECTIONS =
   '[connection]\nclients = ["claude", "codex", "opencode"]\n';
+const SERVER_RECORD =
+  '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16\n';
 const PREVIOUS_MEMORY_BLOCK =
   '<!-- agent-workflows:memory:start -->\n' +
   '## Development memory\n\n' +
@@ -1242,6 +1244,149 @@ test('test_instruction_upgrade_waits_for_full_install_preflight', withConsumer((
   const before = snapshot(c.root);
   throwsRegex(() => apply(c), /Local skill override/);
   assertTreeEqual(snapshot(c.root), before);
+}));
+
+test('test_no_server_record_keeps_generated_instructions_byte_identical', withConsumer((c) => {
+  apply(c, { portable: CONN_CONFIG });
+  assert.equal(
+    readText(join(c.root, '.agents/memory/config.md')),
+    readText(join(ROOT, 'tests/fixtures/native-memory-v2-current-config.md')),
+  );
+}));
+
+test('test_server_record_is_generated_into_instructions_and_checked', withConsumer((c) => {
+  apply(c, { portable: CONFIG + SERVER_RECORD });
+  assert.equal(
+    readText(join(c.root, '.agents/memory/config.toml')),
+    CONFIG + SERVER_RECORD,
+  );
+  const generated = readText(join(c.root, '.agents/memory/config.md'));
+  assert.match(generated, /Recorded Basic Memory server release: `1\.0\.0`/);
+  assert.match(generated, /confirmed on\s+2026-11-16/);
+  assert.match(
+    generated,
+    /The version in the MCP handshake is not the Basic Memory release\./,
+  );
+  assert.match(
+    generated,
+    /agent-workflows:memory-server-release: \{"release":"1\.0\.0","confirmed_on":"2026-11-16"\}/,
+  );
+  for (const result of [apply(c), apply(c, { check: true })]) {
+    assert.deepEqual(result['server'], {
+      release: '1.0.0',
+      confirmed_on: '2026-11-16',
+    });
+  }
+  assert.equal(readText(join(c.root, '.agents/memory/config.md')), generated);
+}));
+
+test('test_combined_routing_changes_are_stale_and_edits_stay_customized', withConsumer((c) => {
+  const target = join(c.root, '.agents/memory/config.toml');
+  const instructions = join(c.root, '.agents/memory/config.md');
+  const servers = ['', SERVER_RECORD, SERVER_RECORD.replace('1.0.0', '1.0.1')];
+  const connections = [
+    '',
+    '[connection]\nclients = ["claude"]\n',
+    '[connection]\nclients = ["claude", "codex"]\n',
+  ];
+  const variants = servers.flatMap((server) =>
+    connections.flatMap((connection) =>
+      ['basic_memory', 'other_memory'].map(
+        (name) =>
+          CONFIG.replace(
+            /^mcp_server = .*$/m,
+            `mcp_server = "${name}"`,
+          ) + connection + server,
+      ),
+    ),
+  );
+  mkdirSync(dirname(target), { recursive: true });
+  for (const before of variants) {
+    writeText(target, before);
+    const [generated] = setup.expected_instructions(c.root);
+    for (const after of variants) {
+      writeText(target, after);
+      writeText(instructions, generated);
+      assert.equal(
+        setup.expected_instructions(c.root)[1],
+        before === after ? 'current' : 'stale',
+        `${before}\n=>\n${after}`,
+      );
+      writeText(
+        instructions,
+        generated.replace('"confirmed_on":"2026', '"confirmed_on":"x'),
+      );
+      if (before.includes('[server]')) {
+        assert.equal(setup.expected_instructions(c.root)[1], 'customized');
+      }
+      writeText(instructions, generated + 'Owner note.\n');
+      assert.equal(setup.expected_instructions(c.root)[1], 'customized');
+    }
+  }
+}));
+
+test('test_server_record_add_change_and_remove_are_stale_not_customized', withConsumer((c) => {
+  apply(c, { portable: CONN_CONFIG });
+  const target = join(c.root, '.agents/memory/config.toml');
+  const instructions = join(c.root, '.agents/memory/config.md');
+  writeText(target, CONN_CONFIG + SERVER_RECORD);
+  assert.equal(setup.expected_instructions(c.root)[1], 'stale');
+  throwsRegex(() => apply(c, { check: true }), /Stale generated instructions/);
+  apply(c);
+  assert.match(readText(instructions), /server release: `1\.0\.0`/);
+
+  writeText(target, CONN_CONFIG + SERVER_RECORD.replace('1.0.0', '1.0.1'));
+  assert.equal(setup.expected_instructions(c.root)[1], 'stale');
+  apply(c);
+  assert.match(readText(instructions), /server release: `1\.0\.1`/);
+
+  writeText(target, CONN_CONFIG);
+  assert.equal(setup.expected_instructions(c.root)[1], 'stale');
+  apply(c);
+  assert.equal(
+    readText(instructions),
+    readText(join(ROOT, 'tests/fixtures/native-memory-v2-current-config.md')),
+  );
+  apply(c, { check: true });
+}));
+
+test('test_invalid_server_record_is_rejected_before_setup_writes', withConsumer((c) => {
+  apply(c, { portable: CONFIG });
+  writeText(
+    join(c.root, '.agents/memory/config.toml'),
+    CONFIG + '[server]\nrelease = "1.0.0"\n',
+  );
+  const before = snapshot(c.root);
+  throwsRegex(() => apply(c), /server\.confirmed_on/);
+  assertTreeEqual(snapshot(c.root), before);
+  writeText(
+    join(c.root, '.agents/memory/config.toml'),
+    CONFIG + '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-02-30\n',
+  );
+  const invalidDate = snapshot(c.root);
+  throwsRegex(() => apply(c), /config\.toml: .*invalid date/);
+  assertTreeEqual(snapshot(c.root), invalidDate);
+}));
+
+test('test_portable_input_preserves_release_recorded_in_generated_routing', withConsumer((c) => {
+  apply(c, { portable: CONFIG + SERVER_RECORD });
+  const generated = readText(join(c.root, '.agents/memory/config.md'));
+  unlinkSync(join(c.root, '.agents/memory/config.toml'));
+  const restored = apply(c, { portable: CONFIG });
+  assert.match(
+    (restored['warnings'] as string[]).join(' '),
+    /restored release 1\.0\.0 \(confirmed on 2026-11-16\)/,
+  );
+  assert.equal(
+    readText(join(c.root, '.agents/memory/config.toml')),
+    CONFIG + '\n' + SERVER_RECORD,
+  );
+  assert.equal(readText(join(c.root, '.agents/memory/config.md')), generated);
+  assert.deepEqual(
+    readdirSync(join(c.root, '.agents/memory')).sort(),
+    ['config.md', 'config.toml'],
+  );
+  apply(c, { check: true });
 }));
 
 // --- ConnectionTests methods deferred from #113 --------------------------------
