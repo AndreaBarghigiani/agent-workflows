@@ -125,6 +125,58 @@ function commit(root: string, message: string): void {
   );
 }
 
+function executableOnPath(name: string, pathValue: string): string | null {
+  for (const directory of pathValue.split(':').filter(Boolean)) {
+    const candidate = join(directory, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function machineHome(): string {
+  return join(ctx.tmp, 'machine-home');
+}
+
+function machineXdg(): string {
+  return join(ctx.tmp, 'machine-xdg');
+}
+
+function machinePath(): string {
+  return join(ctx.tmp, 'machine-path');
+}
+
+function machineEnv(): Record<string, string> {
+  return {
+    HOME: machineHome(),
+    XDG_CONFIG_HOME: machineXdg(),
+    PATH: machinePath(),
+  };
+}
+
+function prepareMachineFixture(): void {
+  for (const path of [machineHome(), machineXdg(), machinePath()]) {
+    mkdirSync(path, { recursive: true });
+  }
+  const git = executableOnPath('git', ENV.PATH ?? '');
+  assert.ok(git, 'test requires git on the original PATH');
+  symlinkSync(git, join(machinePath(), 'git'));
+}
+
+function dispatcherEnv(): Record<string, string | undefined> {
+  if (!ctx.tmp) return ENV;
+  const env: Record<string, string | undefined> = {
+    ...ENV,
+    HOME: machineHome(),
+    XDG_CONFIG_HOME: machineXdg(),
+    PATH: machinePath(),
+  };
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CODEX_HOME;
+  delete env.OPENCODE_CONFIG;
+  delete env.OPENCODE_CONFIG_CONTENT;
+  return env;
+}
+
 function runDispatcher(
   dispatcher: string,
   args: string[],
@@ -133,7 +185,7 @@ function runDispatcher(
   const result = spawnSync(process.execPath, [dispatcher, ...args], {
     cwd,
     encoding: 'utf8',
-    env: ENV,
+    env: dispatcherEnv(),
   });
   return {
     status: result.status ?? 1,
@@ -212,6 +264,7 @@ function buildFixture(options: FixtureOptions = {}): void {
   ctx.upstream = join(ctx.tmp, 'library-source');
   mkdirSync(ctx.project);
   mkdirSync(ctx.upstream);
+  prepareMachineFixture();
   for (const root of [ctx.project, ctx.upstream]) gitOk(root, 'init', '-q');
 
   // Old revision. The library also ships the memory capability's skill;
@@ -373,8 +426,16 @@ function buildFixture(options: FixtureOptions = {}): void {
   commit(ctx.project, 'consumer pin');
 }
 
-function plan(target?: string | null): updatePlan.PlanDocument {
-  return updatePlan.plan(ctx.source, ctx.project, { target });
+function plan(
+  target?: string | null,
+  options: Partial<updatePlan.PlanOptions> = {},
+): updatePlan.PlanDocument {
+  return updatePlan.plan(ctx.source, ctx.project, {
+    target,
+    env: machineEnv(),
+    home: machineHome(),
+    ...options,
+  });
 }
 
 function head(): string {
@@ -464,7 +525,7 @@ function runPlannedCommand(command: string): {
   const result = spawnSync(process.execPath, words.slice(1), {
     cwd: ctx.project,
     encoding: 'utf8',
-    env: ENV,
+    env: dispatcherEnv(),
   });
   return {
     status: result.status ?? 1,
@@ -562,6 +623,64 @@ function enableMemory(
   writeRouting(instructions, clients);
 }
 
+const MEMORY_ENDPOINT = 'https://memory.example.test/mcp';
+const MEMORY_SECRET = 'ISSUE53_FAKE_SECRET_NEVER_EMIT';
+const PRIVATE_PATH_MARKER = 'issue53-private-machine-path';
+
+function memoryHttpEntry(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    type: 'http',
+    url: MEMORY_ENDPOINT,
+    headers: { Authorization: `Bearer ${MEMORY_SECRET}` },
+    ...extra,
+  };
+}
+
+function writeClaudeProjectServers(
+  servers: Record<string, Record<string, unknown>>,
+): void {
+  writeText(
+    join(ctx.project, '.mcp.json'),
+    JSON.stringify({ mcpServers: servers }) + '\n',
+  );
+}
+
+function writeBasicMemoryManifest(): void {
+  writeText(
+    join(ctx.project, '.agents/mcp-requirements.json'),
+    JSON.stringify({
+      version: 1,
+      services: [
+        {
+          id: 'basic-memory',
+          purpose:
+            'Persistent project notes shared across sessions, machines and clients.',
+          required: true,
+          workflows: ['*'],
+          guidance: ['AGENTS.md'],
+          connection: {
+            type: 'remote',
+            local_config_ref: 'machine-local memory connection profile',
+          },
+          verification: {
+            description: 'Read one project note; no writes.',
+            read_only: true,
+          },
+        },
+      ],
+    }) + '\n',
+  );
+}
+
+function harnessRow(
+  document: updatePlan.PlanDocument,
+  id: string,
+): updatePlan.McpHarnessFinding {
+  const row = document.mcp.memory.harnesses.find((entry) => entry.id === id);
+  assert.ok(row, `no MCP harness row for ${id}`);
+  return row;
+}
+
 function followUpKinds(document: updatePlan.PlanDocument): string[] {
   return document.follow_ups.map((entry) => entry.commands[0].split(' ')[2]);
 }
@@ -587,6 +706,361 @@ describe('UpdatePlanTests', () => {
     assert.equal(document.status, 'ready');
     assert.match(document.notes.join('\n'), /mcp_config.json is absent/);
     assert.deepEqual(fileTree(ctx.project), before);
+  });
+
+  test('mcp advisory reports checkout registrations without a manifest once', () => {
+    writeClaudeProjectServers({
+      shared_docs: memoryHttpEntry(),
+      private_command: {
+        command: join(machineHome(), PRIVATE_PATH_MARKER, 'tool'),
+        args: ['--token', MEMORY_SECRET],
+      },
+    });
+    const beforeProject = fileTree(ctx.project);
+    const beforeHome = fileTree(machineHome());
+    const beforeXdg = fileTree(machineXdg());
+
+    const document = plan();
+
+    assert.equal(document.status, 'ready');
+    assert.equal(document.mcp.state, 'checked');
+    assert.equal(document.mcp.manifest.state, 'missing');
+    assert.equal(document.mcp.manifest.checkout_registrations, 2);
+    assert.ok(document.mcp.manifest.notice?.includes('configure-mcp'));
+    assert.equal(document.mcp.finding_count, 1);
+    const text = updatePlan.renderText(document);
+    assert.match(text, /^mcp findings: 1 \(this machine only\)$/m);
+    assert.match(text, /^MCP findings:$/m);
+    assert.match(text, /manifest finding: .*configure-mcp/);
+    assert.equal(
+      (text.match(/checkout-affecting MCP registration/g) ?? []).length,
+      1,
+    );
+    assert.match(text, /scope: this machine only/);
+
+    const exposed = `${text}\n${JSON.stringify(document)}`;
+    for (const forbidden of [
+      MEMORY_ENDPOINT,
+      'memory.example.test',
+      MEMORY_SECRET,
+      PRIVATE_PATH_MARKER,
+      machineHome(),
+    ]) {
+      assert.ok(
+        !exposed.includes(forbidden),
+        `MCP output exposed ${forbidden}`,
+      );
+    }
+    assert.deepEqual(fileTree(ctx.project), beforeProject);
+    assert.deepEqual(fileTree(machineHome()), beforeHome);
+    assert.deepEqual(fileTree(machineXdg()), beforeXdg);
+  });
+
+  test('mcp advisory has no manifest notice when there are no registrations', () => {
+    writeClaudeProjectServers({});
+
+    const document = plan();
+
+    assert.equal(document.mcp.manifest.state, 'missing');
+    assert.equal(document.mcp.manifest.checkout_registrations, 0);
+    assert.equal(document.mcp.manifest.notice, null);
+    assert.equal(document.mcp.finding_count, 0);
+    const text = updatePlan.renderText(document);
+    assert.match(text, /^mcp findings: 0 \(this machine only\)$/m);
+    assert.match(text, /no advisory MCP gaps found/);
+    assert.doesNotMatch(text, /manifest finding:/);
+  });
+
+  test('mcp advisory treats broad user registrations as personal machine state', () => {
+    writeText(
+      join(machineHome(), '.claude.json'),
+      JSON.stringify({
+        mcpServers: { shared_docs: memoryHttpEntry() },
+      }) + '\n',
+    );
+
+    const document = plan();
+
+    assert.equal(document.mcp.manifest.checkout_registrations, 0);
+    assert.equal(document.mcp.manifest.notice, null);
+    assert.equal(document.mcp.finding_count, 0);
+  });
+
+  test('mcp advisory treats checkout-local user-file registrations as checkout-affecting', () => {
+    writeText(
+      join(machineHome(), '.claude.json'),
+      JSON.stringify({
+        projects: {
+          [resolve(ctx.project)]: {
+            mcpServers: { shared_docs: memoryHttpEntry() },
+          },
+        },
+      }) + '\n',
+    );
+
+    const document = plan();
+
+    assert.equal(document.mcp.manifest.checkout_registrations, 1);
+    assert.ok(document.mcp.manifest.notice?.includes('configure-mcp'));
+    assert.equal(document.mcp.finding_count, 1);
+  });
+
+  test('memory-enabled consumer reports a spelling-variant registration', () => {
+    enableMemory();
+    writeBasicMemoryManifest();
+    writeClaudeProjectServers({ 'basic-memory': memoryHttpEntry() });
+
+    const document = plan();
+
+    assert.equal(document.status, 'ready');
+    assert.equal(document.mcp.memory.applicable, true);
+    assert.equal(document.mcp.memory.state, 'checked');
+    assert.equal(document.mcp.memory.server, 'basic_memory');
+    assert.deepEqual(document.mcp.memory.spelling_variants, [
+      'basic_memory',
+      'basic-memory',
+    ]);
+    const claude = harnessRow(document, 'claude');
+    assert.equal(claude.status, 'registered');
+    assert.equal(claude.registration, 'basic-memory');
+    assert.equal(claude.scope, 'project');
+    assert.match(claude.reason, /live access|inspected files/);
+    assert.equal(
+      document.mcp.finding_count,
+      0,
+      JSON.stringify(document.mcp, null, 2),
+    );
+    const text = updatePlan.renderText(document);
+    assert.match(text, /^mcp findings: 0 \(this machine only\)$/m);
+    assert.match(text, /harness Claude Code \(claude\): registered/);
+    assert.match(text, /live access was not probed/);
+  });
+
+  test('memory-enabled consumer reports a directly inspectable harness as not registered', () => {
+    enableMemory();
+    writeClaudeProjectServers({});
+
+    const document = plan();
+
+    const claude = harnessRow(document, 'claude');
+    assert.equal(claude.status, 'not registered');
+    assert.match(claude.reason, /no enabled, effective registration/);
+    assert.equal(document.mcp.finding_count, 1);
+    assert.match(
+      updatePlan.renderText(document),
+      /harness Claude Code \(claude\): not registered/,
+    );
+  });
+
+  test('memory-declined consumer gets no per-harness memory rows', () => {
+    writeCapabilities('declined');
+    writeClaudeProjectServers({ basic_memory: memoryHttpEntry() });
+
+    const document = plan();
+
+    assert.equal(document.mcp.memory.applicable, false);
+    assert.equal(document.mcp.memory.state, 'not-applicable');
+    assert.deepEqual(document.mcp.memory.harnesses, []);
+    assert.match(
+      updatePlan.renderText(document),
+      /memory: not applicable \(memory is not enabled\)/,
+    );
+  });
+
+  test('an unreadable memory choice makes memory state could-not-be-checked', () => {
+    writeText(
+      join(ctx.project, '.agent-workflows-capabilities.json'),
+      '{not json\n',
+    );
+    writeClaudeProjectServers({});
+
+    const document = plan();
+
+    assert.equal(document.status, 'stop');
+    assert.equal(document.mcp.state, 'checked');
+    assert.equal(document.mcp.memory.state, 'could-not-be-checked');
+    assert.deepEqual(document.mcp.memory.harnesses, []);
+    assert.equal(document.mcp.finding_count, 1);
+    assert.match(
+      updatePlan.renderText(document),
+      /memory: could-not-be-checked/,
+    );
+  });
+
+  test('memory-enabled harnesses are unknown when the server name cannot be read', () => {
+    writeCapabilities('enabled');
+    writeText(join(ctx.project, '.agents/memory/config.toml'), '[broken\n');
+    writeClaudeProjectServers({});
+
+    const document = plan();
+
+    assert.equal(document.mcp.memory.applicable, true);
+    assert.equal(document.mcp.memory.state, 'could-not-be-checked');
+    assert.equal(document.mcp.memory.server, null);
+    const claude = harnessRow(document, 'claude');
+    assert.equal(claude.status, 'unknown');
+    assert.match(claude.reason, /memory server name|mcp_server/);
+    assert.equal(document.mcp.finding_count, 1);
+  });
+
+  test('t3-exposed and incompletely inventoried harnesses are unknown', () => {
+    enableMemory();
+    writeText(
+      join(ctx.project, '.agents/mcp_config.json'),
+      JSON.stringify({ mcpServers: {} }) + '\n',
+    );
+    writeText(join(ctx.project, '.devin/config.json'), '{}\n');
+    writeText(
+      join(ctx.project, 'opencode.json'),
+      JSON.stringify({ mcp: { servers: {} } }) + '\n',
+    );
+
+    const document = plan();
+
+    for (const id of ['antigravity', 'devin', 'opencode']) {
+      const row = harnessRow(document, id);
+      assert.equal(row.status, 'unknown', `${id}: ${row.reason}`);
+      assert.notEqual(row.status, 'not registered');
+    }
+  });
+
+  test('inspected registrations may make OpenCode and Antigravity registered', () => {
+    enableMemory();
+    writeText(
+      join(ctx.project, 'opencode.json'),
+      JSON.stringify({
+        mcp: {
+          servers: {
+            basic_memory: {
+              type: 'remote',
+              url: MEMORY_ENDPOINT,
+              oauth: false,
+            },
+          },
+        },
+      }) + '\n',
+    );
+    writeText(
+      join(ctx.project, '.agents/mcp_config.json'),
+      JSON.stringify({
+        mcpServers: {
+          basic_memory: { serverUrl: MEMORY_ENDPOINT, disabled: false },
+        },
+      }) + '\n',
+    );
+
+    const document = plan();
+
+    for (const id of ['opencode', 'antigravity']) {
+      const row = harnessRow(document, id);
+      assert.equal(row.status, 'registered', `${id}: ${row.reason}`);
+      assert.equal(row.registration, 'basic_memory');
+    }
+    assert.match(
+      updatePlan.renderText(document),
+      /live access was not probed/,
+    );
+  });
+
+  test('a shared inspected registration may make Devin registered without live access claims', () => {
+    enableMemory();
+    writeClaudeProjectServers({ basic_memory: memoryHttpEntry() });
+    writeText(join(ctx.project, '.devin/config.json'), '{}\n');
+
+    const document = plan();
+
+    const devin = harnessRow(document, 'devin');
+    assert.equal(devin.status, 'registered');
+    assert.equal(devin.registration, 'basic_memory');
+    assert.match(devin.reason, /import was not verified/);
+    assert.doesNotMatch(updatePlan.renderText(document), /working|reachable/);
+  });
+
+  test('an unreadable memory registration source makes the harness unknown', () => {
+    enableMemory();
+    writeText(join(ctx.project, '.mcp.json'), '{not json');
+
+    const document = plan();
+
+    const claude = harnessRow(document, 'claude');
+    assert.equal(claude.status, 'unknown');
+    assert.match(claude.reason, /could not be inspected/);
+  });
+
+  test('a disabled memory registration is not a clean registered result', () => {
+    enableMemory();
+    writeText(
+      join(ctx.project, '.codex/config.toml'),
+      '[mcp_servers.basic_memory]\n' +
+        `url = "${MEMORY_ENDPOINT}"\n` +
+        'enabled = false\n',
+    );
+
+    const document = plan();
+
+    const codex = harnessRow(document, 'codex');
+    assert.equal(codex.status, 'not registered');
+    assert.match(codex.reason, /none is enabled and effective/);
+  });
+
+  test('mcp advisory failure stays inside the section and never blocks', () => {
+    const document = plan(null, {
+      mcpAdvisoryImpl: () => {
+        throw new Error('fixture exception must not leak');
+      },
+    });
+
+    assert.equal(document.status, 'ready');
+    assert.equal(document.mcp.state, 'could-not-be-checked');
+    assert.equal(document.mcp.finding_count, 1);
+    assert.equal(document.mcp.manifest.state, 'could-not-be-checked');
+    const output = `${updatePlan.renderText(document)}\n${JSON.stringify(document)}`;
+    assert.ok(!output.includes('fixture exception must not leak'));
+    assert.match(
+      updatePlan.renderText(document),
+      /^mcp findings: 1 \(this machine only\)$/m,
+    );
+  });
+
+  test('mcp advisory reports itself unavailable on an unsupported platform', () => {
+    const document = plan(null, { platform: 'win32' });
+
+    assert.equal(document.status, 'ready');
+    assert.equal(document.mcp.state, 'could-not-be-checked');
+    assert.match(document.mcp.notes.join('\n'), /platform is unsupported/);
+    assert.equal(document.mcp.finding_count, 1);
+    assert.match(updatePlan.renderText(document), /memory: could-not-be-checked/);
+  });
+
+  test('mcp advisory is available when the pinned library predates MCP modules', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ pinAt: 'base' });
+    writeClaudeProjectServers({});
+
+    const document = plan();
+
+    assert.equal(document.mcp.state, 'checked');
+    assert.equal(document.mcp.manifest.state, 'missing');
+    assert.match(updatePlan.renderText(document), /^MCP findings:$/m);
+  });
+
+  test('update procedure requires presenting MCP findings to the owner', () => {
+    const skillText = readFileSync(
+      join(REPO, '.agents/skills/update-agent-workflows/SKILL.md'),
+      'utf8',
+    );
+    const procedure = readFileSync(
+      join(
+        REPO,
+        '.agents/skills/update-agent-workflows/references/update-procedure.md',
+      ),
+      'utf8',
+    );
+    assert.match(skillText, /present the plan's advisory MCP findings/);
+    assert.match(skillText, /including a\s+zero count/);
+    assert.match(procedure, /Present the MCP findings to the owner/);
+    assert.match(procedure, /only this machine was inspected/);
+    assert.match(procedure, /never change the exit code/);
   });
 
   test('test_routine_refresh_is_ready', () => {
@@ -645,7 +1119,7 @@ describe('UpdatePlanTests', () => {
       return spawnSync(process.execPath, words.slice(1), {
         cwd: ctx.project,
         encoding: 'utf8',
-        env: ENV,
+        env: dispatcherEnv(),
       });
     };
     const installResult = runPlanned(document.install.command);
@@ -861,6 +1335,8 @@ describe('UpdatePlanTests', () => {
       const calls: string[][] = [];
       updatePlan.plan(ctx.source, ctx.project, {
         target,
+        env: machineEnv(),
+        home: machineHome(),
         runGitImpl: (root, args) => {
           calls.push(args);
           return updatePlan.runPlanGit(root, args);
@@ -921,13 +1397,19 @@ describe('UpdatePlanTests', () => {
 
   test('test_unregistered_or_missing_pin_stops_not_pinned', () => {
     // The upstream checkout is outside the consumer.
-    const outside = updatePlan.plan(ctx.upstream, ctx.project);
+    const outside = updatePlan.plan(ctx.upstream, ctx.project, {
+      env: machineEnv(),
+      home: machineHome(),
+    });
     assert.equal(outside.status, 'stop');
     assert.deepEqual(stopCodes(outside), ['not-pinned']);
     // A copied library directory inside the consumer is not a pin.
     const copy = join(ctx.project, 'library-copy');
     cpSync(ctx.source, copy, { recursive: true });
-    const copied = updatePlan.plan(copy, ctx.project);
+    const copied = updatePlan.plan(copy, ctx.project, {
+      env: machineEnv(),
+      home: machineHome(),
+    });
     assert.equal(copied.status, 'stop');
     assert.deepEqual(stopCodes(copied), ['not-pinned']);
   });
@@ -1141,6 +1623,8 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
+      env: machineEnv(),
+      home: machineHome(),
       runGitImpl: () => {
         throw failure;
       },
@@ -1166,6 +1650,8 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
+      env: machineEnv(),
+      home: machineHome(),
       runGitImpl: (root, args) => {
         if (
           args.length === 4 &&
@@ -1967,7 +2453,7 @@ describe('FollowUpTests', () => {
       return spawnSync(process.execPath, words.slice(1), {
         cwd: ctx.project,
         encoding: 'utf8',
-        env: ENV,
+        env: dispatcherEnv(),
       });
     };
     const installResult = runPlanned(document.install.command);
@@ -2069,7 +2555,7 @@ describe('FollowUpTests', () => {
       return spawnSync(process.execPath, words.slice(1), {
         cwd: ctx.project,
         encoding: 'utf8',
-        env: ENV,
+        env: dispatcherEnv(),
       });
     };
     const installResult = runPlanned(document.install.command);
@@ -3760,7 +4246,70 @@ describe('DispatcherTests', () => {
     );
     assert.equal(dirty.status, 3);
     assert.match(dirty.stdout, /stop \[dirty\]/);
+    assert.match(dirty.stdout, /^mcp findings: \d+ \(this machine only\)$/m);
     unlinkSync(join(ctx.source, 'dirty.txt'));
+  });
+
+  test('test_pinned_dispatcher_reports_mcp_findings_without_changing_exit', () => {
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    writeClaudeProjectServers({ basic_memory: memoryHttpEntry() });
+    const dispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+
+    const result = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--project', '.', '--json'],
+      ctx.project,
+    );
+
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    const parsed = JSON.parse(result.stdout) as {
+      status: string;
+      mcp: {
+        state: string;
+        finding_count: number;
+        machine_scope: string;
+        manifest: { notice: string | null };
+        memory: {
+          harnesses: Array<{
+            id: string;
+            name: string;
+            status: string;
+            registration: string | null;
+            scope: string | null;
+            reason: string;
+          }>;
+        };
+      };
+    };
+    assert.equal(parsed.status, 'ready');
+    assert.equal(parsed.mcp.state, 'checked');
+    assert.equal(parsed.mcp.machine_scope, 'this machine');
+    assert.equal(parsed.mcp.finding_count, 1);
+    assert.ok(parsed.mcp.manifest.notice?.includes('configure-mcp'));
+    assert.deepEqual(parsed.mcp.memory.harnesses, [
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        status: 'registered',
+        registration: 'basic_memory',
+        scope: 'project',
+        reason: 'a matching enabled registration was found in inspected files',
+      },
+    ]);
+    assert.ok(!result.stdout.includes(MEMORY_ENDPOINT));
+    assert.ok(!result.stdout.includes(MEMORY_SECRET));
+
+    const human = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(human.status, 0);
+    assert.match(human.stdout, /^mcp findings: 1 \(this machine only\)$/m);
+    assert.match(human.stdout, /^MCP findings:$/m);
+    assert.match(human.stdout, /harness Claude Code \(claude\): registered/);
   });
 
   test('test_pinned_dispatcher_self_referential_link_exits_3', () => {

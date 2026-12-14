@@ -43,6 +43,14 @@ reports:
   flags that apply to this checkout, and the reason for each decision.
 - `follow_ups`: the `setup_memory`, `t3_readiness` and `memory_preflight`
   commands that apply, in order, and when each runs.
+- `mcp`: advisory findings for this machine only: whether checkout-affecting
+  registrations lack `.agents/mcp-requirements.json`, and for a
+  memory-enabled consumer whether each detected harness has a registered,
+  not registered or unknown Basic Memory connection. `registered` means a
+  matching configuration entry was found; live access was not probed.
+  `unknown` is used whenever T3 or an unreadable/uninventoried source may
+  supply the connection. The findings never create configuration, never
+  become stops and never change the exit code.
 - `owner_questions`: choices only the owner makes, such as the
   delivery-profiles offer or selecting Claude. Ask them; add the flag the
   plan names only on an explicit yes. Each question carries what the yes
@@ -57,6 +65,16 @@ reports:
   the helper adds the ignore entry. Existing ignore rules are never
   removed.
 - `notes`: facts to carry into the handoff.
+
+Present the MCP findings to the owner with the plan review: the summary
+count, the manifest notice when present, and each memory-harness row. Say
+that only this machine was inspected, and say so even when the count is zero
+because zero is a checked result rather than an omitted section. Do not turn
+the findings into a repair during the update; creating or editing a manifest
+or registration belongs to the separately authorized `configure-mcp` or
+memory-connection workflow. If the pinned dispatcher is v0.4.0 or older its
+plan has no `mcp` key: report the section as unavailable in that first plan
+and present the post-adoption rerun instead.
 
 A missing memory choice or configuration is an initial-setup or enablement
 route, not evidence that a pin update failed. Parent dirt alone does not

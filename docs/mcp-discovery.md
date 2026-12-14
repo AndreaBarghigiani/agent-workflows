@@ -168,6 +168,51 @@ Adoption never copies `discovered-endpoint-N` keys into
 from the effective service ID as `<service-id>-endpoint` instead. The report-local
 keys remain valid only inside the one inventory that generated them.
 
+## Update-plan advisory
+
+`update plan` uses the same inventory, plus the manifest loader used by
+`mcp_configure check`, for an advisory `mcp` section. The section is local
+evidence only: it writes nothing, contacts no server, never becomes a stop
+and never changes the plan's exit code. Its text rendering has a titled
+`MCP findings` section and a summary count; JSON carries the same data under
+the top-level `mcp` key. Both forms say that only this machine was inspected.
+
+The manifest finding follows the same ownership boundary as the
+registration-to-manifest comparison: project-file registrations and Claude
+checkout-specific entries count as checkout-affecting, while broad user-scope
+entries remain personal machine state. When checkout-affecting registrations
+exist but `.agents/mcp-requirements.json` is absent, the plan emits one
+notice pointing the owner to `configure-mcp`. It does not create the
+manifest.
+
+For a memory-enabled consumer, the plan reads the configured `mcp_server`
+name from `.agents/memory/config.toml` and accepts the exact name plus the
+underscore/hyphen spelling variant used by different clients. Each detected
+harness is classified as follows:
+
+| Harness | No clean matching registration in the inventory | Clean matching registration found |
+| --- | --- | --- |
+| Claude Code, Codex | `not registered` — their documented project/user registration sources are inventoried | `registered` when the entry is enabled, effective and inspectable |
+| OpenCode | `unknown` — ancestor, system, managed or runtime configuration is outside this inventory | `registered` under the same entry conditions |
+| Antigravity | `unknown` — T3 may expose a server outside project and instance files | `registered` under the same entry conditions |
+| Devin | `unknown` — T3, Devin-owned scopes, imports, cloud and plugin sources are outside the inventory | `registered` only when the clean match is in the observed shared Claude project import `.mcp.json` or the documented `~/.claude.json` import; the import itself remains unverified |
+| Cursor, Grok, JetBrains, Zed | `unknown` — the toolkit has no verified registration parser/inventory for them | not applicable; no registration claim is made |
+
+A disabled entry, a shadowed entry, an entry whose shape is unknown, and an
+entry in an unreadable source never count as a clean registration. An
+unreadable source makes that harness `unknown` even when another source has
+a readable partial answer. `registered` means configuration was found; it
+never means the server was contacted, credentials are present, import or
+precedence is effective at runtime, or the memory tools work.
+
+For a memory-declined consumer, or a consumer with no recorded memory
+choice, the plan emits no per-harness memory rows. Unsupported platforms and
+unexpected inspection failures are represented inside the section as
+`could-not-be-checked`; they do not replace the plan with an error. A pinned
+dispatcher at v0.4.0 or older predates the section entirely, so the first
+pre-update plan cannot provide it; the update procedure treats that as
+unavailable and uses the post-adoption rerun from the new pin.
+
 ## Non-goals
 
 Discovery does not write configuration, decide what belongs in a manifest,

@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Added
+
+- `update plan` now carries an advisory MCP findings section in text and JSON: it reports checkout-affecting registrations that lack `.agents/mcp-requirements.json` with a `configure-mcp` next step, and for memory-enabled consumers classifies each detected harness's Basic Memory registration as registered, not registered or unknown for this machine only. The section is read-only, redacted, never probes live access and never changes the plan's exit code; the update procedure now tells agents to present the findings, including a zero count, to the owner. See [issue #53](https://github.com/AndreaBarghigiani/agent-workflows/issues/53).
+
 ### Fixed
 
 - `mcp_configure check`, `plan` and `apply` now recognize registrations in every OpenCode project file discovery reads (`opencode.json`, `opencode.jsonc`, `.opencode/opencode.json` and `.opencode/opencode.jsonc`); automated writes still target only `opencode.json`, while projects using only an alternate file get a no-write manual paste action and same-name overlaps are reported as file-naming conflicts. See [issue #49](https://github.com/AndreaBarghigiani/agent-workflows/issues/49).

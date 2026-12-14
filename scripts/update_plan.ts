@@ -70,7 +70,14 @@ import {
   pruneCleanedOwnership,
 } from './memory_connections.ts';
 import {
+  discoverMcpRegistrations,
+  type McpDiscoveryReport,
+  type RegistrationReport,
+} from './mcp_discover.ts';
+import { loadManifest } from './mcp_requirements.ts';
+import {
   expected_instructions,
+  parse_routing,
   setup_preflight,
 } from './setup_memory.ts';
 import {
@@ -303,6 +310,35 @@ export interface PlanEdit {
   change: string;
 }
 
+export interface McpHarnessFinding {
+  id: string;
+  name: string;
+  status: 'registered' | 'not registered' | 'unknown';
+  registration: string | null;
+  scope: string | null;
+  reason: string;
+}
+
+export interface McpAdvisory {
+  state: 'checked' | 'could-not-be-checked';
+  machine_scope: 'this machine';
+  finding_count: number;
+  manifest: {
+    state: 'present' | 'missing' | 'invalid' | 'could-not-be-checked';
+    services: number | null;
+    checkout_registrations: number | null;
+    notice: string | null;
+  };
+  memory: {
+    applicable: boolean;
+    state: 'checked' | 'not-applicable' | 'could-not-be-checked';
+    server: string | null;
+    spelling_variants: string[];
+    harnesses: McpHarnessFinding[];
+  };
+  notes: string[];
+}
+
 export interface PlanDocument {
   status: 'ready' | 'stop';
   stops: PlanStop[];
@@ -338,6 +374,7 @@ export interface PlanDocument {
     edits: PlanEdit[];
   };
   follow_ups: PlanFollowUp[];
+  mcp: McpAdvisory;
 }
 
 export interface PlanOptions {
@@ -346,6 +383,10 @@ export interface PlanOptions {
   target?: string | null;
   /** Test seam replacing `runPlanGit`, like `install`'s `runGitImpl`. */
   runGitImpl?: (root: string, args: string[]) => GitResult;
+  env?: Record<string, string | undefined>;
+  home?: string;
+  platform?: string;
+  mcpAdvisoryImpl?: () => McpAdvisory;
 }
 
 interface LibraryState {
@@ -1166,6 +1207,9 @@ function inspectionFallbackDocument(
       edits: [],
     },
     follow_ups: [],
+    mcp: unavailableMcpAdvisory(
+      'the plan inspection stopped before the machine inventory could run',
+    ),
   };
 }
 
@@ -1276,6 +1320,11 @@ interface PlanState {
   cutover: PlanFollowUp | null;
   command: string;
   checkCommand: string;
+  env: Record<string, string | undefined> | undefined;
+  home: string | undefined;
+  platform: string | undefined;
+  mcpAdvisoryImpl: (() => McpAdvisory) | undefined;
+  mcp: McpAdvisory | null;
 }
 
 function missingObjectsStop(state: PlanState, sha: string | null): void {
@@ -2918,6 +2967,11 @@ function initialPlanState(
     cutover: null,
     command: '',
     checkCommand: '',
+    env: options.env,
+    home: options.home,
+    platform: options.platform,
+    mcpAdvisoryImpl: options.mcpAdvisoryImpl,
+    mcp: null,
   };
 }
 
@@ -2932,6 +2986,449 @@ function runPlanPhases(state: PlanState): void {
   phaseT3(state);
   phaseMemory(state);
   phaseFollowUps(state);
+}
+
+type DetectedHarness =
+  McpDiscoveryReport['harness_detection']['harnesses'][number];
+
+function isMapping(
+  value: unknown,
+): value is Record<string, unknown> | Map<string, unknown> {
+  return (
+    value instanceof Map ||
+    (value !== null && typeof value === 'object' && !Array.isArray(value))
+  );
+}
+
+function emptyMcpAdvisory(): McpAdvisory {
+  return {
+    state: 'checked',
+    machine_scope: 'this machine',
+    finding_count: 0,
+    manifest: {
+      state: 'missing',
+      services: null,
+      checkout_registrations: null,
+      notice: null,
+    },
+    memory: {
+      applicable: false,
+      state: 'not-applicable',
+      server: null,
+      spelling_variants: [],
+      harnesses: [],
+    },
+    notes: [
+      'Only this machine was inspected; other machines are not covered.',
+      'A registered result means a matching configuration entry was found;' +
+        ' live access was not probed.',
+    ],
+  };
+}
+
+function unavailableMcpAdvisory(reason: string): McpAdvisory {
+  const advisory = emptyMcpAdvisory();
+  advisory.state = 'could-not-be-checked';
+  advisory.finding_count = 1;
+  advisory.manifest.state = 'could-not-be-checked';
+  advisory.memory.state = 'could-not-be-checked';
+  advisory.notes = [
+    ...advisory.notes,
+    `The MCP advisory could not be checked: ${reason}.`,
+  ];
+  return advisory;
+}
+
+function memorySpellingVariants(server: string): string[] {
+  const variants = [server];
+  for (const spelling of [
+    server.replace(/_/g, '-'),
+    server.replace(/-/g, '_'),
+  ]) {
+    if (!variants.includes(spelling)) variants.push(spelling);
+  }
+  return variants;
+}
+
+function variantList(variants: readonly string[]): string {
+  return variants.map((variant) => `\`${variant}\``).join(' or ');
+}
+
+function matchingMemoryRegistrations(
+  discovery: McpDiscoveryReport,
+  client: string,
+  variants: readonly string[],
+): RegistrationReport[] {
+  return discovery.registrations.filter(
+    (registration) =>
+      registration.client === client && variants.includes(registration.name),
+  );
+}
+
+function cleanRegistration(registration: RegistrationReport): boolean {
+  return (
+    registration.inspection === 'ok' &&
+    registration.disabled !== true &&
+    registration.shadowed !== true &&
+    registration.shadowing.state !== 'overlap-unverified'
+  );
+}
+
+function uncertainRegistration(registration: RegistrationReport): boolean {
+  return (
+    registration.inspection !== 'ok' ||
+    registration.shadowed === null ||
+    registration.shadowing.state === 'overlap-unverified'
+  );
+}
+
+function bestRegistration(
+  registrations: readonly RegistrationReport[],
+): RegistrationReport | null {
+  const rank = { 'checkout-local': 0, project: 1, user: 2 };
+  const sorted = [...registrations].sort(
+    (left, right) => rank[left.scope] - rank[right.scope],
+  );
+  return sorted[0] ?? null;
+}
+
+function unknownClientSource(
+  discovery: McpDiscoveryReport,
+  client: string,
+): boolean {
+  return discovery.sources.some(
+    (source) =>
+      source.client === client && source.inspection === 'unknown-inspection',
+  );
+}
+
+const MEMORY_UNKNOWN_REASONS: Record<string, string> = {
+  opencode:
+    'OpenCode may load ancestor, system, managed or runtime configuration' +
+    ' outside this inventory',
+  antigravity:
+    'T3 may expose a connection outside the inspected project and instance' +
+    ' files',
+  devin:
+    'T3, Devin-owned files or imported sources outside this inventory may' +
+    ' supply a connection',
+  cursor: 'Cursor registrations are outside the toolkit inventory',
+  grok:
+    'T3 passthrough or Grok registrations outside the toolkit inventory' +
+    ' may supply a connection',
+  jetbrains: 'JetBrains registrations are outside the toolkit inventory',
+  zed: 'Zed registrations are outside the toolkit inventory',
+};
+
+function incompleteHarnessReason(id: string): string {
+  return (
+    MEMORY_UNKNOWN_REASONS[id] ??
+    'registrations for this harness are outside the toolkit inventory'
+  );
+}
+
+function classifyMemoryHarness(
+  harness: DetectedHarness,
+  discovery: McpDiscoveryReport,
+  variants: readonly string[],
+): McpHarnessFinding {
+  const base = {
+    id: harness.id,
+    name: harness.name,
+    registration: null,
+    scope: null,
+  };
+  if (harness.presence !== 'detected') {
+    return {
+      ...base,
+      status: 'unknown',
+      reason: 'the harness itself could not be inspected completely',
+    };
+  }
+  if (harness.support === 'unknown-inspection') {
+    return {
+      ...base,
+      status: 'unknown',
+      reason: 'the toolkit could not determine how this harness is configured',
+    };
+  }
+
+  if (harness.support === 'unsupported') {
+    if (harness.id === 'devin') {
+      const sources = new Map(
+        discovery.sources.map((source) => [source.id, source]),
+      );
+      const visible = matchingMemoryRegistrations(
+        discovery,
+        'claude',
+        variants,
+      ).filter((registration) => {
+        const source = sources.get(registration.source);
+        return (
+          source !== undefined &&
+          ((registration.scope === 'project' && source.path === '.mcp.json') ||
+            (registration.scope === 'user' &&
+              source.path === '~/.claude.json'))
+        );
+      });
+      if (unknownClientSource(discovery, 'claude')) {
+        return {
+          ...base,
+          status: 'unknown',
+          reason:
+            'a shared Claude source Devin may import could not be inspected',
+        };
+      }
+      const clean = bestRegistration(visible.filter(cleanRegistration));
+      if (clean !== null) {
+        return {
+          ...base,
+          status: 'registered',
+          registration: clean.name,
+          scope: clean.scope,
+          reason:
+            'a matching registration was found in a shared Claude source' +
+            ' Devin is documented to import; the import was not verified',
+        };
+      }
+    }
+    return {
+      ...base,
+      status: 'unknown',
+      reason: incompleteHarnessReason(harness.id),
+    };
+  }
+
+  const matches = matchingMemoryRegistrations(discovery, harness.id, variants);
+  if (unknownClientSource(discovery, harness.id)) {
+    return {
+      ...base,
+      status: 'unknown',
+      reason: 'at least one configuration source could not be inspected',
+    };
+  }
+  const clean = bestRegistration(matches.filter(cleanRegistration));
+  if (clean !== null) {
+    return {
+      ...base,
+      status: 'registered',
+      registration: clean.name,
+      scope: clean.scope,
+      reason: 'a matching enabled registration was found in inspected files',
+    };
+  }
+  if (matches.some(uncertainRegistration)) {
+    return {
+      ...base,
+      status: 'unknown',
+      reason:
+        'a matching registration or its precedence could not be inspected' +
+        ' completely',
+    };
+  }
+  const directlyInspectable = ['claude', 'codex'].includes(harness.id);
+  if (matches.length > 0) {
+    if (directlyInspectable) {
+      return {
+        ...base,
+        status: 'not registered',
+        reason:
+          'matching registrations exist but none is enabled and effective',
+      };
+    }
+    return {
+      ...base,
+      status: 'unknown',
+      reason:
+        'the inspected match is not enabled and effective, and ' +
+        incompleteHarnessReason(harness.id),
+    };
+  }
+  if (directlyInspectable) {
+    return {
+      ...base,
+      status: 'not registered',
+      reason:
+        `no enabled, effective registration named ${variantList(variants)}` +
+        ' was found in the inspected sources',
+    };
+  }
+  return {
+    ...base,
+    status: 'unknown',
+    reason: incompleteHarnessReason(harness.id),
+  };
+}
+
+function inspectManifestAdvisory(project: string): McpAdvisory['manifest'] {
+  try {
+    const manifest = loadManifest(project);
+    if (manifest === null) {
+      return {
+        state: 'missing',
+        services: null,
+        checkout_registrations: null,
+        notice: null,
+      };
+    }
+    const services = dictGet(manifest, 'services');
+    return {
+      state: 'present',
+      services: Array.isArray(services) ? services.length : null,
+      checkout_registrations: null,
+      notice: null,
+    };
+  } catch (error) {
+    if ((error as Error)?.name === 'ValueError') {
+      return {
+        state: 'invalid',
+        services: null,
+        checkout_registrations: null,
+        notice:
+          '.agents/mcp-requirements.json is invalid; repair it and rerun' +
+          ' the configure-mcp workflow',
+      };
+    }
+    return {
+      state: 'could-not-be-checked',
+      services: null,
+      checkout_registrations: null,
+      notice: null,
+    };
+  }
+}
+
+function memoryServerName(project: string): {
+  server: string | null;
+  error: string | null;
+} {
+  const failure = {
+    server: null,
+    error:
+      'memory routing could not be read or does not name an mcp_server;' +
+      ' per-harness registration matching is unavailable',
+  };
+  try {
+    const path = join(project, '.agents/memory/config.toml');
+    if (!isFile(path)) return failure;
+    const routing = parse_routing(readText(path), '.agents/memory/config.toml');
+    const memory = dictGet(routing, 'memory');
+    if (!isMapping(memory)) return failure;
+    const server = dictGet(memory, 'mcp_server');
+    if (typeof server !== 'string' || pyStrip(server) === '') return failure;
+    return { server: pyStrip(server), error: null };
+  } catch {
+    return failure;
+  }
+}
+
+function buildMcpAdvisory(state: PlanState): McpAdvisory {
+  let discovery: McpDiscoveryReport;
+  try {
+    discovery = discoverMcpRegistrations({
+      root: state.project,
+      platform: state.platform,
+      env: state.env,
+      home: state.home,
+    });
+  } catch {
+    return unavailableMcpAdvisory('the machine inventory could not be built');
+  }
+  if (discovery.harness_detection.platform.status === 'unknown-inspection') {
+    return unavailableMcpAdvisory('this platform is unsupported');
+  }
+
+  const advisory = emptyMcpAdvisory();
+  const checkoutRegistrations = discovery.registrations.filter(
+    (registration) => registration.scope !== 'user',
+  ).length;
+  advisory.manifest = inspectManifestAdvisory(state.project);
+  advisory.manifest.checkout_registrations = checkoutRegistrations;
+  if (
+    advisory.manifest.state === 'missing' &&
+    checkoutRegistrations > 0
+  ) {
+    advisory.manifest.notice =
+      `${checkoutRegistrations} checkout-affecting MCP registration` +
+      `${checkoutRegistrations === 1 ? '' : 's'} exist` +
+      `${checkoutRegistrations === 1 ? 's' : ''} without` +
+      ' .agents/mcp-requirements.json; run the configure-mcp workflow' +
+      ' to declare or review the requirement';
+  }
+
+  let memoryChoice = state.memoryChoice;
+  let memoryChoiceUnreadable = false;
+  if (memoryChoice === null) {
+    try {
+      memoryChoice = read_capabilities(state.project);
+    } catch {
+      memoryChoiceUnreadable = true;
+    }
+  }
+  const manifestFindingCount =
+    advisory.manifest.notice !== null ||
+    advisory.manifest.state === 'could-not-be-checked'
+      ? 1
+      : 0;
+  if (memoryChoiceUnreadable) {
+    advisory.memory.state = 'could-not-be-checked';
+    advisory.finding_count = manifestFindingCount + 1;
+    return advisory;
+  }
+  if (memoryChoice !== 'enabled') {
+    advisory.finding_count = manifestFindingCount;
+    return advisory;
+  }
+
+  advisory.memory.applicable = true;
+  const server = memoryServerName(state.project);
+  advisory.memory.server = server.server;
+  const variants = server.server === null
+    ? []
+    : memorySpellingVariants(server.server);
+  advisory.memory.spelling_variants = variants;
+
+  const detected = discovery.harness_detection.harnesses.filter(
+    (harness) => harness.presence === 'detected',
+  );
+  if (server.server === null) {
+    advisory.memory.state = 'could-not-be-checked';
+    advisory.memory.harnesses = detected.map((harness) => ({
+      id: harness.id,
+      name: harness.name,
+      status: 'unknown',
+      registration: null,
+      scope: null,
+      reason: server.error ?? 'the memory server name could not be read',
+    }));
+  } else {
+    advisory.memory.state = 'checked';
+    advisory.memory.harnesses = detected.map((harness) =>
+      classifyMemoryHarness(harness, discovery, variants)
+    );
+  }
+
+  const memoryFindings = advisory.memory.harnesses.filter(
+    (harness) => harness.status !== 'registered',
+  ).length;
+  advisory.finding_count = manifestFindingCount + memoryFindings;
+  if (
+    memoryFindings === 0 &&
+    advisory.memory.state === 'could-not-be-checked'
+  ) {
+    advisory.finding_count += 1;
+  }
+  return advisory;
+}
+
+function mcpAdvisoryFor(state: PlanState): McpAdvisory {
+  if (state.mcp !== null) return state.mcp;
+  try {
+    state.mcp = state.mcpAdvisoryImpl?.() ?? buildMcpAdvisory(state);
+  } catch {
+    state.mcp = unavailableMcpAdvisory('an unexpected inspection failure occurred');
+  }
+  return state.mcp;
 }
 
 function documentFromState(state: PlanState): PlanDocument {
@@ -2951,10 +3448,12 @@ function documentFromState(state: PlanState): PlanDocument {
       edits: state.edits,
     },
     follow_ups: state.followUps,
+    mcp: mcpAdvisoryFor(state),
   };
 }
 
 function finishPlan(state: PlanState): PlanDocument {
+  mcpAdvisoryFor(state);
   if (!state.editPreview) {
     const note =
       'install edit preview is unavailable or incomplete; listed edits' +
@@ -2971,7 +3470,10 @@ function finishPlan(state: PlanState): PlanDocument {
 
 /** Concise human-readable rendering of the same plan data. */
 export function renderText(document: PlanDocument): string {
-  const lines: string[] = [`status: ${document.status}`];
+  const lines: string[] = [
+    `status: ${document.status}`,
+    `mcp findings: ${document.mcp.finding_count} (this machine only)`,
+  ];
   for (const stop of document.stops) {
     lines.push(`stop [${stop.code}]: ${stop.message}`);
   }
@@ -3010,6 +3512,57 @@ export function renderText(document: PlanDocument): string {
   for (const edit of document.install.edits) {
     lines.push(`edit: ${edit.path} — ${edit.change}`);
   }
+
+  const mcp = document.mcp;
+  lines.push('MCP findings:');
+  lines.push(
+    `  scope: ${mcp.machine_scope} only; live access was not probed`,
+    `  state: ${mcp.state}`,
+  );
+  const checkoutCount = mcp.manifest.checkout_registrations;
+  lines.push(
+    `  manifest: ${mcp.manifest.state}` +
+      (mcp.manifest.services === null
+        ? ''
+        : `; declared services: ${mcp.manifest.services}`) +
+      (checkoutCount === null
+        ? ''
+        : `; checkout-affecting registrations: ${checkoutCount}`),
+  );
+  if (mcp.manifest.notice !== null) {
+    lines.push(`  manifest finding: ${mcp.manifest.notice}`);
+  }
+  if (!mcp.memory.applicable) {
+    lines.push(
+      mcp.memory.state === 'could-not-be-checked'
+        ? '  memory: could-not-be-checked'
+        : '  memory: not applicable (memory is not enabled)',
+    );
+  } else {
+    lines.push(
+      `  memory: ${mcp.memory.state}` +
+        (mcp.memory.server === null ? '' : `; server \`${mcp.memory.server}\``) +
+        (mcp.memory.spelling_variants.length === 0
+          ? ''
+          : `; accepted spellings: ${variantList(mcp.memory.spelling_variants)}`),
+    );
+    for (const harness of mcp.memory.harnesses) {
+      const found = harness.registration === null
+        ? ''
+        : ` — \`${harness.registration}\` (${harness.scope})`;
+      lines.push(
+        `  harness ${harness.name} (${harness.id}): ${harness.status}` +
+          `${found} — ${harness.reason}`,
+      );
+    }
+  }
+  if (mcp.finding_count === 0 && mcp.state === 'checked') {
+    lines.push('  no advisory MCP gaps found in the inspected state');
+  }
+  for (const note of mcp.notes) {
+    lines.push(`  note: ${note}`);
+  }
+
   for (const followUp of document.follow_ups) {
     lines.push(`follow-up (${followUp.when}): ${followUp.reason}`);
     for (const command of followUp.commands) {
