@@ -1935,6 +1935,7 @@ function claudeApprovals(root: string): Dict {
   ]);
   if (!outsideCheckout && fileState.diagnostic !== null) {
     dictSet(out, 'error', fileState.diagnostic);
+    dictSet(out, 'unusual_file', true);
   }
   if (
     outsideCheckout ||
@@ -2115,8 +2116,8 @@ function inspectRegularClientPath(
       present: true,
       regular: false,
       diagnostic:
-        `${relativePath} is ${probe.description}; inspection is refused ` +
-        'so the file never counts as absent',
+        `${relativePath} is ${probe.description}, not a regular file; ` +
+        'it was not read and will not be replaced',
     };
   }
   return {
@@ -2124,7 +2125,7 @@ function inspectRegularClientPath(
     regular: false,
     diagnostic:
       `${relativePath} cannot be inspected safely ` +
-      `(${redactedOsErrorText(probe.error)}); it never counts as absent`,
+      `(${redactedOsErrorText(probe.error)}); it will not be replaced`,
   };
 }
 
@@ -2148,10 +2149,8 @@ function refuseUnusualWritePath(root: string, relativePath: string): void {
 /** Unusual Claude approval files block writes just like unusual client files. */
 function claudeApprovalFileDiagnostic(block: Dict): string | null {
   const approvals = dictGetOr(block, 'approvals', null);
-  if (!isDict(approvals)) return null;
-  const error = dictGet(approvals, 'error');
-  return typeof error === 'string' && error.includes('never counts as absent')
-    ? error
+  return isDict(approvals) && dictGet(approvals, 'unusual_file') === true
+    ? (dictGet(approvals, 'error') as string)
     : null;
 }
 
