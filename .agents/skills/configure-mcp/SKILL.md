@@ -18,6 +18,9 @@ Antigravity (`.agents/mcp_config.json`, opt-in via `--clients`), and T3 Code
 The manifest contract is documented in [MCP service requirements](../../../docs/mcp-requirements.md);
 all work goes through the deterministic helper
 [`scripts/mcp_configure.ts`](../../../scripts/mcp_configure.ts).
+Commands use the default consumer dispatcher path; see [dispatcher
+paths](../../../README.md#dispatcher-paths) for the library checkout or a
+custom submodule path.
 
 ## Check only (default)
 
@@ -25,7 +28,7 @@ The check path is the default and writes nothing — no configuration,
 installation or authentication changes, ever:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure check --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . \
   --clients claude,codex,opencode,antigravity [--mapping FILE] [--machine FILE]
 ```
 
@@ -50,17 +53,17 @@ descriptor, so Bash process substitution can feed it without creating a
 file:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure check --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . \
   --clients claude,codex,opencode,antigravity [--mapping FILE] \
-  --machine <(node bin/agent-workflows.ts mcp_configure discover --root . --format machine)
+  --machine <(node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format machine)
 ```
 
 Inspect the full inventory separately when registration scope, shadowing or
 parse state matters:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure discover --root . --format json
-node bin/agent-workflows.ts mcp_configure discover --root . --format summary
+node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format json
+node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format summary
 ```
 
 Discovery and `check` are read-only and never launch clients or MCP servers.
@@ -185,8 +188,8 @@ Before confirmation, run the preview and show the owner the exact
 `manifest.json_diff` and `selections.json_diff` values:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure adopt-manifest --root . \
-  --inventory <(node bin/agent-workflows.ts mcp_configure discover --root . --format json) \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure adopt-manifest --root . \
+  --inventory <(node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format json) \
   --decisions DECISIONS_JSON
 ```
 
@@ -218,7 +221,7 @@ service recipes. Install and update never use the catalog.
 Read the offer report first; it writes nothing:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure catalog --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure catalog --root . \
   [--machine-selections FILE]
 ```
 
@@ -274,7 +277,7 @@ and malformed overrides refuse.
 Preview the exact activation diff before any write:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure activate-catalog --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure activate-catalog --root . \
   --decisions DECISIONS_JSON [--selections-file FILE]
 ```
 
@@ -305,7 +308,7 @@ recorded sequence:
 3. The owner confirms the selections and mapping; record them in the JSON
    input files.
 4. Build the redacted plan:
-   `node bin/agent-workflows.ts mcp_configure plan --root . --clients ... \
+   `node .agent-workflows/bin/agent-workflows.ts mcp_configure plan --root . --clients ... \
    --mapping FILE [--machine FILE] [--selections FILE] [--external FILE] \
    --out PLAN`.
    It contains translated entries, approval additions, destination digests,
@@ -382,7 +385,7 @@ recorded sequence:
 6. The owner reviews the plan: sets `"confirmed": true` and records a
    `resolution` (`keep`, `reenable`, `replace` or `add`) on every
    `conflict-needs-resolution` action.
-7. Apply: `node bin/agent-workflows.ts mcp_configure apply --plan PLAN --confirm \
+7. Apply: `node .agent-workflows/bin/agent-workflows.ts mcp_configure apply --plan PLAN --confirm \
    [--machine FILE]`. `--confirm` is the recorded explicit go-ahead after
    owner review. Supply `--machine FILE` when the plan carries
    `local_config_ref` or redacted `command_ref` placeholders. Use the
@@ -481,7 +484,7 @@ review inputs offline, and the agent performs any approved writes itself:
    from registration state; a denied, expired or mismatched access result
    stops the flow before writes.
 3. **Check/plan (helper, offline).** Run
-   `node bin/agent-workflows.ts mcp_configure check --root . --clients t3 \
+   `node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . --clients t3 \
    --mapping FILE --machine FILE --t3-state CAPTURE --inventory INVENTORY \
    [--machine-selections FILE] [--t3-scope project|environment]` and the
    matching `plan` command. `t3` must be selected alone — never mixed with

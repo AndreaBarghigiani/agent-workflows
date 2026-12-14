@@ -248,6 +248,33 @@ function assertManagedLink(link: string, target: string): void {
   assert.ok(!readlinkSync(link).startsWith('/'), `${link} is absolute`);
 }
 
+function trackedFiles(root: string): Set<string> {
+  const output = gitOk(root, ['ls-files']);
+  return new Set(output === '' ? [] : output.split('\n'));
+}
+
+/** Paths in the formatter section: to skip, all named, and Biome's. */
+function formatterPaths(markdown: string): {
+  skip: string[];
+  documented: string[];
+  biome: string[];
+} {
+  const section = markdown
+    .split('## Files a formatter should skip\n')[1]
+    .split('\n## ')[0];
+  const [list, examples] = section.split('### Examples');
+  const paths = (text: string) =>
+    [...text.matchAll(/`([^`\s]+)`/g)].map((match) => match[1]);
+  const skip = list
+    .split('\n')
+    .filter((line) => line.startsWith('| `'))
+    .flatMap((line) => paths(line.split('|')[1]));
+  const biome = JSON.parse(examples.split('```json')[1].split('```')[0]) as {
+    files: { includes: string[] };
+  };
+  return { skip, documented: paths(list), biome: biome.files.includes };
+}
+
 function assertRefreshProbe(fixture: ConsumerFixture): void {
   for (const link of [
     join(fixture.root, '.agents/skills/refresh-probe'),
@@ -263,6 +290,124 @@ function assertRefreshProbe(fixture: ConsumerFixture): void {
     join(fixture.library, '.codex/agents/refresh-probe.toml'),
   );
 }
+
+test('the formatter list covers every tracked file setup creates', (t) => {
+  const fixture = consumerFixture(t);
+
+  // Antigravity setup reads owner-reviewed inputs; seed them before the
+  // baseline so only setup output is compared with the documented list.
+  const publicRemote = JSON.parse(
+    readText(join(MCP_FIXTURES, 'public-remote.json')),
+  ) as { services: { guidance: string[] }[] };
+  publicRemote.services[0].guidance = ['AGENTS.md'];
+  writeText(
+    join(fixture.root, '.agents/mcp-requirements.json'),
+    JSON.stringify(publicRemote, null, 2) + '\n',
+  );
+  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
+    version: 1,
+    services: {
+      'shared-docs': { registration: 'shared_docs' },
+    },
+  }, null, 2) + '\n');
+  gitOk(fixture.root, [
+    'add', '.agents/mcp-requirements.json', '.agents/antigravity-mcp.json',
+  ]);
+  commit(fixture.root, 'review MCP registration inputs');
+  const baseline = trackedFiles(fixture.root);
+
+  toolkitOk(fixture, installArgs('enabled'));
+
+  const home = join(fixture.tmp, 'home');
+  const xdg = join(home, '.config');
+  const profile = join(xdg, 'agent-workflows/memory-connection.toml');
+  writeText(profile, [
+    'schema_version = 1',
+    'endpoint = "https://memory.example.test/mcp"',
+    '',
+  ].join('\n'));
+  const routingInput = join(fixture.tmp, 'reviewed-memory.toml');
+  writeText(routingInput, `schema_version = 2
+[project]
+id = "pilot"
+[memory]
+write_project = "pilot"
+search_projects = ["pilot"]
+related_projects = []
+mcp_server = "basic_memory"
+[connection]
+clients = ["claude", "codex", "opencode"]
+`);
+  const memoryEnv = {
+    HOME: home,
+    XDG_CONFIG_HOME: xdg,
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+  };
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.',
+    '--portable', routingInput,
+    '--claude-skills', '--share-config',
+    '--profile', profile,
+  ], memoryEnv);
+
+  // The explicit T3 routing source is the owner-reviewed tracked copy of the
+  // generated routing. Seeding it is the documented setup choice; later
+  // reconciliation owns its byte-for-byte refreshes.
+  cpSync(
+    join(fixture.root, '.agents/memory/config.md'),
+    join(fixture.root, '.agents/memory-routing.md'),
+  );
+
+  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
+  const reviewedInputs = join(fixture.tmp, 'reviewed-t3-inputs.json');
+  writeText(reviewedInputs, JSON.stringify({
+    choice: 'enabled',
+    library: LIBRARY,
+    base: fixture.initialHead,
+    profiles: ['issue-implementer.toml', 'issue-reviewer.toml'],
+    memory: { routing_source: '.agents/memory-routing.md' },
+  }, null, 2) + '\n');
+  toolkitOk(fixture, [
+    't3_readiness', '--project', '.',
+    '--record-choice', 'enabled', '--config-file', reviewedInputs,
+  ]);
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--configure-action']);
+
+  gitOk(fixture.root, ['add', '-A']);
+  const tracked = trackedFiles(fixture.root);
+  const created = [...tracked]
+    .filter((path) => !baseline.has(path))
+    .sort();
+  assert.ok(created.length > 0, 'setup produced tracked files');
+
+  const { skip, documented, biome } = formatterPaths(
+    readText(join(fixture.library, 'docs/consumer-checks.md')),
+  );
+  assert.deepEqual(
+    created.filter(
+      (path) =>
+        !documented.some((entry) =>
+          entry.endsWith('/') ? path.startsWith(entry) : path === entry),
+    ),
+    [],
+    'tracked files created by setup are missing from docs/consumer-checks.md',
+  );
+  // Setup doesn't create these files, so the check above can't notice them.
+  for (const path of ['.agent-workflows/', 'AGENTS.md', 'skills-lock.json']) {
+    assert.ok(skip.includes(path), `${path} is missing from the list`);
+  }
+  assert.deepEqual(
+    biome,
+    ['**', ...skip.map((path) => `!${path.replace(/\/$/, '')}`)],
+    'the Biome example matches the list',
+  );
+
+  // Machine-local connection output stays ignored, so it isn't in the list.
+  for (const path of ['.mcp.json', '.codex/config.toml', 'opencode.json']) {
+    assert.ok(existsSync(join(fixture.root, path)), `${path} was generated`);
+    assert.ok(!tracked.has(path), `${path} must remain untracked`);
+  }
+});
 
 test('previous collaboration block reports outdated and refreshes through the dispatcher', (t) => {
   const fixture = consumerFixture(t);

@@ -11,10 +11,12 @@ apply machinery. The command line wiring is exposed as
 ## Invocation
 
 ```sh
-node bin/agent-workflows.ts mcp_configure harnesses [--root ROOT] [--format json|summary]
-node scripts/mcp_configure.ts harnesses [--root ROOT] [--format json|summary]
-node scripts/harness_detect.ts [--root ROOT] [--format json|summary]
+node .agent-workflows/bin/agent-workflows.ts mcp_configure harnesses [--root ROOT] [--format json|summary]
 ```
+
+The command uses the default consumer dispatcher path; see [dispatcher
+paths](../README.md#dispatcher-paths) for the library checkout or a custom
+submodule path.
 
 `--root` selects the project checkout used for project-scope probes and
 defaults to `.`. `--format json` is the default and prints exactly one JSON

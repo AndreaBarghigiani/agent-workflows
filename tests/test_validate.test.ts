@@ -46,6 +46,10 @@ function validate(root: string) {
   });
 }
 
+function skillText(body: string, name = 'yaml-words'): string {
+  return `---\nname: ${name}\ndescription: a string\n---\n\n${body}\n`;
+}
+
 describe('ValidateYaml11Tests', () => {
   for (const word of ['yes', 'no', 'on', 'off']) {
     test(`description: ${word} is not a string`, () => {
@@ -77,6 +81,75 @@ describe('ValidateYaml11Tests', () => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Unresolved tag/);
     assert.doesNotMatch(result.stdout, /Validated/);
+  });
+
+  for (const [label, command] of [
+    ['dispatcher command', 'node bin/agent-workflows.ts mcp_configure check'],
+    ['bare dispatcher path', 'Use `bin/agent-workflows.ts` here'],
+    ['direct script command', 'node scripts/mcp_configure.ts check'],
+    ['inline script command', '7. Run `node scripts/mcp_discover.ts` first'],
+  ]) {
+    test(`library-only ${label} in a skill fails with file and line`, () => {
+      const root = makeRoot('a string');
+      writeFileSync(
+        join(root, '.agents', 'skills', 'yaml-words', 'SKILL.md'),
+        skillText(command),
+      );
+      const result = validate(root);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Library-only command path/);
+      assert.match(
+        result.stderr,
+        /\.agents\/skills\/yaml-words\/SKILL\.md:6/,
+      );
+    });
+  }
+
+  test('library-only dispatcher path in a skill reference fails', () => {
+    const root = makeRoot('a string');
+    const references = join(
+      root,
+      '.agents',
+      'skills',
+      'yaml-words',
+      'references',
+    );
+    mkdirSync(references);
+    writeFileSync(
+      join(references, 'commands.md'),
+      'Run:\n\nnode bin/agent-workflows.ts mcp_configure check\n',
+    );
+    const result = validate(root);
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /\.agents\/skills\/yaml-words\/references\/commands\.md:3/,
+    );
+  });
+
+  test('consumer, custom and consumer-owned script paths pass', () => {
+    const root = makeRoot('a string');
+    writeFileSync(
+      join(root, '.agents', 'skills', 'yaml-words', 'SKILL.md'),
+      skillText(
+        'node .agent-workflows/bin/agent-workflows.ts mcp_configure check\n' +
+          'node vendor/workflow-library/bin/agent-workflows.ts mcp_configure check\n' +
+          'node scripts/check-links.ts',
+      ),
+    );
+    const result = validate(root);
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test('library-only path in a consumer command doc fails', () => {
+    const root = makeRoot('a string');
+    writeFileSync(
+      join(root, 'docs', 'mcp-discovery.md'),
+      'node bin/agent-workflows.ts mcp_configure discover\n',
+    );
+    const result = validate(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /docs\/mcp-discovery\.md:1/);
   });
 
   test('the repository itself validates', () => {
