@@ -265,7 +265,7 @@ class Consumer {
   private env = new EnvPatch();
 
   constructor(cleanup: (fn: () => void) => void) {
-    this.temp = mkdtempSync(join(tmpdir(), 'setup-memory-'));
+    this.temp = realpathSync(mkdtempSync(join(tmpdir(), 'setup-memory-')));
     this.root = join(this.temp, 'consumer');
     mkdirSync(this.root, { recursive: true });
     execFileSync('git', ['init', '-q', this.root]);

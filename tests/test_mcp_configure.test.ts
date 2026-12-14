@@ -258,7 +258,7 @@ function runCli(argv: string[]): [number, string, string] {
 }
 
 function makeTemp(): string {
-  return mkdtempSync(join(tmpdir(), 'mcp-configure-'));
+  return realpathSync(mkdtempSync(join(tmpdir(), 'mcp-configure-')));
 }
 
 function readJson(path: string): unknown {
@@ -274,6 +274,41 @@ function copyBareProject(temp: string): string {
   const root = join(temp, 'project');
   cpSync(APPLY_BARE, root, { recursive: true });
   return root;
+}
+
+type UnusualTargetKind =
+  | 'fifo'
+  | 'broken-link'
+  | 'directory'
+  | 'symlink-regular';
+
+const UNUSUAL_TARGET_DESCRIPTIONS: Record<string, string> = {
+  fifo: 'a named pipe',
+  'broken-link': 'a broken symbolic link',
+  directory: 'a directory',
+};
+
+function createUnusualTarget(file: string, kind: UnusualTargetKind): void {
+  mkdirSync(dirname(file), { recursive: true });
+  if (kind === 'fifo') {
+    const fifo = spawnSync('mkfifo', [file], { encoding: 'utf8' });
+    assert.equal(fifo.status, 0, fifo.stderr);
+  } else if (kind === 'broken-link') {
+    symlinkSync('missing-target', file);
+  } else if (kind === 'directory') {
+    mkdirSync(file);
+  } else {
+    const leaf = file.split('/').pop() as string;
+    writeTextFile(`${file}.target`, '');
+    symlinkSync(`${leaf}.target`, file);
+  }
+}
+
+function unusualTargetRemains(file: string, kind: UnusualTargetKind): boolean {
+  const stats = lstatSync(file);
+  if (kind === 'fifo') return stats.isFIFO();
+  if (kind === 'directory') return stats.isDirectory();
+  return stats.isSymbolicLink();
 }
 
 // --- InspectionTests ----------------------------------------------------
@@ -3191,6 +3226,320 @@ test('test_apply_writes_valid_files_for_empty_destinations', () => {
       }
     } finally {
       rmSync(temp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('test_unusual_client_files_are_reported_not_missing', () => {
+  if (process.platform === 'win32') return;
+  const targets = [
+    { client: 'claude', rel: '.mcp.json' },
+    { client: 'codex', rel: '.codex/config.toml' },
+    { client: 'antigravity', rel: '.agents/mcp_config.json' },
+  ];
+  const kinds: UnusualTargetKind[] = [
+    'fifo',
+    'broken-link',
+    'directory',
+    'symlink-regular',
+  ];
+  for (const target of targets) {
+    for (const kind of kinds) {
+      const temp = realpathSync(makeTemp());
+      try {
+        const root = copyBareProject(temp);
+        const file = join(root, ...target.rel.split('/'));
+        createUnusualTarget(file, kind);
+        const script =
+          `import * as mc from './scripts/mcp_configure.ts';\n` +
+          `const root = ${JSON.stringify(root)};\n` +
+          `const client = ${JSON.stringify(target.client)};\n` +
+          'const machine = {\n' +
+          "  name: 'machine',\n" +
+          "  env: ['LINT_MCP_COMMAND', 'LINT_BACKEND_TOKEN'],\n" +
+          "  executables: ['lint-mcp'],\n" +
+          '  local_config_refs: {\n' +
+          "    LINT_MCP_COMMAND: { command: ['lint-mcp', '--stdio'] },\n" +
+          '  },\n' +
+          '};\n' +
+          'const mapping = { lint: { [client]: \'lint\' } };\n' +
+          'function pick(mapping, key) {\n' +
+          '  return mapping instanceof Map ? mapping.get(key) : mapping?.[key];\n' +
+          '}\n' +
+          'const report = mc.assess(root, { machine, mapping, clients: [client] });\n' +
+          'const block = pick(pick(report, \'clients\'), client);\n' +
+          'const outcome = pick(report, \'results\').find((entry) =>\n' +
+          '  pick(entry, \'service\') === \'lint\' && pick(entry, \'client\') === client\n' +
+          ');\n' +
+          'const plan = mc.buildPlan(\n' +
+          '  root,\n' +
+          '  mapping,\n' +
+          '  { lint: { clients: [client] } },\n' +
+          '  { machine, clients: [client] },\n' +
+          ');\n' +
+          'const planned = pick(plan, \'actions\').find((entry) =>\n' +
+          '  pick(entry, \'service\') === \'lint\' && pick(entry, \'client\') === client\n' +
+          ');\n' +
+          'process.stdout.write(JSON.stringify({\n' +
+          '  present: pick(block, \'present\'),\n' +
+          '  readable: pick(block, \'readable\'),\n' +
+          '  blockDiagnostics: pick(block, \'diagnostics\'),\n' +
+          '  state: pick(outcome, \'state\'),\n' +
+          '  resultDiagnostics: pick(outcome, \'diagnostics\'),\n' +
+          '  action: pick(planned, \'action\'),\n' +
+          '  actionDiagnostics: pick(planned, \'diagnostics\'),\n' +
+          '}));\n';
+        const child = spawnSync(
+          process.execPath,
+          ['--input-type=module', '-e', script],
+          { cwd: REPO, encoding: 'utf8', timeout: 5000 },
+        );
+        assert.equal(child.error, undefined, `${target.rel}/${kind} timed out`);
+        assert.equal(child.status, 0, child.stderr);
+        const summary = JSON.parse(child.stdout) as Record<string, unknown>;
+        const diagnostics = [
+          ...(summary.blockDiagnostics as string[]),
+          ...(summary.resultDiagnostics as string[]),
+          ...(summary.actionDiagnostics as string[]),
+        ].join('\n');
+        assert.equal(summary.present, true, `${target.rel}/${kind}`);
+        if (kind === 'symlink-regular') {
+          assert.equal(summary.readable, true, `${target.rel}/${kind}`);
+          assert.equal(summary.state, 'proposed', `${target.rel}/${kind}`);
+          assert.equal(summary.action, 'add', `${target.rel}/${kind}`);
+        } else {
+          const description = UNUSUAL_TARGET_DESCRIPTIONS[kind];
+          assert.equal(summary.readable, false, `${target.rel}/${kind}`);
+          assert.equal(summary.state, 'unknown-inspection', `${target.rel}/${kind}`);
+          assert.equal(summary.action, 'unsupported', `${target.rel}/${kind}`);
+          assert.ok(
+            diagnostics.includes(`${target.rel} is ${description}`),
+            `${target.rel}/${kind}: ${diagnostics}`,
+          );
+          assert.ok(
+            !diagnostics.includes('is absent; the edit would also create'),
+            `${target.rel}/${kind}: ${diagnostics}`,
+          );
+        }
+        assert.ok(unusualTargetRemains(file, kind), `${target.rel}/${kind}`);
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('test_unusual_claude_settings_is_reported_in_check_and_plan', () => {
+  if (process.platform === 'win32') return;
+  const temp = realpathSync(makeTemp());
+  try {
+    const root = copyBareProject(temp);
+    const settings = join(root, '.claude', 'settings.local.json');
+    createUnusualTarget(settings, 'fifo');
+    const report = mc.assess(root, {
+      machine: APPLY_MACHINE as unknown as Dict,
+      mapping: APPLY_MAPPING,
+      clients: ['claude'],
+    });
+    const outcome = result(report, 'tracker', 'claude');
+    assert.equal(get(outcome, 'state'), 'unknown-inspection');
+    assert.ok(
+      (get(outcome, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes('.claude/settings.local.json is a named pipe')
+      ),
+    );
+    const plan = mc.buildPlan(
+      root,
+      APPLY_MAPPING,
+      { tracker: { clients: ['claude'] } },
+      {
+        machine: APPLY_MACHINE as unknown as Dict,
+        clients: ['claude'],
+      },
+    );
+    const planned = action(plan, 'tracker', 'claude');
+    assert.equal(get(planned, 'action'), 'unsupported');
+    assert.ok(
+      (get(planned, 'diagnostics') as string[]).some((diagnostic) =>
+        diagnostic.includes('.claude/settings.local.json is a named pipe')
+      ),
+    );
+    assert.ok(unusualTargetRemains(settings, 'fifo'));
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('test_unusual_file_in_plan_is_not_replaced_beside_another_client', () => {
+  if (process.platform === 'win32') return;
+  const targets = [
+    { client: 'claude', rel: '.mcp.json', witness: 'codex' },
+    {
+      client: 'claude',
+      rel: '.claude/settings.local.json',
+      witness: 'codex',
+      alsoAbsent: ['.mcp.json'],
+    },
+    { client: 'codex', rel: '.codex/config.toml', witness: 'claude' },
+    {
+      client: 'antigravity',
+      rel: '.agents/mcp_config.json',
+      witness: 'claude',
+    },
+  ];
+  const kinds: UnusualTargetKind[] = ['fifo', 'broken-link', 'directory'];
+  for (const target of targets) {
+    for (const kind of kinds) {
+      const temp = realpathSync(makeTemp());
+      try {
+        const root = copyBareProject(temp);
+        const file = join(root, ...target.rel.split('/'));
+        createUnusualTarget(file, kind);
+        const plan = mc.buildPlan(
+          root,
+          APPLY_MAPPING,
+          {
+            lint: { clients: [target.client] },
+            tracker: { clients: [target.witness] },
+          },
+          {
+            machine: APPLY_MACHINE as unknown as Dict,
+            clients: [target.client, target.witness],
+          },
+        );
+        assert.equal(
+          get(action(plan, 'lint', target.client), 'action'),
+          'unsupported',
+          `${target.rel}/${kind}`,
+        );
+        const outcome = mc.apply(confirm(plan), undefined, {
+          machine: APPLY_MACHINE as unknown as Dict,
+        });
+        const written = get(outcome, 'files_written') as string[];
+        assert.ok(
+          !written.includes(target.rel),
+          `${target.rel}/${kind}`,
+        );
+        for (const rel of target.alsoAbsent ?? []) {
+          assert.ok(
+            !written.includes(rel),
+            `${target.rel}/${kind} wrote ${rel}`,
+          );
+        }
+        const witnessWrites = target.witness === 'claude'
+          ? ['.mcp.json', '.claude/settings.local.json']
+          : ['.codex/config.toml'];
+        assert.ok(
+          written.some((rel) => witnessWrites.includes(rel)),
+          `${target.rel}/${kind} blocked the other client`,
+        );
+        assert.ok(unusualTargetRemains(file, kind), `${target.rel}/${kind}`);
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('test_apply_refuses_unusual_destination_that_appears_after_plan', () => {
+  if (process.platform === 'win32') return;
+  const targets = [
+    { client: 'claude', rel: '.mcp.json', witness: 'codex' },
+    {
+      client: 'claude',
+      rel: '.claude/settings.local.json',
+      witness: 'codex',
+      alsoAbsent: ['.mcp.json'],
+    },
+    { client: 'codex', rel: '.codex/config.toml', witness: 'claude' },
+    {
+      client: 'antigravity',
+      rel: '.agents/mcp_config.json',
+      witness: 'claude',
+    },
+  ];
+  const kinds: UnusualTargetKind[] = ['fifo', 'broken-link', 'directory'];
+  for (const target of targets) {
+    for (const kind of kinds) {
+      const temp = realpathSync(makeTemp());
+      try {
+        const root = copyBareProject(temp);
+        const clients = [target.client, target.witness];
+        const plan = mc.buildPlan(
+          root,
+          APPLY_MAPPING,
+          {
+            lint: { clients: [target.client] },
+            tracker: { clients: [target.witness] },
+          },
+          {
+            machine: APPLY_MACHINE as unknown as Dict,
+            clients,
+          },
+        );
+        const confirmed = confirm(plan);
+        const planFile = join(temp, 'plan.json');
+        writeFileSync(planFile, jsonDumps(confirmed));
+        const file = join(root, ...target.rel.split('/'));
+        createUnusualTarget(file, kind);
+        const script =
+          `import * as mc from './scripts/mcp_configure.ts';\n` +
+          `import { pyJsonLoads } from './scripts/lib/pyloads.ts';\n` +
+          `import { readFileSync } from 'node:fs';\n` +
+          `const plan = pyJsonLoads(readFileSync(${JSON.stringify(planFile)}, 'utf8'));\n` +
+          'const machine = {\n' +
+          "  name: 'apply-machine',\n" +
+          '  env: [\n' +
+          "    'TRACKER_API_TOKEN', 'LINT_MCP_COMMAND', 'LINT_BACKEND_TOKEN',\n" +
+          "    'PARTNER_TOKEN',\n" +
+          '  ],\n' +
+          "  executables: ['lint-mcp', 'npx', 'secret-runner'],\n" +
+          '  local_config_refs: {\n' +
+          "    LINT_MCP_COMMAND: { command: ['lint-mcp', '--stdio'] },\n" +
+          '  },\n' +
+          '};\n' +
+          'try {\n' +
+          '  mc.apply(plan, undefined, { machine });\n' +
+          '  process.stdout.write(JSON.stringify({ error: null }));\n' +
+          '} catch (error) {\n' +
+          '  process.stdout.write(JSON.stringify({\n' +
+          '    error: String(error && error.message ? error.message : error),\n' +
+          '  }));\n' +
+          '}\n';
+        const child = spawnSync(
+          process.execPath,
+          ['--input-type=module', '-e', script],
+          { cwd: REPO, encoding: 'utf8', timeout: 5000 },
+        );
+        assert.equal(child.error, undefined, `${target.rel}/${kind} timed out`);
+        assert.equal(child.status, 0, child.stderr);
+        const outcome = JSON.parse(child.stdout) as { error: string | null };
+        const description = UNUSUAL_TARGET_DESCRIPTIONS[kind];
+        assert.ok(
+          outcome.error?.includes(`${target.rel} is ${description}; refusing`),
+          `${target.rel}/${kind}: ${outcome.error}`,
+        );
+        assert.ok(
+          outcome.error?.includes('no files written'),
+          `${target.rel}/${kind}: ${outcome.error}`,
+        );
+        const witnessWrites = target.witness === 'claude'
+          ? ['.mcp.json', '.claude/settings.local.json']
+          : ['.codex/config.toml'];
+        for (const rel of [
+          ...witnessWrites,
+          ...(target.alsoAbsent ?? []),
+        ]) {
+          assert.equal(
+            existsSync(join(root, ...rel.split('/'))),
+            false,
+            `${target.rel}/${kind} wrote ${rel}`,
+          );
+        }
+        assert.ok(unusualTargetRemains(file, kind), `${target.rel}/${kind}`);
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
     }
   }
 });

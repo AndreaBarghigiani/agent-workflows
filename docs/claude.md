@@ -179,14 +179,18 @@ For an opted-in consumer (routing `[connection] clients` includes `claude`),
 the helpers generate the project-scope entry instead: a git-ignored root
 `.mcp.json` with an `mcpServers.<name>` HTTP entry rendered from the machine
 profile — `Bearer ${VAR}` placeholder, never a value. A local-scope entry for
-the checkout path or a `disabledMcpjsonServers` record in any settings file
-shadows or disables it and is reported, never edited. Approval comes from
-`enabledMcpjsonServers` or `enableAllProjectMcpServers` in user, managed, or
-untracked local settings — committed `.claude/settings.json` entries apply
-only once the workspace is trusted — or from a one-time interactive prompt
-recorded per checkout in `~/.claude.json`. A pending approval is reported as
-a warning, not a hard blocker: `claude -p` and Agent SDK sessions with the projectSettings source enabled load
-project `.mcp.json` servers without the interactive prompt according to upstream.
+the checkout path or a `disabledMcpjsonServers` record in an applicable
+settings file shadows or disables it and is reported, never edited. Approval
+comes from `enabledMcpjsonServers` or `enableAllProjectMcpServers` in user or managed
+settings, or from a one-time interactive prompt recorded per checkout in
+`~/.claude.json`. In Claude Code 2.1.207 and later, approvals in untracked
+`.claude/settings.local.json` apply only once the workspace is trusted, just
+like committed `.claude/settings.json` entries. An untracked local-settings
+rejection in `disabledMcpjsonServers` still applies before trust, while a
+committed settings rejection applies once the workspace is trusted. A pending approval
+is reported as a warning, not a hard blocker: `claude -p` and Agent SDK
+sessions with the projectSettings source enabled load project `.mcp.json`
+servers without the interactive prompt according to upstream.
 This is not verified here: the recorded sandbox run retained the user entry.
 The live pilot must check both `claude -p` and T3/SDK sessions without recorded approval.
 Runtime-only sources (`--settings`, `--setting-sources`, permission modes)

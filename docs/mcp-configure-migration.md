@@ -127,6 +127,10 @@ planning is still refused. An empty OpenCode file counts as an existing file:
 an empty `opencode.json` stays the write destination, also beside another
 OpenCode file, and an empty alternate file on its own gets the manual paste
 action. An empty `.claude/settings.local.json` means no recorded approvals.
+A named pipe, directory or broken symbolic link at a client configuration
+path or `.claude/settings.local.json` is present but unreadable rather than
+missing: `check` and `plan` report it, and `apply` refuses before writing
+anything. A symbolic link to a regular file is read as that file.
 
 In `check` output, inspected remote registration endpoints keep only safe
 facts — scheme, optional port and host classification — with the host rendered
