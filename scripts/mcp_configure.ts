@@ -114,6 +114,10 @@ import {
   pyJsonLoads,
 } from './lib/pyloads.ts';
 import { ANTIGRAVITY_DESTINATION, ANTIGRAVITY_SETUP } from './lib/antigravity_setup.ts';
+import {
+  EMPTY_CLIENT_CONFIG_DIAGNOSTIC,
+  isEmptyClientConfigText,
+} from './lib/empty_config.ts';
 import { OPENCODE_PROJECT_PATHS } from './lib/opencode_config.ts';
 import { detectHarnesses, formatHarnessSummary } from './harness_detect.ts';
 import {
@@ -1928,7 +1932,10 @@ function claudeApprovals(root: string): Dict {
   if (outsideCheckout || !(dictGet(out, 'present') as boolean)) return out;
   let data: unknown;
   try {
-    data = jsonLoads(readText(path));
+    const text = readText(path);
+    data = isEmptyClientConfigText(text)
+      ? new Map<string, unknown>()
+      : jsonLoads(text);
   } catch (error) {
     if (!isValueOrOSError(error)) throw error;
     dictSet(out, 'error', `unreadable ${CLAUDE_SETTINGS}: ${errorText(error)}`);
@@ -2241,15 +2248,20 @@ function parseOpenCodeText(text: string, relativePath: string): OpenCodeTextPars
   const diagnostics: string[] = [];
   let doc: unknown = null;
   try {
-    try {
-      doc = jsonLoads(text);
-    } catch (inner) {
-      if ((inner as Error)?.name !== 'ValueError') throw inner;
-      doc = parseJsonc(text);
-      diagnostics.push(
-        `${relativePath} is not strict JSON; inspected with` +
-          ' JSONC tolerance',
-      );
+    if (isEmptyClientConfigText(text)) {
+      doc = new Map<string, unknown>();
+      diagnostics.push(EMPTY_CLIENT_CONFIG_DIAGNOSTIC);
+    } else {
+      try {
+        doc = jsonLoads(text);
+      } catch (inner) {
+        if ((inner as Error)?.name !== 'ValueError') throw inner;
+        doc = parseJsonc(text);
+        diagnostics.push(
+          `${relativePath} is not strict JSON; inspected with` +
+            ' JSONC tolerance',
+        );
+      }
     }
   } catch (error) {
     if ((error as Error)?.name !== 'ValueError') throw error;
@@ -2522,6 +2534,11 @@ function parseClient(
       try {
         if (client === 'codex') {
           doc = tomlLoads(text);
+        } else if (isEmptyClientConfigText(text)) {
+          doc = new Map<string, unknown>();
+          (dictGet(block, 'diagnostics') as string[]).push(
+            EMPTY_CLIENT_CONFIG_DIAGNOSTIC,
+          );
         } else {
           try {
             doc = jsonLoads(text);
@@ -3703,11 +3720,15 @@ function rawSourceFields(
       raw = isDict(servers) ? dictGetOr(servers, registration, null) : null;
     } else {
       let doc: unknown;
-      try {
-        doc = jsonLoads(text);
-      } catch (error) {
-        if ((error as Error)?.name !== 'ValueError') throw error;
-        doc = parseJsonc(text);
+      if (isEmptyClientConfigText(text)) {
+        doc = new Map<string, unknown>();
+      } else {
+        try {
+          doc = jsonLoads(text);
+        } catch (error) {
+          if ((error as Error)?.name !== 'ValueError') throw error;
+          doc = parseJsonc(text);
+        }
       }
       if (client === 'claude' || client === 'antigravity') {
         const servers = isDict(doc) ? dictGetOr(doc, 'mcpServers', null) : null;
@@ -6987,6 +7008,7 @@ function jsonSlot(
 }
 
 function strictDoc(text: string, rel: string): Dict {
+  if (isEmptyClientConfigText(text)) return new Map<string, unknown>();
   let doc: unknown;
   try {
     doc = jsonLoads(text);

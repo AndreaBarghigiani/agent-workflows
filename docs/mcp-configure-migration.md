@@ -118,6 +118,22 @@ project files are conflicts naming both files. Unreadable, malformed,
 symlinked or outside-checkout OpenCode files never count as absent, and
 `apply` re-checks the project-file slots before writing.
 
+Empty or whitespace-only Claude, OpenCode and Antigravity JSON/JSONC project
+files are readable as zero registrations through the same narrow rule as
+discovery: only spaces, tabs, carriage returns and line feeds count. `check`
+and `plan` therefore use the same no-registration classifications and actions
+they would use without entries, while the existing path and digest still
+govern the destination choice and stale-plan protection. An empty canonical
+`.mcp.json`, `opencode.json` or `.agents/mcp_config.json` can receive a
+confirmed write and becomes valid JSON. An empty alternate OpenCode file still
+counts as an existing OpenCode file, so it receives the manual paste action
+instead of causing a competing canonical file to be created. A byte-order mark
+alone, a comments-only JSONC file, malformed text and undecodable bytes remain
+unreadable and are never overwritten. Empty Codex TOML already parses as an
+empty table and is unchanged. An empty or whitespace-only
+`.claude/settings.local.json` is treated as having no recorded approval
+settings, so it does not block the same plan.
+
 In `check` output, inspected remote registration endpoints keep only safe
 facts — scheme, optional port and host classification — with the host rendered
 as `<redacted-host>`. A host may be named only when the exact URL is declared

@@ -71,6 +71,18 @@ when the exact URL is declared in the tracked manifest. Machine-local
 `local_config_ref` details that cannot be represented as names or references
 still need an owner-reviewed descriptor file.
 
+An empty or whitespace-only JSON/JSONC project file for Claude, OpenCode or
+Antigravity is readable as zero registrations and carries the diagnostic
+"configuration file is empty; treating it as zero registrations". `check` and
+`plan` therefore use the same no-registration classifications they would use
+without entries, while the existing path and digest still govern the write
+target and staleness. Claude's empty or whitespace-only
+`.claude/settings.local.json` likewise means no recorded approval settings.
+The rule is deliberately narrow: a
+byte-order mark alone, a comments-only JSONC file, malformed text and
+undecodable bytes remain unreadable. Empty Codex TOML already parses as an
+empty table and is unchanged.
+
 Report each declared service per client with its state:
 
 - `satisfied` — configuration covers the declared connection.
@@ -352,7 +364,10 @@ recorded sequence:
    first require the repository `.gitignore` boundary enforced by `apply`.
    Unreadable, malformed, non-regular, symlink-looping or outside-checkout
    OpenCode files never count as absent; a symlink whose regular-file target
-   stays inside the checkout is inspected like the target. For an entry in an
+   stays inside the checkout is inspected like the target. An empty or
+   whitespace-only OpenCode file is readable and still counts as an existing
+   file when choosing between the canonical write and an alternate-file manual
+   edit. For an entry in an
    alternate file, the only working plan resolution is `keep`; changing it
    requires a manual edit and a new plan because `add`, `replace` and
    `reenable` make apply refuse everything.
