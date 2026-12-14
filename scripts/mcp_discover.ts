@@ -49,6 +49,7 @@ import { pyJson } from './lib/pyjson.ts';
 import { pyJsonLoads } from './lib/pyloads.ts';
 import { readText } from './lib/pyio.ts';
 import { pyUrlsplit } from './lib/pyurl.ts';
+import { claudeProjectRecordRoot } from './lib/claude_worktree.ts';
 
 export const DISCOVERY_REPORT_KIND = 'mcp-discovery';
 export const DISCOVERY_REPORT_VERSION = 1;
@@ -467,13 +468,16 @@ function antigravitySpecs(context: Context): [SourceSpec[], string[]] {
 }
 
 function rootKeysFor(root: string): string[] {
-  const keys = [resolve(root)];
-  try {
-    const real = realpathSync(root);
-    if (!keys.includes(real)) keys.push(real);
-  } catch {
-    // An unresolvable root still probes the lexical absolute path key.
-  }
+  const recordRoot = claudeProjectRecordRoot(root);
+  const keys: string[] = [];
+  const add = (key: string) => {
+    if (!keys.includes(key)) keys.push(key);
+  };
+  // An ordinary checkout keeps the historical lexical-then-real probing.
+  // A linked worktree probes only the main checkout's key and its real path.
+  if (recordRoot === canonical(root)) add(resolve(root));
+  add(recordRoot);
+  add(canonical(recordRoot));
   return keys;
 }
 

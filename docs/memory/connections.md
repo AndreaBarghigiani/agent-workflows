@@ -63,7 +63,10 @@ authorized procedure in the
   covers its worktrees; an explicit `[projects."<worktree>"]` entry — with
   an explicit trust level — takes precedence over that fallback. Claude
   Code approves a project `.mcp.json` server through settings or a one-time
-  interactive prompt; `claude -p` and Agent SDK sessions with the projectSettings source enabled load project
+  interactive prompt. In a linked worktree, Claude reads local entries,
+  `/mcp` switch-offs and recorded prompt answers only from the main
+  checkout's project record, while trust counts from either record.
+  `claude -p` and Agent SDK sessions with the projectSettings source enabled load project
   servers without that prompt according to upstream; this remains unverified here. Codex trust is a check failure; Claude approval is a warning requiring live verification.
 - A partial move can leave the same server name in several scopes; that is
   reported, not cleaned up automatically.
@@ -133,7 +136,10 @@ authorized procedure in the
    is trusted, as do committed `.claude/settings.json` entries. A
    `disabledMcpjsonServers` rejection in user, managed or untracked local
    settings applies before trust; a committed project-settings rejection
-   applies once the workspace is trusted.
+   applies once the workspace is trusted. In a linked worktree outside
+   Windows, Claude reads the main checkout's and the worktree's local
+   settings files. An approval in either counts after trust, and a rejection
+   in either wins.
    Non-interactive `claude -p` and Agent SDK sessions with the projectSettings source enabled load project servers
    without the interactive prompt according to upstream; this is unverified
    here. Approval is warning-only: verify effective tools in both T3/SDK
@@ -252,11 +258,13 @@ configuration.
 | Devin | — | no generated file; T3 ACP exposure is only one possible source, so a missing T3 registration means unknown | — | — |
 | Grok / others | — | generic client steps until integrated | — | — |
 
-Shadowing detection inspects `~/.claude.json` (this path's local scope and
-the user scope), the accessible Claude settings files
+Shadowing detection inspects `~/.claude.json` (the effective checkout
+record's local scope and the user scope), the accessible Claude settings files
 (`~/.claude/settings.json`, managed settings, `.claude/settings.local.json`
 and committed `.claude/settings.json` — `--settings`, `--setting-sources`
-and permission modes are runtime-only and documented here as uninspectable),
+and permission modes are runtime-only and documented here as uninspectable).
+In a linked worktree outside Windows, both the main checkout's and the
+worktree's local settings files are inspected. Detection also reads
 `$CODEX_HOME/config.toml` or `~/.codex/config.toml` (trust, including the
 main-checkout fallback for linked worktrees, and the user layer's
 field-level contributions), and these accessible OpenCode layers:

@@ -187,14 +187,20 @@ this checkout boundary.
 For an opted-in consumer (routing `[connection] clients` includes `claude`),
 the helpers generate the project-scope entry instead: a git-ignored root
 `.mcp.json` with an `mcpServers.<name>` HTTP entry rendered from the machine
-profile — `Bearer ${VAR}` placeholder, never a value. A local-scope entry for
-the checkout path or a `disabledMcpjsonServers` record in an applicable
+profile — `Bearer ${VAR}` placeholder, never a value. A local-scope entry in
+the checkout's project record or a `disabledMcpjsonServers` record in an applicable
 settings file shadows or disables it and is reported, never edited. Approval
 comes from `enabledMcpjsonServers` or `enableAllProjectMcpServers` in user or managed
 settings, or from a one-time interactive prompt recorded per checkout in
-`~/.claude.json`. In Claude Code 2.1.207 and later, approvals in untracked
+`~/.claude.json`. In a linked worktree, local entries, `/mcp` switch-offs
+and recorded prompt answers come only from the main checkout's project
+record. Workspace trust counts from either the main checkout's record or the
+worktree's. In Claude Code 2.1.207 and later, approvals in untracked
 `.claude/settings.local.json` apply only once the workspace is trusted, just
-like committed `.claude/settings.json` entries. An untracked local-settings
+like committed `.claude/settings.json` entries. Outside Windows, Claude reads
+both the main checkout's local file and the worktree's in a linked worktree;
+an approval in either counts after trust, and a rejection in either wins. On
+Windows the local file stays with the worktree. An untracked local-settings
 rejection in `disabledMcpjsonServers` still applies before trust, while a
 committed settings rejection applies once the workspace is trusted. A pending approval
 is reported as a warning, not a hard blocker: `claude -p` and Agent SDK
@@ -265,6 +271,8 @@ managed (`/etc/claude-code/managed-settings.json`), `--settings` /
 `--setting-sources` runtime sources, untracked `.claude/settings.local.json`,
 committed `.claude/settings.json`, then user `~/.claude/settings.json`
 (`$CLAUDE_CONFIG_DIR`, when set, relocates the user file only).
+In a linked worktree outside Windows, the main checkout's local file ranks
+directly above the worktree's own local file.
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY` overrides the key
 for a session in either direction — `1`/`true`/`yes`/`on` disables auto
 memory, `0`/`false`/`no`/`off` enables it — so a host can keep it off
@@ -283,7 +291,8 @@ the choice as `[claude] auto_memory = "off"` in the reviewed routing
 without the flag — the plan notes the recorded opt-in instead — and it
 merges `autoMemoryEnabled: false` into the untracked
 `.claude/settings.local.json`, preserving unrelated keys and JSON
-formatting. It refuses, before any write, when the file is tracked (untrack
+formatting. In a linked worktree this write still uses the worktree's own
+local file. It refuses, before any write, when the file is tracked (untrack
 it and keep it ignored; the helper adds no ignore entry), when its JSON is
 unparseable or not an object, and when it already sets
 `autoMemoryEnabled: true` — an explicit owner choice it never overrides. The
@@ -292,13 +301,15 @@ merge affects only the setting. Existing notes stay under
 owner's to do.
 
 `--check` is read-only and reports the effective setting across the
-inspectable layers. An opted-in consumer whose local file no longer carries
-`autoMemoryEnabled: false` fails with a repair command; a higher-precedence
-source that wins — a managed `autoMemoryEnabled` value, a recognized env
-override — is a warning naming the winner, and runtime-only sources plus
-unreadable managed settings are flagged as uninspectable rather than
-assumed. A consumer that never opted in gets an exit-0 warning that auto
-memory is on together with the opt-in command. An unrecognized
+inspectable layers. In a linked worktree it warns when the two local files
+disagree, because the main checkout's value wins. An opted-in consumer whose
+own local file no longer carries `autoMemoryEnabled: false` fails with a
+repair command. A higher-precedence source that wins — a managed
+`autoMemoryEnabled` value or a recognized env override — is a warning naming
+the winner, and runtime-only sources plus unreadable managed settings are
+flagged as uninspectable rather than assumed. A consumer that never opted in
+gets an exit-0 warning that auto memory is on together with the opt-in
+command. An unrecognized
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY` value is reported, not guessed.
 
 Anthropic documents the setting, its precedence, and the environment
