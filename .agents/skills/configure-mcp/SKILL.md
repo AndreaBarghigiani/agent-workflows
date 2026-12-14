@@ -71,6 +71,10 @@ when the exact URL is declared in the tracked manifest. Machine-local
 `local_config_ref` details that cannot be represented as names or references
 still need an owner-reviewed descriptor file.
 
+An empty or whitespace-only Claude, OpenCode or Antigravity project file is
+readable with zero registrations. `check` and `plan` name it in a diagnostic.
+The exact rule is in [MCP discovery](../../../docs/mcp-discovery.md).
+
 Report each declared service per client with its state:
 
 - `satisfied` — configuration covers the declared connection.
@@ -352,7 +356,10 @@ recorded sequence:
    first require the repository `.gitignore` boundary enforced by `apply`.
    Unreadable, malformed, non-regular, symlink-looping or outside-checkout
    OpenCode files never count as absent; a symlink whose regular-file target
-   stays inside the checkout is inspected like the target. For an entry in an
+   stays inside the checkout is inspected like the target. An empty or
+   whitespace-only OpenCode file is readable and still counts as an existing
+   file when choosing between the canonical write and an alternate-file manual
+   edit. For an entry in an
    alternate file, the only working plan resolution is `keep`; changing it
    requires a manual edit and a new plan because `add`, `replace` and
    `reenable` make apply refuse everything.

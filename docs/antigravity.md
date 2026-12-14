@@ -197,7 +197,10 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
   manifest declares an API-key/bearer remote service, which stays
   `unsupported` because Antigravity does not expand environment references
   (verified `1.5.18`: `${VAR}`, `$VAR`, and `{env:VAR}` arrive literally in
-  args, env, and headers) and the toolkit never writes literal secrets.
+  args, env, and headers) and the toolkit never writes literal secrets. An
+  empty or whitespace-only `.agents/mcp_config.json` is readable as zero
+  registrations and can receive a confirmed write; malformed or undecodable
+  files remain unreadable and are never overwritten.
 
 ## Basic Memory
 

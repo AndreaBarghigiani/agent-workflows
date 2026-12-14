@@ -191,8 +191,12 @@ This is not verified here: the recorded sandbox run retained the user entry.
 The live pilot must check both `claude -p` and T3/SDK sessions without recorded approval.
 Runtime-only sources (`--settings`, `--setting-sources`, permission modes)
 cannot be inspected and are documented here as a limitation. Merging preserves
-unrelated `.mcp.json` content, and a tracked `.mcp.json` is refused. See
-[project-scope client connections](memory/connections.md).
+unrelated `.mcp.json` content, and a tracked `.mcp.json` is refused. For
+`configure-mcp`, an empty or whitespace-only `.mcp.json` is readable as zero
+registrations, and an empty or whitespace-only
+`.claude/settings.local.json` is readable as no recorded approval settings;
+malformed or undecodable files remain unreadable.
+See [project-scope client connections](memory/connections.md).
 
 Use the reviewed service endpoint or launch command and the configured Claude
 server mapping, preserving authentication references without displaying secrets.
