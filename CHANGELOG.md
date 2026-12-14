@@ -11,6 +11,7 @@ numbering restarts here.
 
 ### Fixed
 
+- `mcp_configure discover` now treats empty or whitespace-only JSON client configuration files as inspected sources with zero registrations, so an empty Antigravity user file no longer forces every T3 plan action into conflict; malformed files still block, and the T3 inventory diagnostic names the client and redacted source path. See [issue #51](https://github.com/AndreaBarghigiani/agent-workflows/issues/51).
 - `mcp_configure check` now redacts registration endpoint hosts while keeping safe scheme, port and host-class facts; only URLs already declared in the tracked manifest remain nameable. Endpoint mismatch reporting and redacted `plan` placeholders are covered by regression tests for all supported clients.
 - `mcp_configure plan` now represents owner-selected private source registrations as `<source_ref:client/registration>` placeholders, binds them to source-file digests, and resolves them only during `apply` without unredacting refreshed plans. Unsupported transport `type` values, whitespace-bearing or host-like command tokens, and `command_ref` commands with non-simple arguments are redacted across checkout-client and T3 check/plan output.
 - Schemeless endpoint and non-simple credential-flag diagnostics no longer echo private endpoint text, and hidden remote `source_ref` endpoints now enforce the repository `.gitignore` boundary with redacted credential-material review diagnostics.
