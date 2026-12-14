@@ -155,8 +155,15 @@ Git worktree, the manual instruction first requires the same repository
 `.gitignore` boundary that `apply` enforces. Unreadable, malformed,
 non-regular, symlink-looping or outside-checkout OpenCode files never count
 as absent; a symlink whose regular-file target stays inside the checkout is
-inspected like the target. `apply` re-checks all four project-file slots
-immediately before writing.
+inspected like the target. A dangling link counts as present when its target
+would be inside the checkout, and as absent when it points outside. `apply`
+re-checks all four project-file slots immediately before writing.
+
+Known limit: when `opencode.json` is itself a link to another OpenCode project
+file, an applied write replaces the link with a regular file and leaves the
+target unchanged, as it did before these files were inspected. The next `check`
+then reports names defined in both files as a conflict. Edit the target file by
+hand instead.
 
 In OpenCode 2.2.0, `opencode debug config --standalone` can normalize a
 legacy `mcp.<server>` entry to `mcp.servers.<server>`. If the active

@@ -1636,6 +1636,16 @@ test('test_opencode_overlap_conflicts_are_found_with_an_empty_mapping', () => {
     const diagnostics = (get(outcome, 'diagnostics') as string[]).join('\n');
     assert.ok(diagnostics.includes('opencode.json'));
     assert.ok(diagnostics.includes('opencode.jsonc'));
+    const planned = action(
+      planFor({ memory: { clients: ['opencode'] } }, { root, mapping: {} }),
+      'memory',
+      'opencode',
+    );
+    assert.equal(get(planned, 'action'), 'conflict-needs-resolution');
+    const planText = (get(planned, 'diagnostics') as string[]).join('\n');
+    assert.ok(planText.includes('opencode.json, opencode.jsonc'));
+    assert.ok(planText.includes('writes a second registration to opencode.json'));
+    assert.ok(!planText.includes("only working plan resolution is 'keep'"));
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -1662,6 +1672,43 @@ test('test_opencode_overlap_conflicts_are_found_with_an_empty_mapping', () => {
     assert.ok(diagnostics.includes('opencode.jsonc'));
   } finally {
     rmSync(disabledTemp, { recursive: true, force: true });
+  }
+});
+
+test('test_opencode_manual_key_form_follows_an_aliased_target', () => {
+  const temp = realpathSync(makeTemp());
+  try {
+    const root = join(temp, 'project');
+    cpSync(APPLY_PROJECT, root, { recursive: true });
+    rmSync(join(root, 'opencode.json'), { force: true });
+    writeJsonFile(join(root, '.opencode/opencode.json'), {
+      mcp: { other: { type: 'remote', url: 'https://other.example.test/mcp' } },
+    });
+    symlinkSync('.opencode/opencode.json', join(root, 'opencode.jsonc'));
+    const planned = action(
+      planFor({ memory: { clients: ['opencode'] } }, { root }),
+      'memory',
+      'opencode',
+    );
+    const manual = get(planned, 'manual') as Dict;
+    assert.equal(get(manual, 'file'), '.opencode/opencode.json');
+    assert.equal(get(manual, 'key_form'), 'v1');
+    const outcome = result(
+      assess({
+        root,
+        clients: ['opencode'],
+        mapping: { memory: { opencode: 'mem' } },
+      }),
+      'memory',
+      'opencode',
+    );
+    assert.ok(
+      (get(outcome, 'limitations') as string[]).some((text) =>
+        text.includes('a manual edit to .opencode/opencode.json creates it'),
+      ),
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
   }
 });
 

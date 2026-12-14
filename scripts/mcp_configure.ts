@@ -2548,8 +2548,6 @@ function parseClient(
         [entries, problems] = claudeEntries(doc);
       } else if (client === 'codex') {
         [entries, problems] = codexEntries(doc);
-      } else if (client === 'opencode') {
-        [entries, problems, aux] = opencodeEntries(doc);
       } else {
         [entries, problems] = antigravityEntries(doc);
       }
@@ -2886,8 +2884,12 @@ function classify(
       dictSet(result, 'state', 'proposed');
       (dictGet(result, 'limitations') as string[]).push(
         `confirmed registration ${pyStrRepr(confirmed as string)} is not` +
-          ` present in ${dictGet(block, 'path')}; an authorized edit in a` +
-          ' later slice creates it',
+          (client === 'opencode' &&
+          dictGet(block, 'write_file') === null &&
+          typeof dictGet(block, 'paste_file') === 'string'
+            ? ` present; a manual edit to ${dictGet(block, 'paste_file')} creates it`
+            : ` present in ${dictGet(block, 'path')}; an authorized edit in a` +
+              ' later slice creates it'),
       );
     } else {
       applyEntry(
@@ -5017,7 +5019,7 @@ function placeholderDetail(action: Dict, occurrence: PlaceholderOccurrence): Dic
       `machine-local personal selection ${pyStrRepr(service)} in ` +
       'mcp-selections.json; ' +
       (occurrence.path.includes('command')
-        ? 'replace the single placeholder array item with the executable and each argument as separate array items; '
+        ? 'this placeholder is one array item; replace it with the item at the same position of the selected command; '
         : 'replace the placeholder with the selected value; ') +
       'the private value is never printed';
   }
@@ -5036,7 +5038,7 @@ function openCodeManualKeyForm(
 ): { form: 'v1' | 'v2'; note: string | null } {
   const shapes = new Set<string>();
   for (const entry of allInspectEntries(entries, aux)) {
-    if (entry.file !== target) continue;
+    if (!(entry.files ?? [entry.file]).includes(target)) continue;
     const layers = entry.layers.length ? entry.layers : [entry.shape];
     for (const layer of layers) shapes.add(layer);
   }
@@ -5490,13 +5492,17 @@ function planAction(
       }
       if (
         client === 'opencode' &&
-        (dictGet(block, 'write_file') === null ||
-          [...matchingFiles].some((file) => file !== CLIENT_PATHS['opencode']))
+        [...matchingFiles].some((file) => file !== CLIENT_PATHS['opencode'])
       ) {
+        const files = [...matchingFiles].join(', ');
         (dictGet(action, 'diagnostics') as string[]).push(
-          `for this alternate OpenCode file the only working plan resolution ` +
-            `is 'keep'; otherwise make a manual edit and a new plan — ` +
-            `'add', 'replace' and 'reenable' make apply refuse everything`,
+          dictGet(block, 'write_file') === null
+            ? `the match is in ${files}; for this alternate OpenCode file the ` +
+                `only working plan resolution is 'keep'; otherwise make a ` +
+                `manual edit and a new plan — 'add', 'replace' and ` +
+                `'reenable' make apply refuse everything`
+            : `the match is in ${files}; any resolution other than 'keep' ` +
+                'writes a second registration to opencode.json',
         );
       }
       fillTranslation(
