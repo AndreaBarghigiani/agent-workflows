@@ -478,6 +478,14 @@ function parseDocument(
   if (client === 'codex') {
     return { doc: tomlLoads(text), diagnostics: [] };
   }
+  if (/^[ \t\r\n]*$/.test(text)) {
+    return {
+      doc: {},
+      diagnostics: [
+        'configuration file is empty; treating it as zero registrations',
+      ],
+    };
+  }
   let strictError: unknown = null;
   try {
     return { doc: pyJsonLoads(text), diagnostics: [] };

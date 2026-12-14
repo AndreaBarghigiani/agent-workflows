@@ -48,6 +48,7 @@ import {
   jsonDumps,
   jsonDumpsDefault,
   leftoverDiagnostics,
+  nullRoutingSource,
   planClaudeAutoMemory,
   planConnectionFiles,
   pruneCleanedOwnership,
@@ -847,18 +848,23 @@ export function run_connections(
         ? connectionIgnoreEvidence(root)
         : [];
     if (evidence.length) {
+      const routingRepair = nullRoutingSource(root)
+        ? 'refresh and commit the tracked generated routing' +
+          ' .agents/memory/config.md from the main checkout (null' +
+          ' memory.routing_source) and commit .gitignore before' +
+          ' creating worktrees'
+        : 'reconcile and commit the tracked routing source from the main' +
+          ` checkout (\`${reconcile ?? DEFAULT_RECONCILE}\`) and commit` +
+          ' .gitignore before creating worktrees';
       throw new ValueError(
         'This checkout carries the generated connection ignore' +
           ' entries ' +
           evidence.map((line) => `\`${line}\``).join(', ') +
           ' but no connection selection is recorded in its routing —' +
-          ' the restored routing predates the opt-in, or the entries' +
-          ' are stale. If the opt-in is current, reconcile and commit' +
-          ' the tracked routing source from the main checkout' +
-          ` (\`${reconcile ?? DEFAULT_RECONCILE}\`) and commit .gitignore` +
-          ' before creating worktrees. If connections were deselected' +
-          ' or never selected, remove the entries through a reviewed' +
-          ' edit',
+          ' the restored or tracked routing predates the opt-in, or the' +
+          ` entries are stale. If the opt-in is current, ${routingRepair}.` +
+          ' If connections were deselected or never selected, remove the' +
+          ' entries through a reviewed edit',
       );
     }
     const result: Record<string, unknown> = {

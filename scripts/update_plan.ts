@@ -2817,6 +2817,30 @@ function phaseFollowUps(state: PlanState): void {
 
   if (state.cutover !== null) state.followUps.push(state.cutover);
 
+  if (state.t3Enabled) {
+    state.followUps.push({
+      commands: [
+        helperCommand(state, 't3_readiness.py', [
+          '--check',
+          '--registration-evidence',
+          '"${TMPDIR:-/tmp}/captured-t3-actions.json"',
+        ]),
+      ],
+      when: 'after the owner commits the pin',
+      reason:
+        'confirm the T3 readiness action is registered: capture the' +
+        ' project\'s effective action list with T3 tools as' +
+        ' "${TMPDIR:-/tmp}/captured-t3-actions.json" outside the checkout' +
+        ' (the documented JSON array shape), then run this evidence check' +
+        ' and delete the evidence file afterwards; if it reports missing,' +
+        ' import the action in T3 project settings (Actions -> Import' +
+        ' scripts -> Import from t3.json) and capture the list again.' +
+        ' For a stale same-name action, edit the existing action\'s' +
+        ' command instead, or remove it before importing because T3 hides' +
+        ' an import candidate whose name already exists',
+    });
+  }
+
   if (state.t3Enabled && state.memoryChoice === 'enabled') {
     state.followUps.push({
       commands: [
