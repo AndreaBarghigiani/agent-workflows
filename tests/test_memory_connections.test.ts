@@ -1373,7 +1373,7 @@ test('test_claude_entry_state_applies_local_approval_only_with_trust', withConsu
   }
 }));
 
-test('test_claude_user_settings_approval_and_committed_caveat', withConsumer((c) => {
+test('test_claude_user_settings_approval_and_committed_rejection', withConsumer((c) => {
   const user = join(c.home, '.claude');
   mkdirSync(user, { recursive: true });
   writeFile(
@@ -1394,11 +1394,18 @@ test('test_claude_user_settings_approval_and_committed_caveat', withConsumer((c)
     JSON.stringify({ disabledMcpjsonServers: ['basic_memory'] }),
   );
   git(c.root, ['add', '.claude/settings.json']);
-  outcome = runConnections(c, { check: true });
-  assert.ok(
-    outcome.warnings.some((warning) =>
-      warning.includes('workspace is trusted'),
-    ),
+  assertError(
+    () => runConnections(c, { check: true }),
+    /disabledMcpjsonServers/,
+  );
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: true },
+    },
+  });
+  assertError(
+    () => runConnections(c, { check: true }),
+    /disabledMcpjsonServers/,
   );
 }));
 

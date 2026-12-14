@@ -132,6 +132,13 @@ path or `.claude/settings.local.json` is reported by `check` and `plan`, and
 `apply` never replaces it. If it appears after the plan was made, `apply` stops
 before writing anything. A symbolic link to a regular file is read as that file.
 
+In a linked Git worktree, `check` and `plan` also read the main checkout's
+`.claude/settings.local.json`, as Claude does. Nothing here writes that file. If
+it rejects a server, can't be read or links outside the main checkout, the
+Claude actions it affects are `unsupported` until you fix it there. `apply`
+reads it again, and stops before writing anything if the problem appeared after
+the plan was made.
+
 In `check` output, inspected remote registration endpoints keep only safe
 facts — scheme, optional port and host classification — with the host rendered
 as `<redacted-host>`. A host may be named only when the exact URL is declared

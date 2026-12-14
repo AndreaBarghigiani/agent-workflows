@@ -198,7 +198,7 @@ in a settings file, or from a one-time interactive prompt. When it counts:
 | --- | --- | --- |
 | User or managed settings | Straight away | Straight away |
 | `.claude/settings.local.json`, untracked | Once the workspace is trusted (Claude Code 2.1.207 and later) | Straight away |
-| `.claude/settings.json`, or a tracked local file | Once the workspace is trusted | Once the workspace is trusted |
+| `.claude/settings.json`, or a tracked local file | Once the workspace is trusted | Straight away |
 | A prompt answer recorded in `~/.claude.json` | Once the workspace is trusted | Straight away |
 
 In a linked worktree, checked with Claude Code 2.1.346 on macOS:

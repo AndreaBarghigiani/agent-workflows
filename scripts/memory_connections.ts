@@ -40,7 +40,12 @@ import {
 } from './vendor/smol-toml/index.js';
 import { atomicWrite } from './lib/atomic.ts';
 import { runGit } from './lib/git.ts';
-import { claudeProjectRecordRoot } from './lib/claude_worktree.ts';
+import {
+  CLAUDE_MAIN_LOCAL_SETTINGS,
+  CLAUDE_WORKTREE_LOCAL_SETTINGS,
+  claudeMainLocalSettingsRoot,
+  claudeProjectRecordRoot,
+} from './lib/claude_worktree.ts';
 import { pyJson } from './lib/pyjson.ts';
 import {
   jsonLoadsError,
@@ -938,10 +943,6 @@ export const DEFAULT_RECONCILE =
 export let OPENCODE_ETC = '/etc/opencode';
 export let CLAUDE_MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
 export const CLAUDE_LOCAL_SETTINGS = '.claude/settings.local.json';
-const CLAUDE_MAIN_LOCAL_SETTINGS =
-  "the main checkout's .claude/settings.local.json";
-const CLAUDE_WORKTREE_LOCAL_SETTINGS =
-  "the worktree's .claude/settings.local.json";
 export const CLAUDE_AUTO_MEMORY_ENV = 'CLAUDE_CODE_DISABLE_AUTO_MEMORY';
 
 /** Test seam: `mock.patch.object(connections, 'OPENCODE_ETC', path)`. */
@@ -2158,49 +2159,33 @@ export function parseJsonc(text: string): unknown {
 // --- Shadowing and prerequisites ---------------------------------------------------
 
 /**
- * Accessible Claude settings files:
- * (path, scope, rejection_applies_untrusted).
+ * Accessible Claude settings files: (path, scope).
  *
- * The boolean marks sources whose rejections apply without workspace trust:
- * user, managed and untracked local settings. A linked worktree has two
- * local files outside Windows: the main checkout's file first, then the
- * worktree's own. Each keeps its own tracked state. Committed project
- * settings wait for trust, and Claude Code 2.1.207 and later also wait for
+ * A linked worktree has two local files outside Windows: the main checkout's
+ * file first, then the worktree's own. Claude Code 2.1.207 and later wait for
  * trust before applying approvals from `.claude/settings.local.json`;
- * `claudeApproval` owns that approval rule. Runtime-only sources (`--settings`,
- * `--setting-sources`, permission modes) cannot be inspected and are
- * documented as a limitation.
+ * `claudeApproval` owns that approval rule. Rejections never wait for trust.
+ * Runtime-only sources (`--settings`, `--setting-sources`, permission modes)
+ * cannot be inspected and are documented as a limitation.
  */
 export function claudeSettingsLayers(
   root: string,
   home: string,
-): [string, string, boolean][] {
+): [string, string][] {
   const configDir = process.env.CLAUDE_CONFIG_DIR || join(home, '.claude');
   const worktreeRoot = resolvePath(root);
-  const recordRoot = claudeProjectRecordRoot(root);
-  // Claude reads no local settings inside a bare `project.git`.
-  const linked =
-    recordRoot !== worktreeRoot &&
-    process.platform !== 'win32' &&
-    existsSync(join(recordRoot, '.git'));
-  const localLayer = (
-    checkoutRoot: string,
-    scope: string,
-  ): [string, string, boolean] => {
-    const [tracked] = gitConnectionState(checkoutRoot, CLAUDE_LOCAL_SETTINGS);
-    return [join(checkoutRoot, CLAUDE_LOCAL_SETTINGS), scope, !tracked];
-  };
-  const localLayers = linked
-    ? [
-        localLayer(recordRoot, CLAUDE_MAIN_LOCAL_SETTINGS),
-        localLayer(worktreeRoot, CLAUDE_WORKTREE_LOCAL_SETTINGS),
-      ]
-    : [localLayer(worktreeRoot, CLAUDE_LOCAL_SETTINGS)];
+  const mainRoot = claudeMainLocalSettingsRoot(root);
+  const localLayers: [string, string][] = mainRoot === null
+    ? [[join(worktreeRoot, CLAUDE_LOCAL_SETTINGS), CLAUDE_LOCAL_SETTINGS]]
+    : [
+        [join(mainRoot, CLAUDE_LOCAL_SETTINGS), CLAUDE_MAIN_LOCAL_SETTINGS],
+        [join(worktreeRoot, CLAUDE_LOCAL_SETTINGS), CLAUDE_WORKTREE_LOCAL_SETTINGS],
+      ];
   return [
-    [join(configDir, 'settings.json'), '~/.claude/settings.json', true],
-    [CLAUDE_MANAGED_SETTINGS, CLAUDE_MANAGED_SETTINGS, true],
+    [join(configDir, 'settings.json'), '~/.claude/settings.json'],
+    [CLAUDE_MANAGED_SETTINGS, CLAUDE_MANAGED_SETTINGS],
     ...localLayers,
-    [join(root, '.claude/settings.json'), '.claude/settings.json', false],
+    [join(root, '.claude/settings.json'), '.claude/settings.json'],
   ];
 }
 
@@ -2684,15 +2669,13 @@ function claudeShadowing(
  * Recorded approval state for a project .mcp.json server.
  *
  * Returns ('disabled' | 'approved' | 'committed' | 'pending', detail).
- * A `disabledMcpjsonServers` entry rejects the server in every permission
- * mode once its settings layer applies. User, managed and untracked
- * local-settings rejections apply before trust; committed project-settings
- * rejections apply after trust. In a linked worktree either local file can
- * approve after trust, and a rejection in either wins. Only user and managed
- * approvals count without trust (`--settings` is not inspectable here).
- * Approvals in local settings (since Claude Code 2.1.207), committed project
- * settings and the `~/.claude.json` record wait for it; 'committed' reports
- * that caveat instead of counting as approval.
+ * A `disabledMcpjsonServers` entry rejects the server straight away in every
+ * permission mode, wherever it is recorded. In a linked worktree either local
+ * file can approve after trust, and a rejection in either wins. Only user and
+ * managed approvals count without trust (`--settings` is not inspectable
+ * here). Approvals in local settings (since Claude Code 2.1.207), committed
+ * project settings and the `~/.claude.json` record wait for it; 'committed'
+ * reports that caveat instead of counting as approval.
  */
 function claudeApproval(
   root: string,
@@ -2703,13 +2686,9 @@ function claudeApproval(
   trusted: boolean,
 ): [string, string] {
   const disabled: string[] = [];
-  const trustGatedDisabled: string[] = [];
   const enabled: string[] = [];
   const trustGated: string[] = [];
-  for (const [path, scope, rejectionAppliesUntrusted] of claudeSettingsLayers(
-    root,
-    home,
-  )) {
+  for (const [path, scope] of claudeSettingsLayers(root, home)) {
     if (!isFile(path)) continue;
     let data: unknown;
     try {
@@ -2722,7 +2701,7 @@ function claudeApproval(
     if (!isDict(data)) continue;
     const denied = dictGetOr(data, 'disabledMcpjsonServers', []);
     if (Array.isArray(denied) && pyContains(denied, name)) {
-      (rejectionAppliesUntrusted ? disabled : trustGatedDisabled).push(scope);
+      disabled.push(scope);
     }
     const granted = dictGetOr(data, 'enabledMcpjsonServers', []);
     if (
@@ -2743,18 +2722,7 @@ function claudeApproval(
   if (Array.isArray(recorded) && pyContains(recorded, name)) {
     trustGated.push('~/.claude.json project record');
   }
-  if (trustGatedDisabled.length && !trusted) {
-    warnings.push(
-      `Claude Code records \`${name}\` in disabledMcpjsonServers in` +
-        ` settings that wait for workspace trust` +
-        ` (${trustGatedDisabled.join(', ')}); it takes` +
-        ' effect once this workspace is trusted and then rejects the' +
-        ' generated entry in every permission mode — reconcile it now' +
-        ' (see docs/claude.md)',
-    );
-  }
   if (trusted) {
-    disabled.push(...trustGatedDisabled);
     enabled.push(...trustGated);
   }
   if (disabled.length) return ['disabled', disabled.join(', ')];
