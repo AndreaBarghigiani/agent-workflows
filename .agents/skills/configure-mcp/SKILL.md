@@ -323,14 +323,20 @@ recorded sequence:
    Neither private value appears in plan output. OpenCode inspection reports
    `files` (per-file presence/readability/symlink/boundary state),
    `canonical_present`, `write_file`, `paste_file`, result-level
-   `registration_file` and `candidate_files`, and action-level `manual`.
-   The manual object names `key_path` (`mcp.servers.<name>` for v2, or
-   `mcp.<name>` for a v1-only target), `key_form`, `form_note`, a redacted
-   `snippet`, per-placeholder `placeholders` and `private_value_boundary`;
-   placeholder details say what the value stands for and whether the owner
-   finds it in a machine descriptor key, a command reference, the source
-   client file/registration or the machine-local personal selection, never
-   the private value itself. The project-file inspection order is
+   `registration_file` and OpenCode-only `candidate_files`, and action-level
+   `manual`. The manual object names `key_path` (`mcp.servers.<name>` for v2,
+   or `mcp.<name>` for a v1-only target), `key_form`, `form_note`, a redacted
+   whole-document `snippet`, merge `instructions`, per-placeholder
+   `placeholders` and `private_value_boundary`; placeholder details say what
+   the value stands for and whether the owner finds it in a machine descriptor
+   key, a command reference, the source client file/registration or the
+   machine-local personal selection, never the private value itself. Merge the
+   snippet's entry at `key_path`; the document shape is context only and must
+   not become a second top-level `mcp` key. A `command_ref` or `source_ref`
+   placeholder in a command expands to the executable followed by each
+   argument as separate array items. Non-private structure such as OpenCode's
+   `type` and environment-variable reference forms stays visible. The
+   project-file inspection order is
    `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`, then
    `.opencode/opencode.jsonc` (`opencode.json` before `opencode.jsonc`
    inside `.opencode/`); this order follows `scripts/memory_connections.ts`

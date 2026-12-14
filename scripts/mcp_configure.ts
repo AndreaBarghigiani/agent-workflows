@@ -150,7 +150,7 @@ import {
   buildCatalogActivation,
   buildCatalogReport,
 } from './mcp_catalog.ts';
-import { readText } from './lib/pyio.ts';
+import { pyDecodeUtf8, readText } from './lib/pyio.ts';
 import {
   AttributeError,
   KeyError,
@@ -409,7 +409,11 @@ function isOSError(error: unknown): boolean {
     name === 'NotADirectoryError' ||
     name === 'IsADirectoryError' ||
     name === 'FileExistsError' ||
-    name === 'PermissionError'
+    name === 'PermissionError' ||
+    (
+      typeof (error as NodeJS.ErrnoException | undefined)?.code === 'string' &&
+      typeof (error as NodeJS.ErrnoException | undefined)?.syscall === 'string'
+    )
   );
 }
 
@@ -2012,112 +2016,301 @@ function publicEntriesBlock(
   return entriesBlock;
 }
 
-function pathEntryExists(path: string): boolean {
-  try {
-    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-  } catch (error) {
-    if (typeof (error as NodeJS.ErrnoException).code !== 'string') throw error;
-    return true;
-  }
-}
-
-interface OpenCodeFilePresence {
+interface OpenCodePathInspection {
   present: boolean;
+  readable: boolean;
   outsideCheckout: boolean;
   symlink: boolean;
-  regular: boolean;
   diagnostic: string | null;
+  resolvedPath: string | null;
+  bytes: Uint8Array | null;
+  text: string | null;
+}
+
+function openCodePathAbsent(): OpenCodePathInspection {
+  return {
+    present: false,
+    readable: false,
+    outsideCheckout: false,
+    symlink: false,
+    diagnostic: null,
+    resolvedPath: null,
+    bytes: null,
+    text: null,
+  };
+}
+
+function openCodePathUnreadable(
+  diagnostic: string,
+  options: { outsideCheckout?: boolean; symlink?: boolean } = {},
+): OpenCodePathInspection {
+  return {
+    present: true,
+    readable: false,
+    outsideCheckout: options.outsideCheckout ?? false,
+    symlink: options.symlink ?? false,
+    diagnostic,
+    resolvedPath: null,
+    bytes: null,
+    text: null,
+  };
+}
+
+/** Errno text safe for plan output: the kind of failure, never its path. */
+function redactedOsErrorText(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const pair = code !== undefined ? OS_ERRNO[code] : undefined;
+  if (pair !== undefined) {
+    const [number, strerror] = pair;
+    return `[Errno ${number}] ${strerror}`;
+  }
+  return osErrorName(error);
+}
+
+/** Whether an existing symlink component below root dangles. */
+function danglingSymlinkComponent(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return false;
+  let current = root;
+  for (const part of rel.split(sep).filter((part) => part && part !== '.')) {
+    current = join(current, part);
+    let st: ReturnType<typeof lstatSync> | undefined;
+    try {
+      st = lstatSync(current, { throwIfNoEntry: false });
+    } catch {
+      return false;
+    }
+    if (st === undefined || st === null) return false;
+    if (!st.isSymbolicLink()) continue;
+    try {
+      statSync(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ELOOP') return true;
+    }
+  }
+  return false;
 }
 
 /**
- * Presence/type boundary for one OpenCode project-file slot.  `lstat` is
- * only the existence probe; content is read exclusively when the resolved
- * target stays inside the checkout and is a regular file.  In particular a
- * FIFO is present but never opened, and a symlinked component that leaves
- * the checkout is never followed for content.
+ * Classify one OpenCode project-file slot without ever following content
+ * outside the checkout. The three outward states are absent, present but
+ * unreadable, and a readable regular file whose resolved path stays inside
+ * the checkout. Readable slots carry their bytes/text so parsing and digest
+ * calculation share exactly the same classification and never probe again.
  */
-function openCodeFilePresence(root: string, relativePath: string): OpenCodeFilePresence {
-  const path = join(root, ...relativePath.split('/'));
-  let lexical: ReturnType<typeof lstatSync> | undefined;
+function inspectOpenCodePath(root: string, relativePath: string): OpenCodePathInspection {
+  const resolvedRoot = resolvePath(root);
+  const candidate = join(resolvedRoot, ...relativePath.split('/'));
+  const symlink = hasSymlinkComponent(resolvedRoot, candidate);
+  let resolved: string | null = null;
+  let symlinkLoop = false;
+  let resolutionProblem: string | null = null;
   try {
-    lexical = lstatSync(path, { throwIfNoEntry: false });
+    resolved = resolvePath(candidate);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-      return {
-        present: true,
-        outsideCheckout: false,
-        symlink: false,
-        regular: false,
-        diagnostic:
-          `${relativePath} cannot be inspected safely ` +
-          `(${osErrorName(error)}); it never counts as absent`,
-      };
+    if (
+      (error as Error)?.name === 'ValueError' &&
+      errorText(error).includes('symlink loop')
+    ) {
+      symlinkLoop = true;
+    } else {
+      resolutionProblem = redactedOsErrorText(error);
     }
   }
+  if (symlinkLoop) {
+    return openCodePathUnreadable(
+      `${relativePath} hits a symlink loop; inspection is refused ` +
+        'so the file never counts as absent',
+      { symlink: true },
+    );
+  }
+  if (resolutionProblem !== null) {
+    return openCodePathUnreadable(
+      `${relativePath} cannot be inspected safely ` +
+        `(${resolutionProblem}); it never counts as absent`,
+      { symlink },
+    );
+  }
+
+  const insideCheckout =
+    resolved !== null && isRelativeTo(resolvedRoot, resolved);
+  let lexical: ReturnType<typeof lstatSync> | undefined;
+  let accessError: unknown = null;
+  try {
+    lexical = lstatSync(candidate, { throwIfNoEntry: false });
+  } catch (error) {
+    accessError = error;
+  }
+
+  const missingAsAbsent = (): boolean =>
+    !insideCheckout || !danglingSymlinkComponent(resolvedRoot, candidate);
+  if (accessError !== null) {
+    const code = (accessError as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR') return openCodePathAbsent();
+    if (code === 'ENOENT' && missingAsAbsent()) return openCodePathAbsent();
+    if (code === 'ENOENT') {
+      return openCodePathUnreadable(
+        `${relativePath} cannot be inspected safely ` +
+          `(${redactedOsErrorText(accessError)}); it never counts as absent`,
+        { symlink: true },
+      );
+    }
+    return openCodePathUnreadable(
+      `${relativePath} cannot be inspected safely ` +
+        `(${redactedOsErrorText(accessError)}); it never counts as absent`,
+      { symlink },
+    );
+  }
   if (lexical === undefined || lexical === null) {
-    return {
-      present: false,
-      outsideCheckout: false,
-      symlink: false,
-      regular: false,
-      diagnostic: null,
-    };
+    if (missingAsAbsent()) return openCodePathAbsent();
+    return openCodePathUnreadable(
+      `${relativePath} cannot be inspected safely ` +
+        '([Errno 2] No such file or directory); it never counts as absent',
+      { symlink: true },
+    );
   }
 
-  const boundary = inspectDestination(root, relativePath, { inGitRepo: false });
-  const outsideCheckout =
-    dictGet(boundary, 'inside_checkout') !== true ||
-    dictGet(boundary, 'symlink_loop') === true;
-  const symlink = dictGet(boundary, 'symlink') === true;
-  if (outsideCheckout) {
-    return {
-      present: true,
-      outsideCheckout: true,
-      symlink,
-      regular: false,
-      diagnostic:
-        dictGet(boundary, 'symlink_loop') === true
-          ? `${relativePath} hits a symlink loop; inspection is refused ` +
-            'so the file never counts as absent'
-          : `${relativePath} resolves outside the project root; ` +
-            'checkout-only boundary refused inspection — no external target was read',
-    };
+  if (!insideCheckout) {
+    return openCodePathUnreadable(
+      `${relativePath} resolves outside the project root; ` +
+        'checkout-only boundary refused inspection — no external target was read',
+      { outsideCheckout: true, symlink },
+    );
   }
 
+  const contentPath = resolved as string;
   let stats;
   try {
-    stats = statSync(path);
+    stats = statSync(contentPath);
   } catch (error) {
-    if (!isOSError(error)) throw error;
-    return {
-      present: true,
-      outsideCheckout: false,
-      symlink,
-      regular: false,
-      diagnostic:
-        `${relativePath} cannot be inspected safely ` +
-        `(${errorText(pyOsError(error))}); it never counts as absent`,
-    };
+    return openCodePathUnreadable(
+      `${relativePath} cannot be inspected safely ` +
+        `(${redactedOsErrorText(error)}); it never counts as absent`,
+      { symlink },
+    );
   }
   if (!stats.isFile()) {
-    return {
-      present: true,
-      outsideCheckout: false,
-      symlink,
-      regular: false,
-      diagnostic:
-        `${relativePath} is not a regular file inside the checkout; ` +
+    return openCodePathUnreadable(
+      `${relativePath} is not a regular file inside the checkout; ` +
         'inspection is refused so the file never counts as absent',
-    };
+      { symlink },
+    );
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = readFileSync(contentPath);
+  } catch (error) {
+    return openCodePathUnreadable(
+      `unreadable ${relativePath}: ${redactedOsErrorText(error)}`,
+      { symlink },
+    );
+  }
+  let text: string;
+  try {
+    text = pyDecodeUtf8(bytes).replace(/\r\n?/g, '\n');
+  } catch (error) {
+    if ((error as Error)?.name !== 'UnicodeDecodeError') throw error;
+    return openCodePathUnreadable(
+      `unreadable ${relativePath}: not valid UTF-8 (${errorText(error)})`,
+      { symlink },
+    );
   }
   return {
     present: true,
+    readable: true,
     outsideCheckout: false,
     symlink,
-    regular: true,
     diagnostic: null,
+    resolvedPath: resolved,
+    bytes,
+    text,
   };
+}
+
+interface OpenCodeTextParse {
+  readable: boolean;
+  diagnostics: string[];
+  entries: Map<string, InspectEntry>;
+  aux: OpencodeAux;
+}
+
+/** Parse one already-decoded OpenCode document with the project's JSONC tolerance. */
+function parseOpenCodeText(text: string, relativePath: string): OpenCodeTextParse {
+  const diagnostics: string[] = [];
+  let doc: unknown = null;
+  try {
+    try {
+      doc = jsonLoads(text);
+    } catch (inner) {
+      if ((inner as Error)?.name !== 'ValueError') throw inner;
+      doc = parseJsonc(text);
+      diagnostics.push(
+        `${relativePath} is not strict JSON; inspected with` +
+          ' JSONC tolerance',
+      );
+    }
+  } catch (error) {
+    if ((error as Error)?.name !== 'ValueError') throw error;
+    return {
+      readable: false,
+      diagnostics: [`unreadable ${relativePath}: ${errorText(error)}`],
+      entries: new Map<string, InspectEntry>(),
+      aux: { shadowed: new Set<string>() },
+    };
+  }
+  if (!isDict(doc)) {
+    return {
+      readable: false,
+      diagnostics: [`${relativePath} is not a JSON object`],
+      entries: new Map<string, InspectEntry>(),
+      aux: { shadowed: new Set<string>() },
+    };
+  }
+  const [entries, problems, aux] = opencodeEntries(doc);
+  diagnostics.push(...problems);
+  return { readable: true, diagnostics, entries, aux };
+}
+
+/** Canonical-only OpenCode inspection used by memory alignment. */
+function parseOpenCodeCanonicalClient(
+  root: string,
+  machine: Dict | undefined,
+  declaredUrls: readonly string[],
+): ParsedClient {
+  const relativePath = CLIENT_PATHS['opencode'];
+  const state = inspectOpenCodePath(root, relativePath);
+  const block: Record<string, unknown> = {
+    path: relativePath,
+    present: state.present,
+    readable: state.present ? state.readable : true,
+    outside_checkout: state.outsideCheckout,
+    entries: new Map<string, unknown>(),
+    diagnostics: [] as string[],
+  };
+  if (state.diagnostic !== null) {
+    (block.diagnostics as string[]).push(state.diagnostic);
+  }
+  let entries = new Map<string, InspectEntry>();
+  let aux: OpencodeAux = { shadowed: new Set<string>() };
+  if (state.readable && state.text !== null) {
+    const parsed = parseOpenCodeText(state.text, relativePath);
+    entries = parsed.entries;
+    aux = parsed.aux;
+    (block.diagnostics as string[]).push(...parsed.diagnostics);
+    if (!parsed.readable) dictSet(block, 'readable', false);
+    for (const entry of entries.values()) {
+      entry.file = relativePath;
+      entry.files = [relativePath];
+    }
+  }
+  dictSet(
+    block,
+    'entries',
+    publicEntriesBlock('opencode', entries, machine, declaredUrls),
+  );
+  return [block, entries, aux];
 }
 
 function parseOpenCodeClient(
@@ -2140,95 +2333,101 @@ function parseOpenCodeClient(
   };
   const merged = new Map<string, InspectEntry>();
   const mergedFiles = new Map<string, string[]>();
+  const mergedLocations = new Map<string, Set<string>>();
   const entriesAll = new Map<string, InspectEntry[]>();
   const shadowed = new Set<string>();
   const fileConflicts = new Map<string, string[]>();
-  const fileStates: Record<string, unknown>[] = [];
   const presentFiles: string[] = [];
+  const states = OPENCODE_PROJECT_PATHS.map((relativePath) => ({
+    relativePath,
+    inspection: inspectOpenCodePath(root, relativePath),
+  }));
+  const stateDiagnostics = new Map<string, string[]>();
+  const parseReadable = new Map<string, boolean>();
+  for (const { relativePath, inspection } of states) {
+    stateDiagnostics.set(
+      relativePath,
+      inspection.diagnostic === null ? [] : [inspection.diagnostic],
+    );
+    parseReadable.set(relativePath, inspection.readable);
+    if (!inspection.present) continue;
+    block.present = true;
+    presentFiles.push(relativePath);
+    if (relativePath === canonicalPath) block.canonical_present = true;
+    if (!inspection.readable) block.readable = false;
+    if (inspection.outsideCheckout) block.outside_checkout = true;
+  }
 
-  for (const relativePath of OPENCODE_PROJECT_PATHS) {
-    const path = join(root, ...relativePath.split('/'));
-    const presence = openCodeFilePresence(root, relativePath);
-    const present = presence.present;
-    const outsideCheckout = presence.outsideCheckout;
-    const symlinked = presence.symlink;
-    let readable = present && presence.regular;
-    const diagnostics: string[] = [];
-    if (presence.diagnostic !== null) diagnostics.push(presence.diagnostic);
-    const fileEntries = new Map<string, InspectEntry>();
-    if (present) {
-      block.present = true;
-      presentFiles.push(relativePath);
-      if (relativePath === canonicalPath) block.canonical_present = true;
-      let text: string | null = null;
-      if (readable) {
-        try {
-          text = readText(path);
-        } catch (error) {
-          if (!isOSError(error) && (error as Error)?.name !== 'UnicodeDecodeError') {
-            throw error;
-          }
-          readable = false;
-          diagnostics.push(
-            (error as Error)?.name === 'UnicodeDecodeError'
-              ? `unreadable ${relativePath}: not valid UTF-8 (${errorText(error)})`
-              : `unreadable ${relativePath}: ${errorText(pyOsError(error))}`,
+  interface ReadableGroup {
+    key: string;
+    primary: (typeof states)[number];
+    slots: (typeof states)[number][];
+  }
+  const groups = new Map<string, ReadableGroup>();
+  for (const state of states) {
+    if (!state.inspection.readable || state.inspection.resolvedPath === null) {
+      continue;
+    }
+    const key = state.inspection.resolvedPath;
+    let group = groups.get(key);
+    if (group === undefined) {
+      group = { key, primary: state, slots: [] };
+      groups.set(key, group);
+    }
+    group.slots.push(state);
+    if (state.relativePath === canonicalPath) group.primary = state;
+  }
+
+  for (const group of groups.values()) {
+    const primary = group.primary;
+    const inspection = primary.inspection;
+    if (inspection.text === null) continue;
+    const parsed = parseOpenCodeText(inspection.text, primary.relativePath);
+    const primaryDiagnostics = stateDiagnostics.get(primary.relativePath) as string[];
+    primaryDiagnostics.push(...parsed.diagnostics);
+    if (!parsed.readable) {
+      block.readable = false;
+      for (const slot of group.slots) {
+        parseReadable.set(slot.relativePath, false);
+        if (slot !== primary) {
+          (stateDiagnostics.get(slot.relativePath) as string[]).push(
+            `${slot.relativePath} is another path to the unreadable document ` +
+              `${primary.relativePath}`,
           );
         }
       }
-      if (text !== null) {
-        let doc: unknown = null;
-        try {
-          try {
-            doc = jsonLoads(text);
-          } catch (inner) {
-            if ((inner as Error)?.name !== 'ValueError') throw inner;
-            doc = parseJsonc(text);
-            diagnostics.push(
-              `${relativePath} is not strict JSON; inspected with` +
-                ' JSONC tolerance',
-            );
-          }
-        } catch (error) {
-          if ((error as Error)?.name !== 'ValueError') throw error;
-          readable = false;
-          diagnostics.push(`unreadable ${relativePath}: ${errorText(error)}`);
-        }
-        if (doc !== null && doc !== undefined) {
-          if (!isDict(doc)) {
-            readable = false;
-            diagnostics.push(`${relativePath} is not a JSON object`);
-          } else {
-            const [entries, problems, aux] = opencodeEntries(doc);
-            for (const name of aux.shadowed) shadowed.add(name);
-            diagnostics.push(...problems);
-            for (const [name, entry] of entries) {
-              entry.file = relativePath;
-              entry.files = [relativePath];
-              fileEntries.set(name, entry);
-            }
-          }
-        }
-      }
+      continue;
     }
-    if (present && !readable) block.readable = false;
-    if (present && outsideCheckout) block.outside_checkout = true;
-    for (const [name, entry] of fileEntries) {
+    for (const name of parsed.aux.shadowed) shadowed.add(name);
+    const aliases = group.slots.map((slot) => slot.relativePath);
+    for (const [name, entry] of parsed.entries) {
+      entry.file = primary.relativePath;
+      entry.files = [...aliases];
       const files = mergedFiles.get(name) ?? [];
-      files.push(relativePath);
+      for (const alias of aliases) {
+        if (!files.includes(alias)) files.push(alias);
+      }
       mergedFiles.set(name, files);
+      const locations = mergedLocations.get(name) ?? new Set<string>();
+      locations.add(group.key);
+      mergedLocations.set(name, locations);
       const variants = entriesAll.get(name) ?? [];
       variants.push(entry);
       entriesAll.set(name, variants);
       merged.set(name, entry);
     }
+  }
+
+  const fileStates: Record<string, unknown>[] = [];
+  for (const { relativePath, inspection } of states) {
+    const diagnostics = stateDiagnostics.get(relativePath) as string[];
     (block.diagnostics as string[]).push(...diagnostics);
     fileStates.push({
       path: relativePath,
-      present,
-      readable: present ? readable : true,
-      outside_checkout: outsideCheckout,
-      symlink: symlinked,
+      present: inspection.present,
+      readable: inspection.present ? parseReadable.get(relativePath) === true : true,
+      outside_checkout: inspection.outsideCheckout,
+      symlink: inspection.symlink,
       diagnostic: diagnostics.length ? diagnostics.join('; ') : null,
       diagnostics,
     });
@@ -2237,7 +2436,9 @@ function parseOpenCodeClient(
   for (const [name, files] of mergedFiles) {
     const representative = merged.get(name);
     if (representative !== undefined) representative.files = [...files];
-    if (files.length > 1) fileConflicts.set(name, files);
+    if ((mergedLocations.get(name)?.size ?? 0) > 1) {
+      fileConflicts.set(name, files);
+    }
   }
   for (const name of pySortedStrings([...fileConflicts.keys()])) {
     const files = fileConflicts.get(name) as string[];
@@ -2274,8 +2475,10 @@ function parseClient(
 ): ParsedClient {
   const effectiveDeclaredUrls =
     declaredUrls ?? declaredManifestUrls(manifestOf(root)[1]);
-  if (client === 'opencode' && opencodeProjectFiles === 'all') {
-    return parseOpenCodeClient(root, machine, effectiveDeclaredUrls);
+  if (client === 'opencode') {
+    return opencodeProjectFiles === 'all'
+      ? parseOpenCodeClient(root, machine, effectiveDeclaredUrls)
+      : parseOpenCodeCanonicalClient(root, machine, effectiveDeclaredUrls);
   }
   const relativePath = CLIENT_PATHS[client];
   const path = join(root, relativePath);
@@ -2704,7 +2907,7 @@ function classify(
       }
     }
     const matches = pySortedStrings([...matchedNames]);
-    if (matches.length) {
+    if (client === 'opencode' && matches.length) {
       const candidateFiles = new Map<string, string[]>();
       for (const name of matches) {
         const files = new Set<string>();
@@ -4772,13 +4975,14 @@ function placeholderDetail(action: Dict, occurrence: PlaceholderOccurrence): Dic
     meaning = 'machine-local remote endpoint';
     source =
       `machine descriptor key local_config_refs[${pyStrRepr(key)}]; ` +
-      'the private value is never printed';
+      'replace the placeholder with that endpoint; the private value is never printed';
   } else if (placeholder.startsWith(COMMAND_REF_PREFIX)) {
     const key = placeholder.slice(COMMAND_REF_PREFIX.length, -1);
     meaning = 'machine-local stdio command and arguments';
     source =
       `machine descriptor command reference ${pyStrRepr(key)} in ` +
-      'local_config_refs; the private argv is never printed';
+      'local_config_refs; replace the single placeholder array item with ' +
+      'the executable and each argument as separate array items; the private argv is never printed';
   } else if (placeholder.startsWith(SOURCE_REF_PREFIX)) {
     const sourceRef = dictGet(action, 'source_ref');
     const client = isDict(sourceRef)
@@ -4797,7 +5001,11 @@ function placeholderDetail(action: Dict, occurrence: PlaceholderOccurrence): Dic
         : 'owner-selected source connection value';
     source =
       `source client file ${file}, registration ${pyStrRepr(registration)} ` +
-      `for client ${client}; the private value is never printed`;
+      `for client ${client}; ` +
+      (occurrence.path.includes('command')
+        ? 'replace the single placeholder array item with the source executable and each argument as separate array items; '
+        : 'replace the placeholder with the source value; ') +
+      'the private value is never printed';
   } else if (placeholder.startsWith('<personal:')) {
     const service = placeholder.slice('<personal:'.length, -1).split(':', 1)[0];
     meaning = occurrence.path.includes('command')
@@ -4807,7 +5015,11 @@ function placeholderDetail(action: Dict, occurrence: PlaceholderOccurrence): Dic
         : 'machine-local personal service connection value';
     source =
       `machine-local personal selection ${pyStrRepr(service)} in ` +
-      'mcp-selections.json; the private value is never printed';
+      'mcp-selections.json; ' +
+      (occurrence.path.includes('command')
+        ? 'replace the single placeholder array item with the executable and each argument as separate array items; '
+        : 'replace the placeholder with the selected value; ') +
+      'the private value is never printed';
   }
   return new Map<string, unknown>([
     ['placeholder', placeholder],
@@ -4921,22 +5133,41 @@ function completeOpenCodeManual(
     placeholderDetail(action, occurrence)
   );
   const boundary = openCodeManualPrivateBoundary(target, destination, placeholders);
+  const expandsCommand = placeholders.some((placeholder) =>
+    String(dictGet(placeholder, 'path')).includes('command') &&
+    (
+      String(dictGet(placeholder, 'placeholder')).startsWith(COMMAND_REF_PREFIX) ||
+      String(dictGet(placeholder, 'placeholder')).startsWith(SOURCE_REF_PREFIX)
+    )
+  );
+  let instructions =
+    `merge the snippet at ${keyPath} in ${target}; the snippet is a whole ` +
+    'document only to show the required nesting, so do not paste it as a ' +
+    'second top-level "mcp" key';
+  if (expandsCommand) {
+    instructions +=
+      '; a command_ref or source_ref placeholder in "command" stands for ' +
+      'the executable followed by each argument as separate array items';
+  }
   dictSet(manual, 'key_path', keyPath);
   dictSet(manual, 'key_form', form.form);
   dictSet(manual, 'form_note', form.note);
   dictSet(manual, 'snippet', openCodeManualSnippet(name, form.form, entry));
   dictSet(manual, 'placeholders', placeholders);
   dictSet(manual, 'private_value_boundary', boundary);
+  dictSet(manual, 'instructions', instructions);
   const diagnostics = dictGet(action, 'diagnostics') as string[];
   if (boundary !== null) {
     dictSet(manual, 'reason', boundary);
     diagnostics.push(`manual OpenCode edit required: ${boundary}`);
   } else {
-    diagnostics.push(
-      `manual OpenCode edit required: paste the entry shown in this action ` +
-        `into ${target}; the helper writes nothing so comments in the ` +
+    dictSet(
+      manual,
+      'reason',
+      `${instructions}; the helper writes nothing so comments in the ` +
         'existing file stay safe',
     );
+    diagnostics.push(`manual OpenCode edit required: ${dictGet(manual, 'reason')}`);
   }
 }
 
@@ -5240,7 +5471,14 @@ function planAction(
           ` this service; adding ${pyStrRepr(name)} would create a` +
           ' duplicate registration — explicit resolution required',
       );
+      const matchingFiles = new Set<string>();
       for (const candidate of equivalents) {
+        for (const inspect of inspectEntryVariants(entries, aux, candidate)) {
+          for (const file of inspect.files ??
+            (inspect.file === undefined ? [] : [inspect.file])) {
+            matchingFiles.add(file);
+          }
+        }
         const files = aux.file_conflicts?.get(candidate);
         if (files !== undefined) {
           (dictGet(action, 'diagnostics') as string[]).push(
@@ -5249,6 +5487,17 @@ function planAction(
               'explicit resolution',
           );
         }
+      }
+      if (
+        client === 'opencode' &&
+        (dictGet(block, 'write_file') === null ||
+          [...matchingFiles].some((file) => file !== CLIENT_PATHS['opencode']))
+      ) {
+        (dictGet(action, 'diagnostics') as string[]).push(
+          `for this alternate OpenCode file the only working plan resolution ` +
+            `is 'keep'; otherwise make a manual edit and a new plan — ` +
+            `'add', 'replace' and 'reenable' make apply refuse everything`,
+        );
       }
       fillTranslation(
         action,
@@ -5388,12 +5637,40 @@ function enforcePersonalGit(root: string, action: Dict): void {
 }
 
 
-function redactPersonalValue(value: unknown, serviceId: string): unknown {
-  if (typeof value === 'string') return `<personal:${serviceId}:redacted>`;
-  if (Array.isArray(value)) return value.map((item) => redactPersonalValue(item, serviceId));
+function redactPersonalValue(
+  value: unknown,
+  serviceId: string,
+  field?: string,
+): unknown {
+  if (typeof value === 'string') {
+    // Structural values and client-native environment-variable references
+    // are not private data. Keeping them visible makes the redacted manual
+    // entry directly usable while endpoints and argv stay hidden.
+    if (
+      field === 'type' &&
+      ['local', 'remote', 'http', 'stdio'].includes(value)
+    ) {
+      return value;
+    }
+    if (
+      field === 'Authorization' &&
+      /^Bearer\s+(?:\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})$/.test(value)
+    ) {
+      return value;
+    }
+    if (/^(?:\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})$/.test(value)) {
+      return value;
+    }
+    return `<personal:${serviceId}:redacted>`;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactPersonalValue(item, serviceId));
+  }
   if (isDict(value)) {
     const out = new Map<string, unknown>();
-    for (const [key, item] of dictItems(value)) out.set(key, redactPersonalValue(item, serviceId));
+    for (const [key, item] of dictItems(value)) {
+      out.set(key, redactPersonalValue(item, serviceId, key));
+    }
     return out;
   }
   return value;
@@ -5488,7 +5765,10 @@ function finalizePersonalAction(
     }
   }
 
-  if (dictGet(action, 'action') === 'add') {
+  if (
+    dictGet(action, 'action') === 'add' ||
+    isDict(dictGet(action, 'manual'))
+  ) {
     const connection = dictGet(service, 'connection') as Dict;
     if (dictGet(connection, 'type') === 'stdio') {
       const command = dictGet(connection, 'command') as string[];
@@ -5496,6 +5776,7 @@ function finalizePersonalAction(
         dictSet(action, 'action', 'unsupported');
         dictSet(action, 'entry', null);
         dictSet(action, 'approvals', []);
+        dictSet(action, 'manual', null);
         (dictGet(action, 'diagnostics') as string[]).push(
           'missing-executable: personal stdio executable does not resolve on this machine',
         );
@@ -5559,6 +5840,18 @@ function actionFiles(action: Dict): string[] {
 }
 
 function fileDigest(root: string, rel: string): Dict {
+  if ((OPENCODE_PROJECT_PATHS as readonly string[]).includes(rel)) {
+    const state = inspectOpenCodePath(root, rel);
+    return new Map<string, unknown>([
+      [
+        'digest',
+        state.bytes === null
+          ? null
+          : `sha256:${createHash('sha256').update(state.bytes).digest('hex')}`,
+      ],
+      ['present', state.present],
+    ]);
+  }
   const boundary = inspectDestination(root, rel, { inGitRepo: false });
   const path = join(root, rel);
   if (
@@ -5592,6 +5885,14 @@ function flagDuplicateRegistrations(plan: Dict): void {
     }
     for (const candidate of [other, action]) {
       dictSet(candidate, 'action', 'conflict-needs-resolution');
+      dictSet(candidate, 'manual', null);
+      dictSet(
+        candidate,
+        'diagnostics',
+        (dictGet(candidate, 'diagnostics') as string[]).filter(
+          (diagnostic) => !diagnostic.startsWith('manual OpenCode edit required:'),
+        ),
+      );
       (dictGet(candidate, 'diagnostics') as string[]).push(
         `registration ${pyStrRepr(dictGet(action, 'registration') as string)}` +
           ' is claimed by both selected' +
@@ -6571,6 +6872,15 @@ function validatePlan(plan: unknown): void {
         dictGet(action, 'action') === 'conflict-needs-resolution') &&
       !dictHas(files, dictGet(action, 'file') as string)
     ) {
+      if (
+        dictGet(action, 'client') === 'opencode' &&
+        dictGet(action, 'action') === 'conflict-needs-resolution'
+      ) {
+        throw new ValueError(
+          `stale plan: no destination digest recorded for ` +
+            `${pyStrRepr(dictGet(action, 'file') as string)}; rebuild the plan — no files written`,
+        );
+      }
       throw malformed(
         `no destination digest recorded for ${pyStrRepr(dictGet(action, 'file') as string)}`,
       );
@@ -6590,14 +6900,9 @@ function validatePlan(plan: unknown): void {
       }
       for (const rel of OPENCODE_PROJECT_PATHS) {
         if (!dictHas(files, rel)) {
-          if (dictGet(action, 'action') === 'add') {
-            throw new ValueError(
-              `stale plan: no OpenCode precedence digest recorded for ` +
-                `${pyStrRepr(rel)}; rebuild the plan — no files written`,
-            );
-          }
-          throw malformed(
-            `no OpenCode precedence digest recorded for ${pyStrRepr(rel)}`,
+          throw new ValueError(
+            `stale plan: no OpenCode precedence digest recorded for ` +
+              `${pyStrRepr(rel)}; rebuild the plan — no files written`,
           );
         }
       }
@@ -7798,8 +8103,17 @@ export function apply(
   };
 
   const planActions = dictGet(planDict, 'actions') as Dict[];
-  for (const [rel] of dictItems(dictGet(planDict, 'files') as Dict)) {
-    requireCheckout(rel);
+  const writeDestinations = new Set<string>();
+  for (const action of planActions) {
+    const kind = effectiveKind(action);
+    if (kind === 'skip' || kind === 'keep') continue;
+    writeDestinations.add(dictGet(action, 'file') as string);
+    if (dictGet(action, 'client') === 'claude') writeDestinations.add(CLAUDE_SETTINGS);
+  }
+  for (const [rel, meta] of dictItems(dictGet(planDict, 'files') as Dict)) {
+    if (writeDestinations.has(rel) || dictGet(meta as Dict, 'present') === true) {
+      requireCheckout(rel);
+    }
   }
   for (const action of planActions) {
     const kind = effectiveKind(action);
@@ -7905,7 +8219,7 @@ export function apply(
     );
   };
   const openCodePathExists = (rel: string): boolean =>
-    pathEntryExists(join(resolvedRoot, ...rel.split('/')));
+    inspectOpenCodePath(resolvedRoot, rel).present;
   for (const action of executionActions) {
     if (!openCodeWriteAction(action)) continue;
     if (dictGet(action, 'file') !== CLIENT_PATHS['opencode']) {
@@ -7941,7 +8255,8 @@ export function apply(
   const current = new Map<string, string | null>();
   for (const [rel, meta] of dictItems(dictGet(planDict, 'files') as Dict)) {
     const path = join(resolvedRoot, rel);
-    if (!isRelativeTo(resolvedRoot, resolvePath(path))) {
+    const isOpenCodePath = (OPENCODE_PROJECT_PATHS as readonly string[]).includes(rel);
+    if (!isOpenCodePath && !isRelativeTo(resolvedRoot, resolvePath(path))) {
       throw new ValueError(
         `destination ${rel} resolves outside the project root` +
           ' (a symlinked component escapes the checkout);' +
@@ -7950,22 +8265,53 @@ export function apply(
     }
     let present = false;
     let digest: string | null = null;
-    try {
-      present = isFile(path);
-      digest = present
-        ? `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`
-        : null;
-    } catch (error) {
+    let text: string | null = null;
+    if (isOpenCodePath) {
+      const state = inspectOpenCodePath(resolvedRoot, rel);
+      present = state.present;
+      digest = state.bytes === null
+        ? null
+        : `sha256:${createHash('sha256').update(state.bytes).digest('hex')}`;
+      text = state.readable ? state.text : null;
       if (
-        !isOSError(error) &&
-        typeof (error as NodeJS.ErrnoException).code !== 'string'
+        state.present &&
+        !state.readable &&
+        dictGet(meta as Dict, 'digest') !== null &&
+        dictGet(meta as Dict, 'digest') !== undefined
       ) {
-        throw error;
+        throw new ValueError(
+          `stale plan: ${rel} exists but cannot be re-read;` +
+            ' rebuild the plan — no files written',
+        );
       }
-      throw new ValueError(
-        `stale plan: ${rel} exists but cannot be re-read;` +
-          ' rebuild the plan — no files written',
-      );
+    } else {
+      try {
+        present = isFile(path);
+        digest = present
+          ? `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`
+          : null;
+      } catch (error) {
+        if (!isOSError(error)) {
+          throw error;
+        }
+        throw new ValueError(
+          `stale plan: ${rel} exists but cannot be re-read;` +
+            ' rebuild the plan — no files written',
+        );
+      }
+      if (present) {
+        try {
+          text = readText(path);
+        } catch (error) {
+          if (!isOSError(error) && (error as Error)?.name !== 'UnicodeDecodeError') {
+            throw error;
+          }
+          throw new ValueError(
+            `stale plan: ${rel} exists but cannot be re-read as UTF-8 text;` +
+              ' rebuild the plan — no files written',
+          );
+        }
+      }
     }
     if (
       digest !== dictGet(meta as Dict, 'digest') ||
@@ -7975,20 +8321,6 @@ export function apply(
         `stale plan: ${rel} changed since the plan was built;` +
           ' rebuild the plan — no files written',
       );
-    }
-    let text: string | null = null;
-    if (present) {
-      try {
-        text = readText(path);
-      } catch (error) {
-        if (!isOSError(error) && (error as Error)?.name !== 'UnicodeDecodeError') {
-          throw error;
-        }
-        throw new ValueError(
-          `stale plan: ${rel} exists but cannot be re-read as UTF-8 text;` +
-            ' rebuild the plan — no files written',
-        );
-      }
     }
     current.set(rel, text);
   }

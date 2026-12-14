@@ -119,13 +119,19 @@ fields:
   manual edit, or `null`.
 - `registration_file` on a service result: the file carrying a confirmed or
   reused registration.
-- `candidate_files` on a service result: each heuristic candidate name mapped
-  to every project file defining that name.
+- `candidate_files` on an OpenCode service result: each heuristic candidate
+  name mapped to every project file defining that name. The field is omitted
+  for clients without multiple OpenCode-style project files.
 - `manual` on a plan action: the manual-edit target plus `key_path`,
-  `key_form`, `form_note`, a redacted `snippet`, per-placeholder
-  `placeholders` (what each placeholder stands for and where the owner finds
-  the value), `private_value_boundary` and `reason`. Private values are never
-  printed.
+  `key_form`, `form_note`, a redacted whole-document `snippet`, merge
+  `instructions`, per-placeholder `placeholders` (what each placeholder
+  stands for and where the owner finds the value), `private_value_boundary`
+  and `reason`. The document-shaped snippet is context only: merge its entry
+  at `key_path`; do not paste a second top-level `mcp` key. A `command_ref`
+  or `source_ref` placeholder in a command stands for the executable followed
+  by each argument as separate array items. Private endpoints, commands and
+  argv are never printed, while non-private structure such as the OpenCode
+  `type` and environment-variable reference forms remains visible.
 
 The inspection order is `opencode.json`, `opencode.jsonc`,
 `.opencode/opencode.json`, then `.opencode/opencode.jsonc`; within
