@@ -392,9 +392,13 @@ clients = ["claude", "codex", "opencode"]
     [],
     'tracked files created by setup are missing from docs/consumer-checks.md',
   );
+  // Setup doesn't create these files, so the check above can't notice them.
+  for (const path of ['.agent-workflows/', 'AGENTS.md', 'skills-lock.json']) {
+    assert.ok(skip.includes(path), `${path} is missing from the list`);
+  }
   assert.deepEqual(
     biome,
-    ['**', ...skip.map((path) => `!!${path.replace(/\/$/, '')}`)],
+    ['**', ...skip.map((path) => `!${path.replace(/\/$/, '')}`)],
     'the Biome example matches the list',
   );
 

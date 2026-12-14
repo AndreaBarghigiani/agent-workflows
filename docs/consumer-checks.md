@@ -61,16 +61,18 @@ configuration for them.
 | `.agents/memory/config.md`, `.agents/memory-routing.md` | Generated memory routing. |
 | `.agents/mcp_config.json`, `t3.json` | Setup keeps your entries but writes the file in its own format. |
 | `.agents/skills/`, `.claude/skills/`, `.codex/agents/` | Links into the library, which some formatters follow, and vendored `memory-*` skills. |
-| `skills-lock.json` | Written by the Skills CLI. |
+| `skills-lock.json`, `.agents/adopted-skills.json` | Records written by the Skills CLI and `adopt_skills`. |
 | `AGENTS.md` | Yours, but it contains toolkit blocks. A Markdown formatter changes them, and the install check then fails. |
 
 Skipping the skill and agent folders also skips any you wrote yourself. To keep
 formatting those, list the toolkit's entries one by one instead:
 `git ls-files -s .agents/skills .claude/skills .codex/agents | grep ^120000`
-prints its links.
+prints its links. Add the `memory-*` folders, which are copies.
 
-Setup also creates `.agents/delivery-profiles.json` and
-`.agents/memory/config.toml`, but those are yours to edit and format.
+These are yours to edit and format, although the toolkit creates or changes
+them: `.agents/delivery-profiles.json`, `.agents/memory/config.toml`,
+`.agents/mcp-requirements.json` and `CLAUDE.md`. Format them once after setup,
+which may add an `@AGENTS.md` line to `CLAUDE.md`.
 
 ### Examples
 
@@ -83,26 +85,27 @@ such as generated client configuration:
   "files": {
     "includes": [
       "**",
-      "!!.agent-workflows",
-      "!!.agent-workflows-capabilities.json",
-      "!!.agent-workflows-t3.json",
-      "!!.agent-workflows-t3.mjs",
-      "!!.agents/memory/config.md",
-      "!!.agents/memory-routing.md",
-      "!!.agents/mcp_config.json",
-      "!!t3.json",
-      "!!.agents/skills",
-      "!!.claude/skills",
-      "!!.codex/agents",
-      "!!skills-lock.json",
-      "!!AGENTS.md"
+      "!.agent-workflows",
+      "!.agent-workflows-capabilities.json",
+      "!.agent-workflows-t3.json",
+      "!.agent-workflows-t3.mjs",
+      "!.agents/memory/config.md",
+      "!.agents/memory-routing.md",
+      "!.agents/mcp_config.json",
+      "!t3.json",
+      "!.agents/skills",
+      "!.claude/skills",
+      "!.codex/agents",
+      "!skills-lock.json",
+      "!.agents/adopted-skills.json",
+      "!AGENTS.md"
     ]
   }
 }
 ```
 
 Prettier takes the same paths in `.prettierignore`, one per line, without the
-`!!`.
+`!`.
 
 ## Evidence and approval
 
