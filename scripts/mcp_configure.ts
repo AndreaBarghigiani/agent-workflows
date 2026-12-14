@@ -1960,6 +1960,14 @@ function claudeMainCheckout(block: Dict): Dict | null {
   return isDict(main) ? main : null;
 }
 
+/** Whether the main checkout's settings already approve this server. */
+function claudeMainApproves(block: Dict, name: string): boolean {
+  const main = claudeMainCheckout(block);
+  return main !== null &&
+    (pyContains(dictGet(main, 'enabled'), name) ||
+      dictGet(main, 'enable_all') === true);
+}
+
 /** The message for a rejection that only the main checkout can lift, or null. */
 function claudeMainRejection(block: Dict, name: string): string | null {
   const main = claudeMainCheckout(block);
@@ -3386,10 +3394,8 @@ function claudeApprovalNote(result: Dict, name: string, block: Dict): void {
   if (evidence.length) {
     const main = claudeMainCheckout(block);
     const fromMain =
-      main !== null &&
-      (pyContains(dictGet(main, 'allow'), name) ||
-        pyContains(dictGet(main, 'enabled'), name) ||
-        dictGet(main, 'enable_all') === true);
+      claudeMainApproves(block, name) ||
+      (main !== null && pyContains(dictGet(main, 'allow'), name));
     (dictGet(result, 'limitations') as string[]).push(
       `recorded approval evidence: ${evidence.join('; ')}` +
         (fromMain ? ` (including ${CLAUDE_MAIN_LOCAL_SETTINGS})` : ''),
@@ -5515,6 +5521,7 @@ function planAction(
       );
     }
   }
+  const approved = dictHas(allow, name) || claudeMainApproves(block, name);
   if (client === 'antigravity' && existing !== undefined) {
     const existingRefusals = antigravitySafetyGate({
       urls: [existing.url],
@@ -5632,7 +5639,7 @@ function planAction(
         source,
         declaredUrls,
       );
-      if (client === 'claude' && !dictHas(allow, name)) {
+      if (client === 'claude' && !approved) {
         dictSet(action, 'approvals', [`${MCP_ALLOW}${name}`]);
       }
     } else {
@@ -5644,7 +5651,7 @@ function planAction(
       (dictGet(action, 'prerequisites') as string[]).push(
         ...entryPrerequisites(service, existing as InspectEntry, machine, client),
       );
-      if (client === 'claude' && !dictHas(allow, name)) {
+      if (client === 'claude' && !approved) {
         dictSet(action, 'action', 'approval-grant');
         dictSet(action, 'approvals', [`${MCP_ALLOW}${name}`]);
         (dictGet(action, 'diagnostics') as string[]).push(
@@ -5752,7 +5759,7 @@ function planAction(
   }
   if (
     client === 'claude' &&
-    !dictHas(allow, name) &&
+    !approved &&
     dictGet(action, 'action') !== 'unsupported'
   ) {
     dictSet(action, 'approvals', [`${MCP_ALLOW}${name}`]);
@@ -8587,6 +8594,25 @@ export function apply(
   }
   for (const action of dictGet(planDict, 'actions') as Dict[]) {
     if (dictGet(action, 'personal') === true) enforcePersonalGit(resolvedRoot, action);
+  }
+  // The plan has no digest for the main checkout's settings, so read them again.
+  const claudeWrites = executionActions.filter(
+    (action) =>
+      dictGet(action, 'client') === 'claude' &&
+      !['skip', 'keep'].includes(effectiveKind(action)),
+  );
+  if (claudeWrites.length) {
+    const block: Dict = new Map([['approvals', claudeApprovals(resolvedRoot)]]);
+    const main = claudeMainCheckout(block);
+    const refusal =
+      (main === null ? null : (dictGet(main, 'error') as string | null)) ??
+      claudeWrites
+        .map((action) =>
+          claudeMainRejection(block, dictGet(action, 'registration') as string))
+        .find((message) => message !== null);
+    if (refusal != null) {
+      throw new ValueError(`${refusal}; refusing — no files written`);
+    }
   }
   const [state, applied, skipped] = applyActions(
     executionPlan,

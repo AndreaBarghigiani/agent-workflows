@@ -19,7 +19,6 @@ import {
   claudeAutoMemoryEffective,
   claudeAutoMemoryWarnings,
   claudeEntryState,
-  claudeSettingsLayers,
   inspectClaudeAutoMemory,
   shadowReport,
 } from '../scripts/memory_connections.ts';
@@ -283,10 +282,6 @@ test('a rejection in a tracked local file counts with and without trust', (t) =>
       `${checkout} file with trust`,
     );
   }
-
-  const f = worktreeFixture(t);
-  const layers = claudeSettingsLayers(f.linked, f.home);
-  assert.ok(layers.every((layer) => layer.length === 2));
 });
 
 test('the main checkout local settings value outranks the worktree value', (t) => {

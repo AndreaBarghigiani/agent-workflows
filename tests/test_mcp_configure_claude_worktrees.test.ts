@@ -279,6 +279,104 @@ test('a main checkout permission rule suppresses the approval beside an add', (t
   assert.equal(existsSync(join(fixture.linked, LOCAL_SETTINGS)), false);
 });
 
+test('each server approval in the main checkout is enough on its own', (t) => {
+  for (const approval of [
+    { enabledMcpjsonServers: [SERVICE] },
+    { enableAllProjectMcpServers: true },
+  ]) {
+    for (const registered of [true, false]) {
+      const fixture = linkedFixture(t, { registered });
+      writeJson(mainSettingsPath(fixture), approval);
+
+      const action = onlyAction(buildPlan(fixture));
+      assert.equal(get(action, 'action'), registered ? 'reuse' : 'add');
+      assert.deepEqual(get(action, 'approvals'), []);
+      const outcome = mc.apply(confirm(buildPlan(fixture)));
+      assert.deepEqual(
+        get(outcome, 'files_written'),
+        registered ? [] : ['.mcp.json'],
+      );
+    }
+  }
+
+  const fixture = linkedFixture(t);
+  writeJson(mainSettingsPath(fixture), { enableAllProjectMcpServers: true });
+  const project = get(mc.inspectProject(fixture.linked, [CLIENT]), CLIENT);
+  assert.ok(
+    (get(project, 'diagnostics') as string[]).some((message) =>
+      message.startsWith(`${MAIN_SETTINGS} sets enableAllProjectMcpServers`)),
+  );
+});
+
+test('apply reads the main checkout again before it writes', (t) => {
+  const reject = JSON.stringify({ disabledMcpjsonServers: [SERVICE] });
+  for (const [content, message] of [
+    [reject, /main checkout's .* records 'docs'.* no files written/],
+    ['{', /main checkout's .* could not be read.* no files written/],
+  ] as const) {
+    for (const kind of ['add', 'approval-grant', 'reenable']) {
+      const fixture = linkedFixture(t, { registered: kind !== 'add' });
+      const own = join(fixture.linked, LOCAL_SETTINGS);
+      if (kind === 'reenable') writeText(own, reject);
+      const plan = confirm(
+        buildPlan(fixture),
+        kind === 'reenable' ? 'reenable' : undefined,
+      );
+      assert.equal(
+        get(onlyAction(plan), 'action'),
+        kind === 'reenable' ? 'conflict-needs-resolution' : kind,
+      );
+      writeText(mainSettingsPath(fixture), content);
+
+      assert.throws(() => mc.apply(plan), message, kind);
+      assert.equal(existsSync(join(fixture.linked, '.mcp.json')), kind !== 'add');
+      assert.equal(existsSync(own), kind === 'reenable');
+      if (kind === 'reenable') assert.equal(readFileSync(own, 'utf8'), reject);
+    }
+  }
+});
+
+test('two services sharing a rejected name cannot be applied', (t) => {
+  const fixture = linkedFixture(t);
+  const path = join(fixture.linked, '.agents/mcp-requirements.json');
+  const manifest = JSON.parse(readFileSync(path, 'utf8'));
+  // The third service makes the plan hold the digests that a write needs.
+  manifest.services.push(
+    { ...manifest.services[0], id: 'extra' },
+    {
+      ...manifest.services[0],
+      id: 'third',
+      connection: { type: 'remote', url: 'https://third.example.test/mcp' },
+    },
+  );
+  writeJson(path, manifest);
+  writeJson(mainSettingsPath(fixture), { disabledMcpjsonServers: [SERVICE] });
+  const plan = mc.buildPlan(
+    fixture.linked,
+    {
+      docs: { claude: SERVICE },
+      extra: { claude: SERVICE },
+      third: { claude: 'third' },
+    },
+    {
+      docs: { clients: [CLIENT] },
+      extra: { clients: [CLIENT] },
+      third: { clients: [CLIENT] },
+    },
+    { machine: machine(), clients: [CLIENT] },
+  );
+  set(plan, 'confirmed', true);
+  const actions = get(plan, 'actions') as Dict[];
+  assert.deepEqual(
+    actions.map((action) => get(action, 'action')),
+    ['conflict-needs-resolution', 'conflict-needs-resolution', 'add'],
+  );
+  for (const action of actions.slice(0, 2)) {
+    set(action, 'resolution', { kind: 'reenable' });
+  }
+  assert.throws(() => mc.apply(plan), /records 'docs'.* no files written/);
+});
+
 test('a main checkout rejection is reported and apply leaves it alone', (t) => {
   for (const registered of [true, false]) {
     const fixture = linkedFixture(t, { registered });
@@ -370,6 +468,20 @@ test('a main checkout settings file that cannot be read is named without its pat
     assert.equal(get(action, 'action'), 'unsupported', name);
     assert.deepEqual(get(action, 'diagnostics'), expected, name);
   }
+});
+
+test('a main checkout settings file linked outside that checkout is not read', (t) => {
+  const fixture = linkedFixture(t);
+  const outside = join(fixture.temp, 'outside.json');
+  writeJson(outside, { enabledMcpjsonServers: [SERVICE] });
+  mkdirSync(dirname(mainSettingsPath(fixture)));
+  symlinkSync(outside, mainSettingsPath(fixture));
+
+  const action = onlyAction(buildPlan(fixture));
+  assert.equal(get(action, 'action'), 'unsupported');
+  assert.deepEqual(get(action, 'diagnostics'), [
+    `${MAIN_SETTINGS} links outside that checkout; it was not read`,
+  ]);
 });
 
 test('ordinary checkouts and submodules keep the original approval output', (t) => {
