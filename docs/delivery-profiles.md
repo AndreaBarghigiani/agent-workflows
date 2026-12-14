@@ -93,12 +93,13 @@ overrides for the session without a file.
 Before launching, the coordinator checks the chosen models against the client's
 live capabilities. For `orchestrator` that check includes whether the harness
 can actually launch a child coordinator on the resolved provider and model.
-When a chosen model is absent from the capability list, the coordinator reports
-it as "not listed: may be hidden, omitted or withdrawn"; it calls the model
-withdrawn only with evidence from the provider. When the model cannot launch
-the required child task, or the provider gives positive evidence that it is
-unavailable, the coordinator says so and asks; it never substitutes another
-model silently.
+When a chosen model is missing from the capability list, the coordinator first
+searches for its exact ID, because a listing can be shortened. If the model is
+still not listed, cannot launch the required child task, or is reported
+unavailable by the provider, the coordinator stops, says so and asks the owner
+before launching that role. It never substitutes another model. It describes a
+missing model as "not listed: may be hidden, omitted or withdrawn", and says
+"withdrawn" only with evidence from the provider.
 
 ## Choosing values interactively
 

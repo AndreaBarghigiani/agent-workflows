@@ -32,8 +32,8 @@ at creation time, never from documentation, memory, or this library's own
 examples. First follow the read-only
 [inventory-delivery-capabilities](../inventory-delivery-capabilities/SKILL.md)
 skill and show its live inventory, even when the profile file is missing or
-empty. Reuse that discovery snapshot for the rest of this configuration flow;
-do not query the same harness a second time in the thread. If no discovery
+empty. Reuse that inventory for the rest of this configuration flow. Query
+again only to search for an exact model ID it does not list. If no discovery
 surface is reachable, ask the owner for exact IDs and disclose that no live
 verification happened; report providers that cannot be resolved as unverifiable
 rather than silently writing them.
