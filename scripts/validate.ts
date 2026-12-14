@@ -37,14 +37,18 @@ const CONSUMER_COMMAND_DOCS = new Set([
 const LIBRARY_DISPATCHER =
   /(^|[\s`"'(])(?:\.\/)?bin\/agent-workflows\.ts\b/;
 const DIRECT_SCRIPT =
-  /^\s*(?:node\s+)?(?:\.\/)?scripts\/[A-Za-z0-9_-]+\.ts\b/;
+  /\bnode\s+(?:--\S+\s+)*["']?(?:\.\/)?scripts\/([A-Za-z0-9_-]+\.ts)\b/;
 
 function checkConsumerCommandPaths(file: string, content: string): void {
-  const relativePath = file.split('\\').join('/');
   for (const [index, line] of content.split('\n').entries()) {
-    if (LIBRARY_DISPATCHER.test(line) || DIRECT_SCRIPT.test(line)) {
+    // A consumer may name its own scripts; only the library's are wrong.
+    const script = DIRECT_SCRIPT.exec(line)?.[1];
+    if (
+      LIBRARY_DISPATCHER.test(line) ||
+      (script !== undefined && isFile(join(import.meta.dirname, script)))
+    ) {
       throw new ValueError(
-        `Library-only command path in consumer instructions: ${relativePath}:${index + 1}`,
+        `Library-only command path in consumer instructions: ${file}:${index + 1}`,
       );
     }
   }

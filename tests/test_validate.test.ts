@@ -87,6 +87,7 @@ describe('ValidateYaml11Tests', () => {
     ['dispatcher command', 'node bin/agent-workflows.ts mcp_configure check'],
     ['bare dispatcher path', 'Use `bin/agent-workflows.ts` here'],
     ['direct script command', 'node scripts/mcp_configure.ts check'],
+    ['inline script command', '7. Run `node scripts/mcp_discover.ts` first'],
   ]) {
     test(`library-only ${label} in a skill fails with file and line`, () => {
       const root = makeRoot('a string');
@@ -126,13 +127,14 @@ describe('ValidateYaml11Tests', () => {
     );
   });
 
-  test('consumer and custom dispatcher paths pass', () => {
+  test('consumer, custom and consumer-owned script paths pass', () => {
     const root = makeRoot('a string');
     writeFileSync(
       join(root, '.agents', 'skills', 'yaml-words', 'SKILL.md'),
       skillText(
         'node .agent-workflows/bin/agent-workflows.ts mcp_configure check\n' +
-          'node vendor/workflow-library/bin/agent-workflows.ts mcp_configure check',
+          'node vendor/workflow-library/bin/agent-workflows.ts mcp_configure check\n' +
+          'node scripts/check-links.ts',
       ),
     );
     const result = validate(root);
