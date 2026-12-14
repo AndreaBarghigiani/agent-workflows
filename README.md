@@ -404,8 +404,14 @@ configuration. With Git 2.56:
 The setting does not initialize or move a submodule checkout. A fresh clone
 and a newly added worktree can still need one `git submodule update --init`;
 a checkout already behind the recorded gitlink still needs one
-`git submodule update`. Each worktree has its own submodule checkout, so a
-pull in one worktree moves only that worktree's submodule.
+`git submodule update`. After a local `git merge` that advances the gitlink,
+run `git submodule update -- <submodule-path>` (the merge itself does not
+move the submodule, even with `submodule.recurse=true`) and compare
+`git rev-parse HEAD:<submodule-path>` with
+`git -C <submodule-path> rev-parse HEAD`; they must match. Equivalently,
+`git submodule status -- <submodule-path>` has no leading `+`, `-` or `U`
+when the checkout matches. Each worktree has its own submodule checkout, so a
+merge or pull in one worktree moves only that worktree's submodule.
 
 To adopt another reviewed revision, use
 [`update-agent-workflows`](.agents/skills/update-agent-workflows/SKILL.md) to

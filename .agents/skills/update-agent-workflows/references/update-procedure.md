@@ -43,6 +43,10 @@ reports:
   flags that apply to this checkout, and the reason for each decision.
 - `follow_ups`: the `setup_memory`, `t3_readiness` and `memory_preflight`
   commands that apply, in order, and when each runs.
+- `git`: advisory findings from local Git state: a branch behind its
+  upstream according to local refs (which may be old) and old/new pins that
+  are separate histories. They never become stops and never change the exit
+  code.
 - `mcp`: advisory findings about this machine's MCP registrations, defined in
   [MCP discovery](../../../../docs/mcp-discovery.md#update-plan-advisory).
   They never become stops and never change the exit code.
@@ -60,6 +64,12 @@ reports:
   the helper adds the ignore entry. Existing ignore rules are never
   removed.
 - `notes`: facts to carry into the handoff.
+
+Present the Git findings to the owner with the plan review: the count and
+each branch or pin message, including the local-refs limit and the separate
+histories wording. Report zero findings as a result rather than leaving the
+section out. They are advisory: do not fetch, switch branches or repair pin
+history during the update.
 
 Present the MCP findings to the owner with the plan review: both counts, the
 manifest notice, unreadable files, and each harness with its reason. Say that
@@ -268,7 +278,21 @@ git fetch <remote> <target-branch>
 git ls-tree FETCH_HEAD -- <library-path>
 ```
 
-Report the update as landed only when that listing shows the new pin SHA.
+When the authorized path includes a local `git merge`, run the submodule
+update afterward: `git merge` does not move the submodule checkout, even with
+`submodule.recurse=true`. Then verify that the submodule HEAD is the recorded
+gitlink before running checks or handing off:
+
+```bash
+git submodule update -- <library-path>
+git rev-parse HEAD:<library-path>
+git -C <library-path> rev-parse HEAD
+```
+
+The two SHAs must match. `git submodule status -- <library-path>` gives the
+same check at a glance: no leading `+`, `-` or `U` means the checkout
+matches the recorded pin. Report the update as landed only when the remote listing shows
+the new pin SHA and, after a local merge, this submodule check matches.
 
 ## Verify and hand off
 

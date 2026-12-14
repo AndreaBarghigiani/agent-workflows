@@ -78,6 +78,13 @@ import {
 } from './lib/mcp_advisory.ts';
 export type { McpAdvisory, McpHarnessFinding } from './lib/mcp_advisory.ts';
 import {
+  buildGitAdvisory,
+  renderGitAdvisoryLines,
+  unavailableGitAdvisory,
+  type GitAdvisory,
+} from './lib/git_advisory.ts';
+export type { GitAdvisory } from './lib/git_advisory.ts';
+import {
   expected_instructions,
   setup_preflight,
 } from './setup_memory.ts';
@@ -110,7 +117,11 @@ const GIT_TIMEOUT_MS = 300_000;
  * of waiting. Same runner contract as `lib/git.ts`: `git -C <root>`,
  * text output, exit status.
  */
-export function runPlanGit(root: string, args: string[]): GitResult {
+export function runPlanGit(
+  root: string,
+  args: string[],
+  extraEnv: Record<string, string> = {},
+): GitResult {
   const result = spawnSync(
     'git',
     [
@@ -130,6 +141,7 @@ export function runPlanGit(root: string, args: string[]): GitResult {
         ...process.env,
         GIT_OPTIONAL_LOCKS: '0',
         GIT_TERMINAL_PROMPT: '0',
+        ...extraEnv,
       },
     },
   );
@@ -346,6 +358,7 @@ export interface PlanDocument {
     edits: PlanEdit[];
   };
   follow_ups: PlanFollowUp[];
+  git: GitAdvisory;
   mcp: McpAdvisory;
 }
 
@@ -354,7 +367,11 @@ export interface PlanOptions {
    * already present in the library. */
   target?: string | null;
   /** Test seam replacing `runPlanGit`, like `install`'s `runGitImpl`. */
-  runGitImpl?: (root: string, args: string[]) => GitResult;
+  runGitImpl?: (
+    root: string,
+    args: string[],
+    extraEnv?: Record<string, string>,
+  ) => GitResult;
   /** Test seam: the machine the advisory MCP section inspects. */
   machine?: Omit<McpAdvisoryInput, 'root'>;
 }
@@ -1177,6 +1194,7 @@ function inspectionFallbackDocument(
       edits: [],
     },
     follow_ups: [],
+    git: unavailableGitAdvisory('the plan stopped before this check'),
     mcp: unavailableMcpAdvisory('the plan stopped before this check'),
   };
 }
@@ -1249,7 +1267,11 @@ interface PlanState {
   source: string;
   /** Resolved consumer root. */
   project: string;
-  run: (root: string, args: string[]) => GitResult;
+  run: (
+    root: string,
+    args: string[],
+    extraEnv?: Record<string, string>,
+  ) => GitResult;
   target: string | null;
   stops: PlanStop[];
   ownerQuestions: PlanStop[];
@@ -2950,6 +2972,23 @@ function runPlanPhases(state: PlanState): void {
   phaseFollowUps(state);
 }
 
+/** The Git advisory section; a failure in it never affects the plan. */
+function gitAdvisoryFor(state: PlanState): GitAdvisory {
+  try {
+    const run = (root: string, args: string[]) =>
+      state.run(root, args, { GIT_NO_LAZY_FETCH: '1' });
+    return buildGitAdvisory({
+      consumerRoot: state.project,
+      libraryRoot: state.source,
+      oldPin: state.pins.old,
+      newPin: state.pins.new,
+      run,
+    });
+  } catch {
+    return unavailableGitAdvisory('the inspection failed');
+  }
+}
+
 /** The advisory section; a failure in it never affects the plan. */
 function mcpAdvisoryFor(state: PlanState): McpAdvisory {
   try {
@@ -2976,6 +3015,7 @@ function documentFromState(state: PlanState): PlanDocument {
       edits: state.edits,
     },
     follow_ups: state.followUps,
+    git: gitAdvisoryFor(state),
     mcp: mcpAdvisoryFor(state),
   };
 }
@@ -2999,8 +3039,10 @@ function finishPlan(state: PlanState): PlanDocument {
 export function renderText(document: PlanDocument): string {
   const lines: string[] = [
     `status: ${document.status}`,
+    `git findings: ${document.git.finding_count} to review`,
     `mcp findings: ${document.mcp.finding_count} to review, ${document.mcp.unknown_count} unknown (${document.mcp.scope})`,
   ];
+  lines.push(...renderGitAdvisoryLines(document.git));
   for (const stop of document.stops) {
     lines.push(`stop [${stop.code}]: ${stop.message}`);
   }
