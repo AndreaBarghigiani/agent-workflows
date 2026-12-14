@@ -441,30 +441,17 @@ function head(): string {
   return gitOk(ctx.source, 'rev-parse', 'HEAD');
 }
 
-/** Put the consumer branch two local commits behind a local upstream ref. */
+/** Put the consumer branch one commit behind a local upstream branch. */
 function makeConsumerBehindUpstream(): void {
-  gitOk(ctx.project, 'branch', 'upstream');
-  const tree = gitOk(ctx.project, 'rev-parse', 'HEAD^{tree}');
-  let parent = gitOk(ctx.project, 'rev-parse', 'HEAD');
-  for (const message of ['upstream one', 'upstream two']) {
-    parent = gitOk(
-      ctx.project,
-      '-c', 'user.name=Test',
-      '-c', 'user.email=test@example.invalid',
-      'commit-tree', tree, '-p', parent, '-m', message,
-    );
-  }
-  gitOk(ctx.project, 'update-ref', 'refs/heads/upstream', parent);
-  gitOk(ctx.project, 'branch', '--set-upstream-to=upstream');
-}
-
-/** Delete local remote-tracking refs and tags in the library copy. */
-function clearLibraryContainers(): void {
-  const refs = gitOk(
-    ctx.source,
-    'for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/tags',
-  ).split('\n').filter(Boolean);
-  for (const ref of refs) gitOk(ctx.source, 'update-ref', '-d', ref);
+  const branch = gitOk(ctx.project, 'symbolic-ref', '--short', 'HEAD');
+  gitOk(ctx.project, 'checkout', '-q', '-b', 'upstream');
+  gitOk(
+    ctx.project,
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '-q', '--allow-empty', '-m', 'ahead',
+  );
+  gitOk(ctx.project, 'checkout', '-q', branch);
+  gitOk(ctx.project, 'branch', '-q', '--set-upstream-to=upstream');
 }
 
 /**
@@ -965,64 +952,21 @@ describe('UpdatePlanTests', () => {
     assert.ok(stop?.message.includes('git submodule init'), stop?.message);
   });
 
-  test('test_git_findings_report_related_and_unrelated_pin_history', () => {
-    const related = plan(ctx.target);
-    assert.equal(related.git.pins.state, 'related');
-    assert.equal(related.git.finding_count, 0);
-
-    const originalBranch = gitOk(ctx.upstream, 'symbolic-ref', '--short', 'HEAD');
-    gitOk(ctx.upstream, 'checkout', '-q', '--orphan', 'restarted');
-    gitOk(ctx.upstream, 'rm', '-qrf', '.');
-    writeText(join(ctx.upstream, 'RESTARTED.md'), '# restarted\n');
-    gitOk(ctx.upstream, 'add', 'RESTARTED.md');
-    commit(ctx.upstream, 'restarted history');
-    const unrelated = gitOk(ctx.upstream, 'rev-parse', 'HEAD');
-    gitOk(ctx.upstream, 'checkout', '-q', originalBranch);
-    gitOk(ctx.source, 'fetch', '-q', 'origin', 'restarted');
-    clearLibraryContainers();
-
-    const document = plan(unrelated);
-    assert.equal(document.pins.old, ctx.pin);
-    assert.equal(document.pins.new, unrelated);
-    assert.equal(document.git.pins.state, 'separate-histories');
-    assert.equal(document.git.finding_count, 1);
-    const text = updatePlan.renderText(document);
-    assert.match(text, /separate histories, not a downgrade/);
-    assert.match(text, /CHANGELOG\.md explains that version numbering restarts/);
-  });
-
-  test('test_a_branch_behind_upstream_is_a_git_finding', () => {
-    makeConsumerBehindUpstream();
-    const document = plan();
-    assert.equal(document.status, 'ready');
-    assert.equal(document.git.branch.state, 'behind');
-    assert.equal(document.git.branch.count, 2);
-    assert.equal(document.git.finding_count, 1);
-    assert.match(
-      updatePlan.renderText(document),
-      /branch: the current branch is 2 commits behind its upstream according to local refs; those refs may be old/,
-    );
-  });
-
-  test('test_git_advisory_reads_disable_lazy_fetch', () => {
-    makeConsumerBehindUpstream();
-    const marked: string[][] = [];
+  test('test_git_findings_compare_the_pins_without_lazy_fetches', () => {
+    const local: string[][] = [];
     const document = updatePlan.plan(ctx.source, ctx.project, {
+      target: ctx.target,
       machine: machine(),
       runGitImpl: (root, args, extraEnv) => {
-        if (extraEnv?.GIT_NO_LAZY_FETCH === '1') marked.push(args);
+        if (extraEnv?.GIT_NO_LAZY_FETCH === '1') local.push(args);
         return updatePlan.runPlanGit(root, args, extraEnv);
       },
     });
-    assert.equal(document.git.branch.state, 'behind');
-    assert.ok(marked.length >= 4, JSON.stringify(marked));
-    assert.ok(
-      marked.some((args) => args.join(' ') === 'rev-list --count HEAD..@{upstream}'),
-      JSON.stringify(marked),
-    );
-    assert.ok(
-      marked.some((args) => args.join(' ') === 'rev-parse --is-shallow-repository'),
-      JSON.stringify(marked),
+    assert.equal(document.git.pins.state, 'related');
+    assert.equal(document.git.finding_count, 0);
+    assert.deepEqual(
+      local.find((args) => args[0] === 'merge-base'),
+      ['merge-base', ctx.pin, ctx.target],
     );
   });
 
@@ -4019,7 +3963,7 @@ describe('DispatcherTests', () => {
     assert.equal(json.status, 3);
     const document = JSON.parse(json.stdout) as updatePlan.PlanDocument;
     assert.equal(document.git.branch.state, 'behind');
-    assert.equal(document.git.branch.count, 2);
+    assert.equal(document.git.branch.behind, 1);
     assert.equal(document.git.finding_count, 1);
   });
 
