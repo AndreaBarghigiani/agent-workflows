@@ -55,7 +55,8 @@ authorized procedure in the
 - Clients keep their native precedence, so an existing local- or user-scope
   entry with the same name can shadow or duplicate the generated project
   entry. The check reports them — it never moves, overwrites or deletes
-  client configuration.
+  client configuration. In a T3 session, T3 can add a same-name entry too: see
+  [which one answers](../../.agents/skills/setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
 - Codex reads a project's `.codex/config.toml` only for trusted paths.
   Upstream resolves a linked worktree against the **main checkout's** trust
   entry through the common Git directory, so trusting the main checkout

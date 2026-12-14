@@ -37,6 +37,47 @@ deployment notes or the owner. Never infer them
 from another machine, client, or a default. A mounted share does not prove that
 the endpoint is reachable.
 
+## Missing tool checklist
+
+In a T3 session, when an expected MCP tool is missing:
+
+1. Read the T3 registrations for all projects and for this project.
+2. If the server is missing in T3, check the client's own configuration.
+3. If it is registered, check that every environment variable it names is set
+   in the environment T3 runs in, not only in your shell. T3 leaves the server
+   out otherwise.
+4. Start a fresh session and make one authorized read-only call, even if the
+   tool isn't listed.
+
+The T3 steps apply only in T3 sessions. Outside T3, start with the client's
+own configuration, then use the inspection and live-access rules below.
+
+## Same-name registrations in T3 sessions
+
+These results come from the toolkit's
+[issue #43](https://github.com/AndreaBarghigiani/agent-workflows/issues/43#issuecomment-7700381971):
+T3 0.1.16 on macOS, fresh sessions, a local test server that needs no sign-in,
+and the same exact name in T3 and the client's project file. User-level files
+and servers that need a sign-in were not tested.
+
+| Client | Tested version | Entries shown | Which entry answers |
+| --- | --- | --- | --- |
+| Claude | 2.1.346 | 1 | T3's entry |
+| Codex | 0.177.4 | 1 | T3's entry |
+| Devin | 3000.17.16 | 1 | T3's entry |
+| OpenCode | 2.5.1 | 2 | The plain name is the project file's entry; T3's copy is `t3u-<hash>-<name>` |
+| Antigravity | 1.5.30 | 2 | The plain name is the project file's entry; T3's copy is `<name>_<hash>` |
+
+The Antigravity result was repeated once with the same outcome. In the same
+test, a server registered only in T3 was listed and callable in fresh sessions
+of all five clients, so a provider-specific registration is not the first fix
+for a missing tool in a T3 session.
+
+The T3 0.1.16 source indicates that T3 leaves out its own copy when
+Antigravity's user-level configuration has the same name, but this was not
+live-tested. Codex hyphen/underscore aliases were not live-tested either; the
+exact-name result does not cover them.
+
 ## Inspect before changing
 
 Inspect configuration offline before running any client command that connects to
