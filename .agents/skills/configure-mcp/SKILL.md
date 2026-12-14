@@ -450,7 +450,10 @@ review inputs offline, and the agent performs any approved writes itself:
    target binding and a canonical recursive object-key-normalized digest of both
    scope maps, the verified environment, registered project, checkout, write
    scope, resolution-input digests (including the machine-local selections
-   document) and the ordered actions.
+   document) and the ordered actions. When a checkout source is unreadable or
+   unknown-inspection, the inventory diagnostic names its client and the
+   already-redacted discovery path; malformed supplied inventory values fall
+   back without echoing an untrusted raw path.
 4. **Confirm (owner).** The owner reviews the redacted plan, sets
    `"confirmed": true` and records a resolution object whose only field is
    `"kind"` (`keep`, `reenable`, `replace` or `add`) on every conflicted
