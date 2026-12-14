@@ -6,7 +6,7 @@
  * apart by giving the worktree a private git dir inside the common one.
  */
 import { realpathSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { runGit } from './git.ts';
 
 function real(path: string): string {
@@ -37,7 +37,10 @@ export function claudeProjectRecordRoot(root: string): string {
     return real(root);
   }
   const [gitDir, commonDir] = answer.stdout.trim().split('\n');
-  if (answer.status !== 0 || !gitDir || !commonDir) return real(root);
+  // Git before 2.31 doesn't know --path-format and prints it back.
+  if (answer.status !== 0 || !isAbsolute(gitDir ?? '') || !isAbsolute(commonDir ?? '')) {
+    return real(root);
+  }
   const common = real(commonDir);
   if (real(gitDir) === common) return real(root);
   return basename(common) === '.git' ? dirname(common) : common;

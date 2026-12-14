@@ -207,8 +207,9 @@ In a linked worktree, checked with Claude Code 2.1.346 on macOS:
   the main checkout's record in `~/.claude.json`.
 - Trust recorded for the main checkout or for the worktree is enough.
 - Claude reads the main checkout's `.claude/settings.local.json` and the
-  worktree's. An approval in either counts, and a rejection in either wins. On
-  Windows, Claude's documentation says the file stays with the worktree.
+  worktree's. An approval in either counts, and a rejection in either wins.
+- Two exceptions use only the worktree's file: a bare repository such as
+  `project.git`, and Windows, according to Claude's documentation.
 
 A pending approval
 is reported as a warning, not a hard blocker: `claude -p` and Agent SDK
@@ -309,8 +310,8 @@ merge affects only the setting. Existing notes stay under
 owner's to do.
 
 `--check` is read-only and reports the effective setting across the
-inspectable layers. In a linked worktree it warns when the two local files
-disagree, because the main checkout's value wins. An opted-in consumer whose
+inspectable layers. In a linked worktree it warns when the main checkout's
+local file overrides the worktree's or can't be read. An opted-in consumer whose
 own local file no longer carries `autoMemoryEnabled: false` fails with a
 repair command. A higher-precedence source that wins — a managed
 `autoMemoryEnabled` value or a recognized env override — is a warning naming

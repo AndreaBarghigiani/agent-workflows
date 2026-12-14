@@ -2178,7 +2178,11 @@ export function claudeSettingsLayers(
   const configDir = process.env.CLAUDE_CONFIG_DIR || join(home, '.claude');
   const worktreeRoot = resolvePath(root);
   const recordRoot = claudeProjectRecordRoot(root);
-  const linked = recordRoot !== worktreeRoot && process.platform !== 'win32';
+  // Claude reads no local settings inside a bare `project.git`.
+  const linked =
+    recordRoot !== worktreeRoot &&
+    process.platform !== 'win32' &&
+    existsSync(join(recordRoot, '.git'));
   const localLayer = (
     checkoutRoot: string,
     scope: string,
@@ -2442,6 +2446,10 @@ export function claudeAutoMemoryWarnings(
   optedIn: boolean,
 ): string[] {
   const warnings: string[] = [];
+  const mainLocal = report.layers.find(
+    (layer) => layer.scope === CLAUDE_MAIN_LOCAL_SETTINGS,
+  );
+  const mainKeepsItOn = mainLocal?.status === 'set' && mainLocal.value !== false;
   if (!optedIn && claudeAutoMemoryEffective(report) !== false) {
     const effective =
       report.envValue !== undefined ||
@@ -2451,11 +2459,15 @@ export function claudeAutoMemoryWarnings(
     warnings.push(
       'Claude Code auto memory is on for this checkout' +
         ` (\`autoMemoryEnabled\` is ${effective}); it competes with the` +
-        ' configured Basic Memory routing. To turn it off for this' +
-        ' checkout only, opt in with' +
-        ' `setup_memory --project . --claude-skills' +
-        ' --claude-auto-memory off` — recorded in' +
-        ' .agents/memory/config.toml. The interactive /memory toggle' +
+        ' configured Basic Memory routing. ' +
+        (mainKeepsItOn
+          ? `To turn it off, change ${CLAUDE_MAIN_LOCAL_SETTINGS}: its` +
+            " value overrides the worktree's"
+          : 'To turn it off for this checkout only, opt in with' +
+            ' `setup_memory --project . --claude-skills' +
+            ' --claude-auto-memory off` — recorded in' +
+            ' .agents/memory/config.toml') +
+        '. The interactive /memory toggle' +
         ' writes ~/.claude/settings.json and disables it in every' +
         ' project',
     );
@@ -2496,22 +2508,24 @@ export function claudeAutoMemoryWarnings(
       );
     }
   }
-  const mainLocal = report.layers.find(
-    (layer) => layer.scope === CLAUDE_MAIN_LOCAL_SETTINGS,
-  );
   const worktreeLocal = report.layers.find(
     (layer) => layer.scope === CLAUDE_WORKTREE_LOCAL_SETTINGS,
   );
-  if (
+  if (mainLocal?.status === 'unreadable') {
+    warnings.push(
+      `${CLAUDE_MAIN_LOCAL_SETTINGS} cannot be read; an` +
+        ' `autoMemoryEnabled` value there overrides the worktree\'s',
+    );
+  } else if (
     mainLocal?.status === 'set' &&
-    worktreeLocal?.status === 'set' &&
-    !pyEq(mainLocal.value, worktreeLocal.value)
+    ((optedIn && mainKeepsItOn) ||
+      (worktreeLocal?.status === 'set' &&
+        !pyEq(mainLocal.value, worktreeLocal.value)))
   ) {
     warnings.push(
       `${CLAUDE_MAIN_LOCAL_SETTINGS} sets \`autoMemoryEnabled\` to` +
         ` ${pyRepr(mainLocal.value)}; it overrides` +
-        ` ${CLAUDE_WORKTREE_LOCAL_SETTINGS}, which sets` +
-        ` ${pyRepr(worktreeLocal.value)}`,
+        ` ${CLAUDE_WORKTREE_LOCAL_SETTINGS}`,
     );
   }
   warnings.push(

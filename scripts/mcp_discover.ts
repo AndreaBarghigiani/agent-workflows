@@ -474,10 +474,9 @@ function rootKeysFor(root: string): string[] {
     if (!keys.includes(key)) keys.push(key);
   };
   // An ordinary checkout keeps the historical lexical-then-real probing.
-  // A linked worktree probes only the main checkout's key and its real path.
+  // A linked worktree probes only the main checkout's key.
   if (recordRoot === canonical(root)) add(resolve(root));
   add(recordRoot);
-  add(canonical(recordRoot));
   return keys;
 }
 

@@ -23,6 +23,7 @@ import {
   inspectClaudeAutoMemory,
   shadowReport,
 } from '../scripts/memory_connections.ts';
+import { claudeProjectRecordRoot } from '../scripts/lib/claude_worktree.ts';
 import { discoverMcpRegistrations } from '../scripts/mcp_discover.ts';
 
 const ENDPOINT = 'https://memory.example.test/mcp';
@@ -374,4 +375,41 @@ test('Claude record keys cover ordinary, linked, submodule and bare layouts', (t
     [bare]: { mcpServers: { [SERVER]: localEntry() } },
   });
   assert.equal(hasCheckoutLocal(discover(bareLinked, bareFixture)), true);
+
+  // Claude ignores a settings file inside the bare repository.
+  writeJson(join(bare, LOCAL_SETTINGS), { disabledMcpjsonServers: [SERVER] });
+  assert.equal(
+    claudeEntryState(bareLinked, SERVER, bareFixture.home, true),
+    'pending',
+  );
+});
+
+test('a main checkout that keeps auto memory on is reported before the worktree file exists', (t) => {
+  const f = worktreeFixture(t);
+  const main = join(f.main, LOCAL_SETTINGS);
+  const warnings = (optedIn: boolean) =>
+    claudeAutoMemoryWarnings(inspectClaudeAutoMemory(f.linked, f.home), optedIn)
+      .join('\n');
+
+  writeJson(main, { autoMemoryEnabled: true });
+  assert.match(warnings(true), /main checkout's .* sets `autoMemoryEnabled` to True/);
+  assert.match(warnings(false), /To turn it off, change the main checkout's/);
+  assert.doesNotMatch(warnings(false), /--claude-auto-memory off/);
+
+  writeText(main, '{');
+  assert.match(warnings(true), /the main checkout's .* cannot be read/);
+
+  writeJson(main, { autoMemoryEnabled: false });
+  assert.doesNotMatch(warnings(true), /main checkout/);
+});
+
+test('a Git that does not know --path-format leaves the checkout ordinary', (t) => {
+  const f = worktreeFixture(t);
+  const oldGit = join(f.temp, 'old-git');
+  writeText(join(oldGit, 'git'), '#!/bin/sh\necho --path-format=absolute\necho .git\necho .git\n');
+  chmodSync(join(oldGit, 'git'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${oldGit}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+  assert.equal(claudeProjectRecordRoot(f.main), f.main);
 });
