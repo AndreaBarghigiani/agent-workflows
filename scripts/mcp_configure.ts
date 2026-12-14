@@ -5402,13 +5402,6 @@ function completeOpenCodeManual(
   }
 }
 
-function planClaudeApproval(action: Dict, name: string): void {
-  dictSet(action, 'approvals', [name]);
-  const diagnostics = dictGet(action, 'diagnostics') as string[];
-  const note = 'planned server approval counts once the workspace is trusted';
-  if (!diagnostics.includes(note)) diagnostics.push(note);
-}
-
 /** One planned action for a selected (service, client) pair. */
 function planAction(
   service: Dict,
@@ -5669,7 +5662,7 @@ function planAction(
         declaredUrls,
       );
       if (client === 'claude' && !approved) {
-        planClaudeApproval(action, name);
+        dictSet(action, 'approvals', [name]);
       }
     } else {
       dictSet(action, 'action', 'reuse');
@@ -5682,7 +5675,7 @@ function planAction(
       );
       if (client === 'claude' && !approved) {
         dictSet(action, 'action', 'approval-grant');
-        planClaudeApproval(action, name);
+        dictSet(action, 'approvals', [name]);
         (dictGet(action, 'diagnostics') as string[]).push(
           `only the ${CLAUDE_SETTINGS} approval is missing`,
         );
@@ -5791,7 +5784,7 @@ function planAction(
     !approved &&
     dictGet(action, 'action') !== 'unsupported'
   ) {
-    planClaudeApproval(action, name);
+    dictSet(action, 'approvals', [name]);
   }
   return action;
 }
@@ -6461,14 +6454,18 @@ export function buildPlan(
           ownership,
         );
       }
-      if (
-        client === 'claude' &&
-        claudeBlockApproves(block, dictGet(action, 'registration') as string)
-      ) {
-        appendDiagnostic(
-          action,
-          'recorded server approval counts once the workspace is trusted',
-        );
+      if (client === 'claude' && dictGet(action, 'action') !== 'unsupported') {
+        const planned = (dictGet(action, 'approvals') as string[]).length > 0;
+        if (
+          planned ||
+          claudeBlockApproves(block, dictGet(action, 'registration') as string)
+        ) {
+          appendDiagnostic(
+            action,
+            `${planned ? 'planned' : 'recorded'} server approval counts once` +
+              ' the workspace is trusted',
+          );
+        }
       }
       const machineLocal = dictGet(action, 'machine_local') === true;
       const destination = inspectDestination(
