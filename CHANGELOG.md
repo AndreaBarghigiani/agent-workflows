@@ -11,7 +11,7 @@ numbering restarts here.
 
 ### Added
 
-- `update plan` now carries an advisory MCP findings section in text and JSON: it reports checkout-affecting registrations that lack `.agents/mcp-requirements.json` with a `configure-mcp` next step, and for memory-enabled consumers classifies each detected harness's Basic Memory registration as registered, not registered or unknown for this machine only. The section is read-only, redacted, never probes live access and never changes the plan's exit code; the update procedure now tells agents to present the findings, including a zero count, to the owner. See [issue #53](https://github.com/AndreaBarghigiani/agent-workflows/issues/53).
+- `update plan` now carries a read-only advisory MCP findings section in text and JSON: it reports missing or invalid MCP requirement manifests and conservative per-harness Basic Memory registration state for this machine only, with separate review and unknown counts. The section is redacted, never probes live access and never changes the plan's exit code; the update procedure tells agents to present it, including a zero count. See [issue #53](https://github.com/AndreaBarghigiani/agent-workflows/issues/53).
 
 ### Fixed
 

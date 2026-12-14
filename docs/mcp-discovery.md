@@ -174,44 +174,79 @@ keys remain valid only inside the one inventory that generated them.
 `mcp_configure check`, for an advisory `mcp` section. The section is local
 evidence only: it writes nothing, contacts no server, never becomes a stop
 and never changes the plan's exit code. Its text rendering has a titled
-`MCP findings` section and a summary count; JSON carries the same data under
-the top-level `mcp` key. Both forms say that only this machine was inspected.
+`MCP findings` section and a summary such as `mcp findings: 1 to review,
+3 unknown (this machine only)`; JSON carries the same data under the
+top-level `mcp` key as `finding_count` and `unknown_count`. Both forms say
+that only this machine was inspected.
 
 The manifest finding follows the same ownership boundary as the
 registration-to-manifest comparison: project-file registrations and Claude
 checkout-specific entries count as checkout-affecting, while broad user-scope
 entries remain personal machine state. When checkout-affecting registrations
 exist but `.agents/mcp-requirements.json` is absent, the plan emits one
-notice pointing the owner to `configure-mcp`. It does not create the
-manifest.
+notice after counting each distinct service name once. If every registration
+is a Claude checkout-local entry, it says that the state is in this machine's
+Claude user file for this checkout. The notice points the owner to
+`configure-mcp` after the install refresh, names no server and does not
+create the manifest. An invalid manifest is a review finding; a manifest
+path that is absent is `missing`, while one that cannot be read or is not a
+regular file is `could-not-be-checked`.
 
 For a memory-enabled consumer, the plan reads the configured `mcp_server`
 name from `.agents/memory/config.toml` and accepts the exact name plus the
-underscore/hyphen spelling variant used by different clients. Each detected
-harness is classified as follows:
+underscore/hyphen spelling variant used by different clients. The configured
+name is printed only when it is a plain name made of letters, digits, `.`,
+`_` and `-`; otherwise the section says that it is not usable without
+echoing it. Matching compares names only, never endpoint or command targets,
+and the section says so once. Each harness row also reports
+`inspected_match` as `found`, `disabled` or `none`, with a plain-language
+reason.
 
 | Harness | No clean matching registration in the inventory | Clean matching registration found |
 | --- | --- | --- |
-| Claude Code, Codex | `not registered` — their documented project/user registration sources are inventoried | `registered` when the entry is enabled, effective and inspectable |
-| OpenCode | `unknown` — ancestor, system, managed or runtime configuration is outside this inventory | `registered` under the same entry conditions |
-| Antigravity | `unknown` — T3 may expose a server outside project and instance files | `registered` under the same entry conditions |
-| Devin | `unknown` — T3, Devin-owned scopes, imports, cloud and plugin sources are outside the inventory | `registered` only when the clean match is in the observed shared Claude project import `.mcp.json` or the documented `~/.claude.json` import; the import itself remains unverified |
+| Claude Code | always `unknown`: plugins, account connectors, managed and runtime settings are outside this inventory | `registered` only when the enabled, effective and inspectable entry is approved as required for its scope |
+| Codex | `not registered` only when every inventoried Codex source was absent or read, no T3 evidence exists, and no system, managed or profile layer was observed; otherwise `unknown` | `registered` under the same source and layer conditions |
+| OpenCode | `unknown` — ancestor, system, managed or runtime configuration is outside this inventory | `registered` when the entry is enabled, effective and inspectable |
+| Antigravity | `unknown` — runtime configuration may expose a server outside project and instance files; T3 is named when evidence exists | `registered` when the entry is enabled, effective and inspectable |
+| Devin | always `unknown` — Devin-owned scopes, imports, cloud and plugin sources are outside the inventory; a Claude file Devin may import is named only as a possibility, and T3 is named only when evidence exists | no registration claim is made |
 | Cursor, Grok, JetBrains, Zed | `unknown` — the toolkit has no verified registration parser/inventory for them | not applicable; no registration claim is made |
 
-A disabled entry, a shadowed entry, an entry whose shape is unknown, and an
-entry in an unreadable source never count as a clean registration. An
-unreadable source makes that harness `unknown` even when another source has
-a readable partial answer. `registered` means configuration was found; it
-never means the server was contacted, credentials are present, import or
-precedence is effective at runtime, or the memory tools work.
+T3 evidence means a `.t3` directory in the inspected home or a recorded
+enabled T3 choice for the project. It is named only when one of those
+inputs is present.
+
+A disabled entry, a shadowed entry, an entry whose shape or precedence is
+unknown, and an entry in an unreadable source never count as a clean
+registration. Claude project-scope approval follows the documented layers:
+`disabledMcpjsonServers` rejects the entry; `enabledMcpjsonServers` or
+`enableAllProjectMcpServers` in user, managed or untracked local settings
+approves it; committed project settings count only when workspace trust is
+recorded; an interactive approval recorded for the checkout also counts.
+Pending, rejected, unverified and trust-dependent approvals are `unknown`
+review findings. A Codex entry present only in `.codex/config.toml` is
+`unknown` until the user configuration records this checkout as trusted.
+Any source error other than a clean `ENOENT` absence counts as unreadable,
+and a directory, FIFO or other non-regular file is never opened as a source.
+An unreadable checkout-affecting source makes the checkout registration
+count null, suppresses the clean “no gaps” line and is a review finding even
+for a memory-declined consumer. The affected harness row is `unknown`.
+`finding_count` covers the manifest notice, an invalid or unreadable
+manifest/source, a rejected, unapproved, untrusted or disabled entry, and
+`not registered`. `unknown_count` covers rows that remain unknown only
+because T3 or an unread or uninventoried layer stands in the way; the two
+counts measure different things and are not a partition.
 
 For a memory-declined consumer, or a consumer with no recorded memory
-choice, the plan emits no per-harness memory rows. Unsupported platforms and
-unexpected inspection failures are represented inside the section as
-`could-not-be-checked`; they do not replace the plan with an error. A pinned
-dispatcher at v0.4.0 or older predates the section entirely, so the first
-pre-update plan cannot provide it; the update procedure treats that as
-unavailable and uses the post-adoption rerun from the new pin.
+choice, the plan emits no per-harness memory rows. A memory-enabled consumer
+with no detected harness gets one compact line saying so. Unsupported
+platforms and unexpected inspection failures are represented inside the
+section as `could-not-be-checked`; they do not replace the plan with an
+error. `registered` means configuration was found; it never means the server
+was contacted, credentials are present, import or precedence is effective at
+runtime, or the memory tools work. A pinned dispatcher at v0.4.0 or older
+predates the section entirely, so the first pre-update plan cannot provide
+it; the update procedure treats that as unavailable and uses the
+post-adoption rerun from the new pin.
 
 ## Non-goals
 

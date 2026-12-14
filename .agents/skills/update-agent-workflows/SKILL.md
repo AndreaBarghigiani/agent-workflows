@@ -33,13 +33,12 @@ them. Run the plan before changing anything and again after adopting the
 target, so the destination revision's rules decide the flags. Show the owner
 the exact planned pin and installation edits for review; accepting them
 approves the refresh and — unless the owner asks to keep it local-only — its
-scoped commit. Also present the plan's advisory MCP findings to the owner:
-the summary count and each manifest or memory-harness finding, including a
-zero count when this machine was checked. They are observations for the
-owner, never stops, writes, live-access evidence or authorization to create a
-manifest or registration. A pinned dispatcher at v0.4.0 or older predates
-this section; say that the first plan cannot provide it and rely on the
-post-adoption rerun from the new pin. The existing
+scoped commit. Also present the plan's advisory MCP findings to the owner,
+including a zero count when this machine was checked; their meaning is defined
+in [MCP discovery](../../../docs/mcp-discovery.md#update-plan-advisory). They
+are observations, never stops, writes, live-access evidence or authorization
+to create a manifest or registration; if a pinned dispatcher at v0.4.0 or
+older predates the section, rely on the post-adoption rerun. The existing
 `install`, `setup_memory`, `t3_readiness` and `memory_preflight` commands
 remain the writes; run the ones the plan names only after the owner has
 accepted the plan.

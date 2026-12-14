@@ -115,11 +115,7 @@ it is tracked in issue #43.
 Devin's connection as **unknown**, never as missing. Devin may still load that
 service from a project or user source above. Unless the effective configuration
 has been inspected read-only and redacted, say that the Devin-side state is
-unknown rather than inferring either presence or absence. A clean matching
-entry in the observed shared Claude project import `.mcp.json` (or the
-documented `~/.claude.json` import) may be reported as **registered** with
-the import and live access explicitly unverified; every other unaudited or
-unreadable possibility remains **unknown**, never "not registered".
+unknown rather than inferring either presence or absence.
 
 ## Basic Memory
 

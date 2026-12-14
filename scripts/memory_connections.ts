@@ -2596,8 +2596,15 @@ function claudeShadowing(
   return [failures, warnings];
 }
 
+export interface ClaudeApprovalLayerData {
+  scope: string;
+  appliesUntrusted: boolean;
+  data: unknown;
+}
+
 /**
- * Recorded approval state for a project .mcp.json server.
+ * Recorded approval state for a project .mcp.json server from already
+ * loaded layer data.
  *
  * Returns ('disabled' | 'approved' | 'committed' | 'pending', detail).
  * A `disabledMcpjsonServers` entry in any settings file rejects the server
@@ -2608,41 +2615,28 @@ function claudeShadowing(
  * project settings only once the workspace is trusted ('committed' reports
  * that caveat instead of counting as approval).
  */
-function claudeApproval(
-  root: string,
+export function claudeApprovalFromLayers(
   name: string,
-  home: string,
   record: Dict,
+  layers: ClaudeApprovalLayerData[],
   warnings: string[],
 ): [string, string] {
   const disabled: string[] = [];
   const committedDisabled: string[] = [];
   const enabled: string[] = [];
   const committed: string[] = [];
-  for (const [path, scope, appliesUntrusted] of claudeSettingsLayers(
-    root,
-    home,
-  )) {
-    if (!isFile(path)) continue;
-    let data: unknown;
-    try {
-      data = jsonLoads(readText(path));
-    } catch (error) {
-      if (!isValueOrOSError(error)) throw error;
-      warnings.push(`${scope} is unreadable; approval state unverified`);
-      continue;
-    }
-    if (!isDict(data)) continue;
-    const denied = dictGetOr(data, 'disabledMcpjsonServers', []);
+  for (const layer of layers) {
+    if (!isDict(layer.data)) continue;
+    const denied = dictGetOr(layer.data, 'disabledMcpjsonServers', []);
     if (Array.isArray(denied) && pyContains(denied, name)) {
-      (appliesUntrusted ? disabled : committedDisabled).push(scope);
+      (layer.appliesUntrusted ? disabled : committedDisabled).push(layer.scope);
     }
-    const granted = dictGetOr(data, 'enabledMcpjsonServers', []);
+    const granted = dictGetOr(layer.data, 'enabledMcpjsonServers', []);
     if (
       (Array.isArray(granted) && pyContains(granted, name)) ||
-      dictGet(data, 'enableAllProjectMcpServers') === true
+      dictGet(layer.data, 'enableAllProjectMcpServers') === true
     ) {
-      (appliesUntrusted ? enabled : committed).push(scope);
+      (layer.appliesUntrusted ? enabled : committed).push(layer.scope);
     }
   }
   let recorded = dictGetOr(record, 'disabledMcpjsonServers', []);
@@ -2671,6 +2665,33 @@ function claudeApproval(
   if (enabled.length) return ['approved', enabled.join(', ')];
   if (committed.length) return ['committed', committed.join(', ')];
   return ['pending', ''];
+}
+
+/** Load the inspectable Claude approval layers and apply the shared rules. */
+function claudeApproval(
+  root: string,
+  name: string,
+  home: string,
+  record: Dict,
+  warnings: string[],
+): [string, string] {
+  const layers: ClaudeApprovalLayerData[] = [];
+  for (const [path, scope, appliesUntrusted] of claudeSettingsLayers(
+    root,
+    home,
+  )) {
+    if (!isFile(path)) continue;
+    let data: unknown;
+    try {
+      data = jsonLoads(readText(path));
+    } catch (error) {
+      if (!isValueOrOSError(error)) throw error;
+      warnings.push(`${scope} is unreadable; approval state unverified`);
+      continue;
+    }
+    layers.push({ scope, appliesUntrusted, data });
+  }
+  return claudeApprovalFromLayers(name, record, layers, warnings);
 }
 
 /**
