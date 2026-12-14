@@ -3049,6 +3049,87 @@ export function shadowReport(
 
 // --- Routing-source propagation (T3 worktrees) -------------------------------------
 
+/** `git diff --quiet` compatibility wrapper used by the drift checks. */
+function gitDiffClean(root: string, args: string[]): boolean {
+  const result = runGit(root, args);
+  return result.status === 0;
+}
+
+/**
+ * Index flags that make `git diff` unable to see working-tree drift.
+ * `git ls-files -v` lowercases the marker for assume-unchanged and uses
+ * `S` for skip-worktree (`s` when both are set).
+ */
+function hiddenDriftFlag(root: string, relativeName: string): string | null {
+  const result = runGit(root, ['ls-files', '-v', '-z', '--', relativeName]);
+  if (result.status !== 0) {
+    throw new ValueError(
+      result.stderr.trim() || `git ls-files failed for ${relativeName}`,
+    );
+  }
+  const entry = result.stdout.split('\0')[0];
+  if (!entry) return null;
+  const marker = entry[0];
+  if (marker === 'h') return 'assume-unchanged';
+  if (marker === 'S') return 'skip-worktree';
+  if (marker === 's') return 'assume-unchanged and skip-worktree';
+  return null;
+}
+
+/** Whether the tracked generated routing itself propagates with null source. */
+function generatedRoutingDrift(root: string): string | null {
+  const name = '.agents/memory/config.md';
+  if (!isFile(join(root, name))) {
+    return `the generated routing ${name} is missing and memory.routing_source is null`;
+  }
+  if (
+    runGit(root, ['check-ignore', '-q', '--no-index', '--', name])
+      .status === 0
+  ) {
+    return `the generated routing ${name} is ignored and memory.routing_source is null`;
+  }
+  if (runGit(root, ['cat-file', '-e', `HEAD:${name}`]).status !== 0) {
+    return `the generated routing ${name} is not committed in HEAD`;
+  }
+  const hidden = hiddenDriftFlag(root, name);
+  if (hidden !== null) {
+    return `the generated routing ${name} is marked ${hidden}; these ` +
+      'index flags can hide working-tree drift from git diff — clear or ' +
+      'review the flag before relying on a null memory.routing_source';
+  }
+  if (
+    !gitDiffClean(root, ['diff', '--quiet', '--', name]) ||
+    !gitDiffClean(root, ['diff', '--cached', '--quiet', 'HEAD', '--', name])
+  ) {
+    return `${name} differs from HEAD; review and commit it before creating worktrees`;
+  }
+  return null;
+}
+
+/** Whether the T3 manifest explicitly relies on the generated routing file. */
+export function nullRoutingSource(root: string): boolean {
+  try {
+    const data = jsonLoads(readText(join(root, T3_CONFIG)));
+    if (!isDict(data) || dictGet(data, 'choice') !== 'enabled') return false;
+    const memory = dictGet(data, 'memory');
+    return isDict(memory) && dictGet(memory, 'routing_source') === null;
+  } catch {
+    return false;
+  }
+}
+
+function routingSourceRemedy(root: string, reconcile: string): string {
+  if (nullRoutingSource(root)) {
+    return (
+      'make .agents/memory/config.md unignored, committed in HEAD and' +
+      ' clean; alternatively declare a reviewed non-secret' +
+      ' memory.routing_source, then repair that explicit source from the' +
+      ` consumer root: \`${reconcile}\``
+    );
+  }
+  return `repair from the consumer root: \`${reconcile}\``;
+}
+
 /**
  * Describe drift between the tracked routing source and generated routing.
  *
@@ -3072,6 +3153,9 @@ export function routingSourceDrift(root: string): string | null {
   } catch (error) {
     if (!isValueOrOSError(error)) throw error;
     return 'the T3 configuration is unreadable or invalid JSON';
+  }
+  if (sourceName === null) {
+    return nullRoutingSource(root) ? generatedRoutingDrift(root) : null;
   }
   if (typeof sourceName !== 'string' || !sourceName) return null;
   if (isAbsolute(sourceName) || sourceName.split('/').includes('..')) {
@@ -3111,6 +3195,13 @@ export function routingSourceWarning(
 ): string | null {
   const drift = routingSourceDrift(root);
   if (drift === null) return null;
+  if (nullRoutingSource(root)) {
+    return (
+      `Routing-source drift: ${drift}. Fresh worktrees would restore` +
+      ' missing or stale routing and silently lose the connection opt-in;' +
+      ` ${routingSourceRemedy(root, reconcile)}`
+    );
+  }
   return (
     `Routing-source drift: ${drift}. Fresh worktrees would restore stale` +
     ' routing and silently lose the connection opt-in. Repair from the' +
@@ -3352,12 +3443,15 @@ export function checkConnections(
   );
   const sourceDrift = routingSourceDrift(root);
   if (sourceDrift) {
+    const remedy = nullRoutingSource(root)
+      ? `${routingSourceRemedy(root, reconcileCommand)}`
+      : `repair from the consumer root: \`${reconcileCommand}\`, review its` +
+        ' diff, then commit the routing source and .gitignore before' +
+        ' creating worktrees';
     allFailures.push(
       `Routing-source drift: ${sourceDrift}; fresh worktrees would` +
-        ' restore stale routing and silently lose the connection opt-in.' +
-        ` Repair from the consumer root: \`${reconcileCommand}\`, review its diff,` +
-        ' then commit the routing source and .gitignore before creating' +
-        ' worktrees',
+        ' restore missing or stale routing and silently lose the connection' +
+        ` opt-in; ${remedy}`,
     );
   }
   if (allFailures.length || prerequisites.length) {

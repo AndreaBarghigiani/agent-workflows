@@ -64,7 +64,11 @@ and guided interactive flow in [delivery profiles](../../../docs/delivery-profil
 T3 Code worktree setup is an independent opt-in; a routine refresh never
 changes its recorded choice. For a separately requested enablement, use the
 [T3 Code worktree setup guide](../../../docs/t3-checkout-readiness.md); it
-does not require changing the pin.
+does not require changing the pin. For a T3-enabled consumer, the plan's
+registration follow-up is part of verification: capture the effective action
+list as documented outside the checkout, check it with
+`--registration-evidence`, and delete the evidence file afterwards. A bare
+`--check` warning means registration is unverified, never confirmed.
 
 Approval of the exact target and planned changes carries the routine update
 through landing: the refresh, a scoped local commit of the gitlink and its
