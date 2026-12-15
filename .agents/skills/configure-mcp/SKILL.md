@@ -311,9 +311,9 @@ recorded sequence:
    `node .agent-workflows/bin/agent-workflows.ts mcp_configure plan --root . --clients ... \
    --mapping FILE [--machine FILE] [--selections FILE] [--external FILE] \
    --out PLAN`.
-   It contains translated entries, approval additions, destination digests,
-   destination inspection, evaluated `--external` proposals and conflicts —
-   names and pointers only. Machine-local `local_config_ref` endpoints stay
+   It contains translated entries, scoped server approval additions,
+   destination digests and inspection, evaluated `--external` proposals and
+   conflicts — names and pointers only. Machine-local `local_config_ref` endpoints stay
    as `<local_config_ref:...>` placeholders. An owner-selected source
    registration whose endpoint is not exactly declared in the manifest, or
    whose stdio argv is not a safe executable plus simple flags, stays as a
@@ -412,9 +412,11 @@ recorded sequence:
 - Never copy credential or environment values, tokens or session state —
   entries reference credential names only, in each client's native syntax.
 - Introduce no broad grants: approvals stay scoped to the selected
-  registrations (`mcp__<name>`); the helper reports but never creates an
-  `enableAllProjectMcpServers` grant, and explicit disables need a recorded
-  resolution.
+  registrations in `enabledMcpjsonServers`. The helper reports but never
+  creates an `enableAllProjectMcpServers` grant, never adds a
+  `permissions.allow` rule, and explicit disables need a recorded resolution.
+  Claude can still ask before using a newly configured server's tools unless
+  the owner allows them separately.
 - Codex trust stays a separately reported prerequisite; global trust
   settings are not edited. Home-folder client configuration is out of
   scope.

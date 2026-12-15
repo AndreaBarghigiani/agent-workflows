@@ -1052,18 +1052,18 @@ const ANTIGRAVITY_REMOTE_AUTH_UNSUPPORTED =
   ' references (verified with Antigravity 1.5.18); a bearer credential' +
   ' would have to be written as a literal value, which this tooling' +
   ' never does';
-// Registration names become approval grants (mcp__<name>) and client
-// configuration keys; anything outside this shape (wildcards, spaces,
+// Registration names become client configuration keys and approval entries in
+// enabledMcpjsonServers; anything outside this shape (wildcards, spaces,
 // dots, separators) is refused at mapping input, plan build and plan
 // validation.
 const REGISTRATION_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 /** Return a diagnostic when `name` is unsafe, else `null`. */
 export function registrationNameProblem(name: unknown): string | null {
-  // Names containing `__` are ambiguous under Claude's approval grammar
-  // (`mcp__<server>` vs `mcp__<server>__<tool>`): `mcp__victim__read`
-  // would grant tool `read` on server `victim` instead of approving
-  // server `victim__read`.
+  // Names containing `__` are ambiguous under Claude's permission-rule
+  // grammar (`mcp__<server>` vs `mcp__<server>__<tool>`):
+  // `mcp__victim__read` grants tool `read` on server `victim`, not
+  // server-wide access for `victim__read`.
   if (typeof name !== 'string' || !REGISTRATION_NAME.test(name)) {
     return 'registration names must match ^[A-Za-z0-9][A-Za-z0-9_-]*$';
   }
@@ -1106,7 +1106,7 @@ function checkClients(clients: readonly string[]): readonly string[] {
 /** Confirmed registration names must be usable destination names. */
 export function checkMapping(mapping: unknown): Dict {
   // A mapping entry names what later becomes a client configuration key
-  // and an approval grant; wildcard or otherwise malformed names are
+  // and an approval entry; wildcard or otherwise malformed names are
   // refused here at mapping input, before any inspection or planning.
   if (!isDict(mapping)) {
     throw new ValueError(
@@ -1919,8 +1919,9 @@ function antigravityEntryInspect(name: string, raw: unknown): InspectEntry {
 
 /**
  * Approval signals that apply in this checkout. In a linked worktree Claude
- * also reads the main checkout's local settings. Its approvals are added here;
- * its rejections stay under `main_checkout`, because only an edit there can
+ * also reads the main checkout's local settings. Its approval and
+ * permission-rule signals are added here; its rejections stay under
+ * `main_checkout`, because only an edit there can
  * lift them. This tooling never writes that file.
  */
 function claudeApprovals(root: string): Dict {
@@ -1960,12 +1961,22 @@ function claudeMainCheckout(block: Dict): Dict | null {
   return isDict(main) ? main : null;
 }
 
+/** Whether one checkout settings summary approves this server. */
+function claudeSettingsApprove(settings: Dict, name: string): boolean {
+  return pyContains(dictGetOr(settings, 'enabled', []), name) ||
+    dictGet(settings, 'enable_all') === true;
+}
+
+/** Whether a client inspection block records approval for this server. */
+function claudeBlockApproves(block: Dict, name: string): boolean {
+  const approvals = dictGetOr(block, 'approvals', null);
+  return isDict(approvals) && claudeSettingsApprove(approvals, name);
+}
+
 /** Whether the main checkout's settings already approve this server. */
 function claudeMainApproves(block: Dict, name: string): boolean {
   const main = claudeMainCheckout(block);
-  return main !== null &&
-    (pyContains(dictGet(main, 'enabled'), name) ||
-      dictGet(main, 'enable_all') === true);
+  return main !== null && claudeSettingsApprove(main, name);
 }
 
 /** The message for a rejection that only the main checkout can lift, or null. */
@@ -3369,39 +3380,53 @@ function applyEntry(
 
 function claudeApprovalNote(result: Dict, name: string, block: Dict): void {
   const approvals = dictGetOr(block, 'approvals', null);
-  const evidence: string[] = [];
+  const limitations = dictGet(result, 'limitations') as string[];
+  const main = claudeMainCheckout(block);
   const allow = isDict(approvals) ? dictGetOr(approvals, 'allow', {}) : {};
   const grants = isDict(allow) ? (dictGetOr(allow, name, []) as string[]) : [];
+  const permissionEvidence: string[] = [];
   if (pyContains(grants, '*')) {
-    evidence.push('permissions.allow server grant');
+    permissionEvidence.push('permissions.allow server grant');
   }
   const tools = grants.filter((grant) => grant !== '*');
   if (tools.length) {
-    evidence.push(`permissions.allow tool grant(s): ${tools.join(', ')}`);
+    permissionEvidence.push(
+      `permissions.allow tool grant(s): ${tools.join(', ')}`,
+    );
   }
+  if (permissionEvidence.length) {
+    const fromMain =
+      main !== null && pyContains(dictGet(main, 'allow'), name);
+    limitations.push(
+      `permission rule for tool calls: ${permissionEvidence.join('; ')}` +
+        (fromMain ? ` (including ${CLAUDE_MAIN_LOCAL_SETTINGS})` : '') +
+        "; it doesn't approve the server",
+    );
+  }
+
+  const approvalEvidence: string[] = [];
   if (
     isDict(approvals) &&
     pyContains(dictGetOr(approvals, 'enabled', []), name)
   ) {
-    evidence.push('enabledMcpjsonServers');
+    approvalEvidence.push('enabledMcpjsonServers');
   }
   if (isDict(approvals) && dictGet(approvals, 'enable_all') === true) {
-    evidence.push(
+    approvalEvidence.push(
       'broad enableAllProjectMcpServers grant (flagged;' +
         ' never introduced by this tooling)',
     );
   }
-  if (evidence.length) {
-    const main = claudeMainCheckout(block);
-    const fromMain =
-      claudeMainApproves(block, name) ||
-      (main !== null && pyContains(dictGet(main, 'allow'), name));
-    (dictGet(result, 'limitations') as string[]).push(
-      `recorded approval evidence: ${evidence.join('; ')}` +
-        (fromMain ? ` (including ${CLAUDE_MAIN_LOCAL_SETTINGS})` : ''),
+  if (approvalEvidence.length) {
+    limitations.push(
+      `recorded approval: ${approvalEvidence.join('; ')}` +
+        (claudeMainApproves(block, name)
+          ? ` (including ${CLAUDE_MAIN_LOCAL_SETTINGS})`
+          : '') +
+        '; it counts once the workspace is trusted',
     );
   } else {
-    (dictGet(result, 'limitations') as string[]).push(
+    limitations.push(
       'no recorded approval for this registration; an interactive' +
         ' prompt or an authorized approval edit is still required',
     );
@@ -3738,7 +3763,7 @@ const DESTINATION_PATHS = new Set([
   CLAUDE_SETTINGS,
   PERSONAL_OWNERSHIP,
 ]);
-const MCP_ALLOW = 'mcp__';
+const MCP_PERMISSION_PREFIX = 'mcp__';
 // Source-entry fields each client consumes during translation; every other
 // field on an owner-selected source is reported in `untranslated` (names
 // only) rather than silently carried or guessed.
@@ -5508,20 +5533,17 @@ function planAction(
     (dictGet(action, 'diagnostics') as string[]).push(mainRejection);
     return action;
   }
-  let allow: Dict = new Map<string, unknown>();
   let disabled = new Set<string>();
   if (client === 'claude') {
     const approvals = dictGetOr(block, 'approvals', null);
     if (isDict(approvals)) {
-      const allowValue = dictGetOr(approvals, 'allow', null);
-      if (isDict(allowValue)) allow = allowValue;
       const disabledValue = dictGetOr(approvals, 'disabled', []);
       disabled = new Set(
         (disabledValue as Iterable<string>) ?? [],
       );
     }
   }
-  const approved = dictHas(allow, name) || claudeMainApproves(block, name);
+  const approved = client === 'claude' && claudeBlockApproves(block, name);
   if (client === 'antigravity' && existing !== undefined) {
     const existingRefusals = antigravitySafetyGate({
       urls: [existing.url],
@@ -5640,7 +5662,7 @@ function planAction(
         declaredUrls,
       );
       if (client === 'claude' && !approved) {
-        dictSet(action, 'approvals', [`${MCP_ALLOW}${name}`]);
+        dictSet(action, 'approvals', [name]);
       }
     } else {
       dictSet(action, 'action', 'reuse');
@@ -5653,7 +5675,7 @@ function planAction(
       );
       if (client === 'claude' && !approved) {
         dictSet(action, 'action', 'approval-grant');
-        dictSet(action, 'approvals', [`${MCP_ALLOW}${name}`]);
+        dictSet(action, 'approvals', [name]);
         (dictGet(action, 'diagnostics') as string[]).push(
           `only the ${CLAUDE_SETTINGS} approval is missing`,
         );
@@ -5762,7 +5784,7 @@ function planAction(
     !approved &&
     dictGet(action, 'action') !== 'unsupported'
   ) {
-    dictSet(action, 'approvals', [`${MCP_ALLOW}${name}`]);
+    dictSet(action, 'approvals', [name]);
   }
   return action;
 }
@@ -6432,6 +6454,21 @@ export function buildPlan(
           ownership,
         );
       }
+      if (client === 'claude' && dictGet(action, 'action') !== 'unsupported') {
+        const name = dictGet(action, 'registration') as string;
+        const planned = (dictGet(action, 'approvals') as string[]).length > 0;
+        const approvals = dictGetOr(block, 'approvals', null);
+        const rejected =
+          isDict(approvals) &&
+          pyContains(dictGetOr(approvals, 'disabled', []), name);
+        if (planned || (!rejected && claudeBlockApproves(block, name))) {
+          appendDiagnostic(
+            action,
+            `${planned ? 'planned' : 'recorded'} server approval counts once` +
+              ' the workspace is trusted',
+          );
+        }
+      }
       const machineLocal = dictGet(action, 'machine_local') === true;
       const destination = inspectDestination(
         resolvedRoot,
@@ -7061,9 +7098,7 @@ function validatePlan(plan: unknown): void {
         isDict(dictGet(action, 'entry'))
       ) ||
       !Array.isArray(approvals) ||
-      approvals.some(
-        (item) => typeof item !== 'string' || !item.startsWith(MCP_ALLOW),
-      ) ||
+      approvals.some((item) => typeof item !== 'string') ||
       !(
         resolution === null ||
         resolution === undefined ||
@@ -7088,12 +7123,17 @@ function validatePlan(plan: unknown): void {
       );
     }
     for (const item of approvals as string[]) {
-      if (item !== `${MCP_ALLOW}${dictGet(action, 'registration')}`) {
+      if (item.startsWith(MCP_PERMISSION_PREFIX)) {
+        throw new ValueError(
+          `stale plan: approval ${pyStrRepr(item)} uses the old` +
+            ' permissions.allow form; rebuild the plan — no files written',
+        );
+      }
+      if (item !== dictGet(action, 'registration')) {
         throw malformed(
           `approval ${pyStrRepr(item)} must be exactly` +
-            ` ${pyStrRepr(`${MCP_ALLOW}${dictGet(action, 'registration')}`)}` +
-            ' — approval' +
-            " grants are scoped to the action's selected" +
+            ` ${pyStrRepr(dictGet(action, 'registration') as string)}` +
+            ' — approvals are scoped to the action\'s selected' +
             ' registration, never wildcards or other names',
         );
       }
@@ -7173,7 +7213,7 @@ interface JsonSlot {
   expect: Dict;
   expect_direct: Dict;
   deleted: Set<string>;
-  allow_added: string[];
+  enabled_added: string[];
   disabled_removed: Set<string>;
 }
 
@@ -7204,7 +7244,7 @@ function jsonSlot(
       expect: new Map<string, unknown>(),
       expect_direct: new Map<string, unknown>(),
       deleted: new Set<string>(),
-      allow_added: [],
+      enabled_added: [],
       disabled_removed: new Set<string>(),
     });
   }
@@ -7502,7 +7542,7 @@ function clearDisabled(
   }
 }
 
-/** Append mcp__<name> entries to permissions.allow, scoped per name. */
+/** Append server names to enabledMcpjsonServers, scoped per name. */
 function grantApprovals(
   state: ApplyState,
   current: Map<string, string | null>,
@@ -7510,22 +7550,28 @@ function grantApprovals(
 ): void {
   if (!items.length) return;
   const slot = jsonSlot(state, current, CLAUDE_SETTINGS);
-  const permissions = tableOf(slot.doc, 'permissions', CLAUDE_SETTINGS);
-  let allow = dictGetOr(permissions, 'allow', undefined);
-  if (allow === undefined || allow === null) {
-    allow = [] as unknown[];
-    dictSet(permissions, 'allow', allow);
-  }
-  if (!Array.isArray(allow)) {
+  const disabled = dictGetOr(slot.doc, 'disabledMcpjsonServers', null) ?? [];
+  if (!Array.isArray(disabled)) {
     throw new ValueError(
-      `${CLAUDE_SETTINGS}: 'permissions.allow' is not a list;` +
+      `${CLAUDE_SETTINGS}: 'disabledMcpjsonServers' is not a list;` +
+        ' unsafe to edit — no files written',
+    );
+  }
+  let enabled = dictGetOr(slot.doc, 'enabledMcpjsonServers', undefined);
+  if (enabled === undefined) {
+    enabled = [] as unknown[];
+    dictSet(slot.doc, 'enabledMcpjsonServers', enabled);
+  }
+  if (!Array.isArray(enabled)) {
+    throw new ValueError(
+      `${CLAUDE_SETTINGS}: 'enabledMcpjsonServers' is not a list;` +
         ' unsafe to edit — no files written',
     );
   }
   for (const item of items) {
-    if (!pyContains(allow, item)) {
-      allow.push(item);
-      slot.allow_added.push(item);
+    if (!pyContains(enabled, item)) {
+      enabled.push(item);
+      slot.enabled_added.push(item);
       slot.touched = true;
     }
   }
@@ -7851,69 +7897,27 @@ function verifyJsonClient(rel: string, slot: JsonSlot): void {
   );
 }
 
+/** Only the planned approval additions and rejection removals may differ. */
 function verifySettings(slot: JsonSlot): void {
-  const before = slot.before;
-  const after = slot.doc;
-  const keys = new Set([...dictKeys(before), ...dictKeys(after)]);
-  for (const key of keys) {
-    if (
-      key !== 'permissions' &&
-      key !== 'disabledMcpjsonServers' &&
-      !pyEq(dictGetOr(before, key, undefined), dictGetOr(after, key, undefined))
-    ) {
+  const expected = (key: string): unknown => {
+    const value = dictGetOr(slot.before, key, undefined);
+    if (key === 'enabledMcpjsonServers' && slot.enabled_added.length) {
+      return [...((value ?? []) as unknown[]), ...slot.enabled_added];
+    }
+    if (key === 'disabledMcpjsonServers' && slot.disabled_removed.size) {
+      return (value as unknown[]).filter(
+        (item) => ![...slot.disabled_removed].some((name) => pyEq(item, name)),
+      );
+    }
+    return value;
+  };
+  for (const key of new Set([...dictKeys(slot.before), ...dictKeys(slot.doc)])) {
+    if (!pyEq(expected(key), dictGetOr(slot.doc, key, undefined))) {
       throw new ValueError(
         `${CLAUDE_SETTINGS}: field ${pyStrRepr(key)} changed during the` +
-          ' edit; refusing — no files written',
+          ' edit beyond the plan; refusing — no files written',
       );
     }
-  }
-  const beforePerm = (dictGetOr(before, 'permissions', null) ??
-    new Map()) as Dict;
-  const afterPerm = (dictGetOr(after, 'permissions', null) ??
-    new Map()) as Dict;
-  const permKeys = new Set([...dictKeys(beforePerm), ...dictKeys(afterPerm)]);
-  for (const key of permKeys) {
-    if (
-      key !== 'allow' &&
-      !pyEq(
-        dictGetOr(beforePerm, key, undefined),
-        dictGetOr(afterPerm, key, undefined),
-      )
-    ) {
-      throw new ValueError(
-        `${CLAUDE_SETTINGS}: permissions.${key} changed during` +
-          ' the edit; refusing — no files written',
-      );
-    }
-  }
-  const expectedAllow = [
-    ...((dictGetOr(beforePerm, 'allow', null) ?? []) as unknown[]),
-    ...slot.allow_added,
-  ];
-  if (!pyEq(dictGetOr(afterPerm, 'allow', null) ?? [], expectedAllow)) {
-    throw new ValueError(
-      `${CLAUDE_SETTINGS}: permissions.allow differs from the` +
-        ' planned approval additions; refusing — no files written',
-    );
-  }
-  const expectedDisabled = (
-    (dictGetOr(before, 'disabledMcpjsonServers', null) ?? []) as unknown[]
-  ).filter((value) => {
-    for (const removed of slot.disabled_removed) {
-      if (pyEq(value, removed)) return false;
-    }
-    return true;
-  });
-  if (
-    !pyEq(
-      dictGetOr(after, 'disabledMcpjsonServers', null) ?? [],
-      expectedDisabled,
-    )
-  ) {
-    throw new ValueError(
-      `${CLAUDE_SETTINGS}: disabledMcpjsonServers differs from` +
-        ' the planned removals; refusing — no files written',
-    );
   }
 }
 

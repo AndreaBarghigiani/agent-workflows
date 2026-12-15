@@ -201,6 +201,12 @@ in a settings file, or from a one-time interactive prompt. When it counts:
 | `.claude/settings.json`, or a tracked local file | Once the workspace is trusted | Straight away |
 | A prompt answer recorded in `~/.claude.json` | Once the workspace is trusted | Straight away |
 
+A `permissions.allow` rule such as `mcp__<name>` is separate: it permits
+tool calls without asking, but it does not approve the `.mcp.json` server.
+`configure-mcp` records only the selected server in `enabledMcpjsonServers`
+and never adds that permission rule, so Claude asks before using a newly
+configured server's tools unless the owner allows them separately.
+
 In a linked worktree, checked with Claude Code 2.1.346 on macOS:
 
 - Local entries, `/mcp` switch-offs and recorded prompt answers come only from

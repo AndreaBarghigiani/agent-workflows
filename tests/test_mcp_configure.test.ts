@@ -2826,8 +2826,8 @@ test('test_empty_alternate_opencode_file_gets_v2_manual_entry_only', () => {
 
 test('test_plan_classifies_every_selected_pair', () => {
   const plan = planFor(['memory', 'tracker', 'lint', 'blocked', 'moved']);
-  assert.equal(get(action(plan, 'memory', 'claude'), 'action'), 'approval-grant');
-  assert.deepEqual(get(action(plan, 'memory', 'claude'), 'approvals'), ['mcp__mem']);
+  assert.equal(get(action(plan, 'memory', 'claude'), 'action'), 'reuse');
+  assert.deepEqual(get(action(plan, 'memory', 'claude'), 'approvals'), []);
   for (const client of ['codex', 'opencode']) {
     assert.equal(get(action(plan, 'memory', client), 'action'), 'reuse');
   }
@@ -2928,6 +2928,10 @@ test('test_untranslatable_source_fields_are_reported_not_copied', () => {
     get(action(plan, 'partner-api', 'claude'), 'action'),
     'approval-grant',
   );
+  assert.deepEqual(
+    get(action(plan, 'partner-api', 'claude'), 'approvals'),
+    ['partner'],
+  );
 });
 
 test('test_oauth_is_an_interactive_prerequisite', () => {
@@ -2999,7 +3003,7 @@ test('test_digest_records_cover_write_destinations', () => {
   const reuse = planFor(['memory']);
   assert.ok(!has(get(reuse, 'files'), '.mcp.json'));
   assert.ok(!has(get(reuse, 'files'), '.codex/config.toml'));
-  assert.ok(has(get(reuse, 'files'), '.claude/settings.local.json'));
+  assert.ok(!has(get(reuse, 'files'), '.claude/settings.local.json'));
 });
 
 test('test_shadowed_registration_is_a_conflict', () => {
@@ -3209,10 +3213,10 @@ test('test_apply_writes_valid_files_for_empty_destinations', () => {
           'https://tracker.example.test/mcp',
         );
         const settings = readJson(join(root, '.claude', 'settings.local.json'));
-        assert.deepEqual(
-          toPlain(get(get(settings, 'permissions'), 'allow')),
-          ['mcp__tracker'],
-        );
+        assert.deepEqual(toPlain(get(settings, 'enabledMcpjsonServers')), [
+          'tracker',
+        ]);
+        assert.equal(get(settings, 'permissions'), undefined);
       } else if (testCase.client === 'opencode') {
         assert.equal(
           get(get(get(get(written, 'mcp'), 'servers'), 'tracker'), 'type'),
@@ -3973,8 +3977,12 @@ test('test_double_apply_is_a_no_op', () => {
   assert.deepEqual(get(outcome, 'files_written'), []);
   assert.deepEqual(texts(root), after);
   const settings = readJson(join(root, '.claude/settings.local.json'));
-  const allow = get(get(settings, 'permissions'), 'allow') as string[];
-  assert.equal(allow.length, new Set(allow).size);
+  const enabled = get(settings, 'enabledMcpjsonServers') as string[];
+  assert.equal(enabled.length, new Set(enabled).size);
+  assert.deepEqual(toPlain(get(get(settings, 'permissions'), 'allow')), [
+    'mcp__unrelated',
+    'Bash(git status)',
+  ]);
 });
 
 test('test_conflict_without_resolution_refuses_all_writes', () => {
@@ -4020,7 +4028,10 @@ test('test_reenable_resolution_clears_only_the_named_disable', () => {
     !(get(settings, 'disabledMcpjsonServers') as string[]).includes('blocked'),
   );
   assert.ok(
-    (get(get(settings, 'permissions'), 'allow') as string[]).includes(
+    (get(settings, 'enabledMcpjsonServers') as string[]).includes('blocked'),
+  );
+  assert.ok(
+    !(get(get(settings, 'permissions'), 'allow') as string[]).includes(
       'mcp__blocked',
     ),
   );
@@ -4086,7 +4097,12 @@ test('test_shadowed_replace_consolidates_layers', () => {
 
 test('test_reuse_and_approval_grant_write_nothing_else', () => {
   const root = ensureApplyRoot();
-  const plan = confirm(rootPlan(['memory']));
+  const plan = confirm(rootPlan({
+    'partner-api': {
+      clients: ['claude'],
+      source: { client: 'opencode', registration: 'partner' },
+    },
+  }));
   const before = texts(root);
   const outcome = mc.apply(plan);
   assert.deepEqual(get(outcome, 'files_written'), ['.claude/settings.local.json']);
@@ -4096,7 +4112,12 @@ test('test_reuse_and_approval_grant_write_nothing_else', () => {
   assert.equal(after['opencode.json'], before['opencode.json']);
   const settings = readJson(join(root, '.claude/settings.local.json'));
   assert.ok(
-    (get(get(settings, 'permissions'), 'allow') as string[]).includes('mcp__mem'),
+    (get(settings, 'enabledMcpjsonServers') as string[]).includes('partner'),
+  );
+  assert.ok(
+    !(get(get(settings, 'permissions'), 'allow') as string[]).includes(
+      'mcp__partner',
+    ),
   );
 });
 
@@ -4113,14 +4134,10 @@ test('test_approvals_stay_scoped_and_preserve_unrelated_entries', () => {
   mc.apply(plan);
   const settings = readJson(join(root, '.claude/settings.local.json'));
   const allow = get(get(settings, 'permissions'), 'allow') as string[];
-  assert.deepEqual(allow.slice(0, 2), ['mcp__unrelated', 'Bash(git status)']);
+  assert.deepEqual(allow, ['mcp__unrelated', 'Bash(git status)']);
   assert.deepEqual(
-    new Set(
-      allow.filter(
-        (item) => !['mcp__unrelated', 'Bash(git status)'].includes(item),
-      ),
-    ),
-    new Set(['mcp__mem', 'mcp__tracker', 'mcp__lint', 'mcp__blocked']),
+    new Set(get(settings, 'enabledMcpjsonServers') as string[]),
+    new Set(['mem', 'tracker', 'lint', 'blocked']),
   );
   assert.deepEqual(
     toPlain(get(get(settings, 'permissions'), 'deny')),
@@ -4131,7 +4148,9 @@ test('test_approvals_stay_scoped_and_preserve_unrelated_entries', () => {
     type: 'command',
     command: 'fixture-status',
   });
-  assert.deepEqual(toPlain(get(settings, 'enabledMcpjsonServers')), ['mem']);
+  assert.ok(
+    (get(settings, 'enabledMcpjsonServers') as string[]).includes('mem'),
+  );
 });
 
 test('test_bare_project_creates_destination_files', () => {
@@ -4164,7 +4183,7 @@ test('test_bare_project_creates_destination_files', () => {
     );
     const settings = readJson(join(bare, '.claude/settings.local.json'));
     assert.deepEqual(toPlain(settings), {
-      permissions: { allow: ['mcp__lint', 'mcp__tracker'] },
+      enabledMcpjsonServers: ['lint', 'tracker'],
     });
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -4850,7 +4869,7 @@ test('test_plan_validation_rejects_bad_names_and_approvals', () => {
   try {
     const base = confirm(rootPlan(['memory'], { root: cliRoot }));
     const before = texts(cliRoot as string);
-    for (const tampered of ['mcp__*', 'mcp__other', 'mcp__mem__*']) {
+    for (const tampered of ['*', 'other', 'mem__read']) {
       const plan = pyJsonLoads(jsonDumps(base)) as Dict;
       set(action(plan, 'memory', 'claude'), 'approvals', [tampered]);
       throwsRegex(() => mc.apply(plan));
@@ -4859,6 +4878,23 @@ test('test_plan_validation_rejects_bad_names_and_approvals', () => {
     const plan = pyJsonLoads(jsonDumps(base)) as Dict;
     set(action(plan, 'memory', 'claude'), 'registration', '*');
     throwsRegex(() => mc.apply(plan));
+    assert.deepEqual(texts(cliRoot as string), before);
+  } finally {
+    cliTeardown();
+  }
+});
+
+test('test_old_mcp_permission_approval_plan_is_refused_as_stale', () => {
+  cliSetup();
+  try {
+    const plan = confirm(rootPlan(['tracker'], { root: cliRoot }));
+    set(action(plan, 'tracker', 'claude'), 'approvals', ['mcp__tracker']);
+    const before = texts(cliRoot as string);
+    const caught = throwsRegex(
+      () => mc.apply(plan),
+      /stale plan: .*permissions\.allow.*rebuild the plan.*no files written/,
+    );
+    assert.ok(caught.message.includes('mcp__tracker'));
     assert.deepEqual(texts(cliRoot as string), before);
   } finally {
     cliTeardown();
@@ -4987,7 +5023,7 @@ test('test_double_underscore_persisted_plan_is_refused_at_apply', () => {
     confirm(plan);
     const entry = action(plan, 'tracker', 'claude');
     set(entry, 'registration', 'victim__read');
-    set(entry, 'approvals', ['mcp__victim__read']);
+    set(entry, 'approvals', ['victim__read']);
     const before = texts(cliRoot as string);
     throwsRegex(
       () => mc.apply(plan, cliRoot as string),
