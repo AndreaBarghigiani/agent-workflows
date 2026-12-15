@@ -614,7 +614,8 @@ function writeRouting(
     // An earlier generated variant: replaceable, therefore stale.
     writeText(target, setupMemory.previous_generated(generated)[0]);
   } else if (instructions === 'python-era') {
-    // The exact text v0.4.0 through v0.5.0 generated: the connection
+    // The exact text that releases v0.4.0 through v0.5.0 of the earlier
+    // private repository generated: the connection
     // paragraph named the Python helper (#139).
     writeText(
       target,

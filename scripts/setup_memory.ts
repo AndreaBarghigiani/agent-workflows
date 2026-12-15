@@ -819,7 +819,8 @@ export const SERVER_LINE =
   /^Use the native tools of MCP server `([^`\n]+)`\. All machines and clients$/m;
 
 // The connection-paragraph command token current releases generate, and
-// the Python-era spelling v0.4.0 through v0.5.0 generated instead.
+// the Python-era spelling that releases v0.4.0 through v0.5.0 of the earlier
+// private repository generated instead.
 const CONNECTION_COMMAND = '`setup_memory_connections`';
 const PYTHON_CONNECTION_COMMAND = '`setup_memory_connections.py`';
 
@@ -870,7 +871,8 @@ export function replaceable_generated(data: Dict, current: string): string[] {
   return texts.flatMap((text) => {
     const forms = [text];
     if (text.includes(CONNECTION_COMMAND)) {
-      // v0.4.0 through v0.5.0 emitted the same paragraph naming the
+      // Releases v0.4.0 through v0.5.0 of the earlier private repository
+      // emitted the same paragraph naming the
       // Python helper; restoring `.py` on that one token yields the
       // exact generated text those releases produced.
       forms.push(

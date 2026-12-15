@@ -1053,7 +1053,8 @@ test('test_python_era_connection_routing_reconciles_after_refresh', async (t) =>
     true,
     ['claude'],
   );
-  // The exact text v0.4.0 through v0.5.0 generated names the Python
+  // The exact text that releases v0.4.0 through v0.5.0 of the earlier
+  // private repository generated names the Python
   // helper; it is stale, never customized (#139).
   const python = generated.replace(
     '`setup_memory_connections`',
