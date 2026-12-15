@@ -244,7 +244,8 @@ confirmations are per-invocation inputs — JSON files the owner supplies to
 each command — never stored authorization. The only persisted records remain
 the routing selection marker inside generated `.agents/memory/config.md`
 (on a tracked-AGENTS.md consumer the `[connection]` table itself, read from
-the preserved `config.toml`), the
+the preserved `config.toml` or from a restored generated `config.md` marker
+where that file is absent), the
 generated-entry ownership record `.agents/memory/connections.json`
 (git-ignored), the confirmed `configure-mcp` plan file the owner keeps for
 review, and the versioned machine-local

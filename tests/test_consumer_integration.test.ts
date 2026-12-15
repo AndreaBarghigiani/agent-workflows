@@ -1035,3 +1035,140 @@ mcp_server = "basic_memory"
   toolkitOk(fixture, ['setup_memory', '--project', '.', '--check']);
   toolkitOk(fixture, ['setup_memory', '--project', '.']);
 });
+
+test('opted-in connection consumer keeps v2 worktrees and migrates only after removal', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('enabled'));
+
+  const home = join(fixture.tmp, 'home');
+  const xdg = join(home, '.config');
+  const profile = join(xdg, 'agent-workflows/memory-connection.toml');
+  writeText(profile, [
+    'schema_version = 1',
+    'endpoint = "https://memory.example.test/mcp"',
+    '',
+  ].join('\n'));
+  const routingInput = join(fixture.tmp, 'reviewed-memory.toml');
+  writeText(routingInput, `schema_version = 2
+[project]
+id = "pilot"
+[memory]
+write_project = "pilot"
+search_projects = ["pilot"]
+related_projects = []
+mcp_server = "basic_memory"
+[connection]
+clients = ["claude"]
+`);
+  const memoryEnv = {
+    HOME: home,
+    XDG_CONFIG_HOME: xdg,
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+  };
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--portable', routingInput,
+    '--claude-skills', '--profile', profile,
+  ], memoryEnv);
+  assert.ok(existsSync(join(fixture.root, '.mcp.json')));
+
+  // The explicit T3 routing source is the owner-reviewed tracked copy
+  // of the generated routing: worktrees restore config.md from it.
+  cpSync(
+    join(fixture.root, '.agents/memory/config.md'),
+    join(fixture.root, '.agents/memory-routing.md'),
+  );
+  const reviewedInputs = join(fixture.tmp, 'reviewed-t3-inputs.json');
+  writeText(reviewedInputs, JSON.stringify({
+    choice: 'enabled',
+    library: LIBRARY,
+    base: fixture.initialHead,
+    profiles: ['issue-implementer.toml', 'issue-reviewer.toml'],
+    memory: { routing_source: '.agents/memory-routing.md' },
+  }, null, 2) + '\n');
+  toolkitOk(fixture, [
+    't3_readiness', '--project', '.',
+    '--record-choice', 'enabled', '--config-file', reviewedInputs,
+  ]);
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--configure-action']);
+  gitOk(fixture.root, ['add', '-A']);
+  commit(fixture.root, 'configure memory connections and T3 readiness');
+
+  // The migration gate: [connection] opt-ins keep the legacy v2 layout
+  // because generated client files only reach worktrees through the
+  // marker chain while config.toml stays git-ignored.
+  const agentsBefore = readText(join(fixture.root, 'AGENTS.md'));
+  const refused = toolkit(fixture, [
+    'setup_memory', '--project', '.', '--migrate-to-agents-md',
+  ]);
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  const refusal = refused.stdout + refused.stderr;
+  assert.match(refusal, /still opts into generated \[connection\]/);
+  assert.match(refusal, /claude/);
+  assert.match(refusal, /keep the legacy v2 layout/);
+  assert.equal(readText(join(fixture.root, 'AGENTS.md')), agentsBefore);
+  assert.equal(gitOk(fixture.root, ['status', '--porcelain']), '');
+
+  // The same consumer's fresh worktrees still bootstrap and render the
+  // selected connection from the restored marker.
+  const worktree = join(fixture.tmp, 'fresh-worktree');
+  gitOk(fixture.root, ['worktree', 'add', '--detach', worktree, 'HEAD'], {
+    GIT_ALLOW_PROTOCOL: 'file',
+  });
+  const bootstrap = run(
+    process.execPath,
+    [join(worktree, BOOTSTRAP_T3)],
+    { cwd: worktree, env: { GIT_ALLOW_PROTOCOL: 'file' } },
+  );
+  assertRun(bootstrap, 'fresh worktree bootstrap');
+  assert.ok(existsSync(join(worktree, '.agents/memory/config.md')));
+  assert.ok(!existsSync(join(worktree, '.agents/memory/config.toml')));
+  assertRun(run(
+    process.execPath,
+    [
+      join(worktree, DISPATCHER), 'setup_memory_connections',
+      '--project', '.', '--profile', profile,
+    ],
+    { cwd: worktree, env: memoryEnv },
+  ), 'worktree setup_memory_connections');
+  assert.ok(existsSync(join(worktree, '.mcp.json')));
+  assertRun(run(
+    process.execPath,
+    [
+      join(worktree, DISPATCHER), 'setup_memory_connections',
+      '--project', '.', '--check', '--profile', profile,
+    ],
+    { cwd: worktree, env: memoryEnv },
+  ), 'worktree setup_memory_connections --check');
+
+  // Removing the opt-in and reconciling its generated artifacts unblocks
+  // the migration.
+  const toml = join(fixture.root, '.agents/memory/config.toml');
+  writeText(
+    toml,
+    readText(toml).replace('[connection]\nclients = ["claude"]\n', ''),
+  );
+  unlinkSync(join(fixture.root, '.mcp.json'));
+  rmSync(join(fixture.root, '.agents/memory/connections.json'), {
+    force: true,
+  });
+  writeText(
+    join(fixture.root, '.gitignore'),
+    readText(join(fixture.root, '.gitignore'))
+      .split('\n')
+      .filter((line) =>
+        !['/.mcp.json', '/.agents/memory/connections.json'].includes(line))
+      .join('\n'),
+  );
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--profile', profile,
+  ], memoryEnv);
+  const migrated = toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--migrate-to-agents-md',
+  ]);
+  assert.match(migrated.stdout, /agents-md/);
+  assert.match(
+    readText(join(fixture.root, 'AGENTS.md')),
+    /`write_project`: `pilot`/,
+  );
+  toolkitOk(fixture, ['setup_memory', '--project', '.', '--check']);
+});

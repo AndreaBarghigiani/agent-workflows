@@ -3180,24 +3180,28 @@ describe('FollowUpTests', () => {
     );
   });
 
-  test('test_tracked_agents_md_stale_source_notes_and_keeps_check', () => {
+  test('test_tracked_agents_md_stale_source_stops_without_check', () => {
     enableTrackedMemory();
     writeT3Config({ routing_source: '.agents/memory-routing.md' });
     const document = plan();
-    assert.equal(document.status, 'ready');
+    assert.equal(document.status, 'stop');
     assert.ok(
-      document.follow_ups.some((entry) =>
-        entry.commands[0].includes('--check-routing-source'),
-      ),
-      'expected a routing-source follow-up',
+      stopCodes(document).includes('t3-routing-source-migration'),
+      stopCodes(document).join(','),
     );
     assert.ok(
-      document.notes.some(
-        (note) =>
-          note.includes('memory.routing_source') &&
-          note.includes('null'),
+      document.stops.some(
+        (stop) =>
+          stop.code === 't3-routing-source-migration' &&
+          stop.message.includes('record the enabled choice again'),
       ),
-      document.notes.join('\n'),
+      JSON.stringify(document.stops),
+    );
+    assert.ok(
+      !document.follow_ups.some((entry) =>
+        entry.commands[0].includes('--check-routing-source'),
+      ),
+      JSON.stringify(document.follow_ups),
     );
   });
 
@@ -3254,6 +3258,33 @@ describe('FollowUpTests', () => {
         (note) =>
           note.includes('--migrate-to-agents-md') &&
           note.includes('legacy v2'),
+      ),
+      document.notes.join('\n'),
+    );
+  });
+
+  test('test_legacy_v2_connection_consumer_gets_keep_v2_note', () => {
+    enableMemory('current', ['claude']);
+    writeT3Config({ routing_source: '.agents/memory-routing.md' });
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    assert.ok(
+      document.follow_ups.some((entry) =>
+        entry.commands[0].includes('--check-routing-source'),
+      ),
+      'expected a routing-source follow-up',
+    );
+    assert.ok(
+      document.notes.some(
+        (note) =>
+          note.includes('keep the legacy v2 layout') &&
+          note.includes('claude'),
+      ),
+      document.notes.join('\n'),
+    );
+    assert.ok(
+      !document.notes.some((note) =>
+        note.includes('--migrate-to-agents-md'),
       ),
       document.notes.join('\n'),
     );

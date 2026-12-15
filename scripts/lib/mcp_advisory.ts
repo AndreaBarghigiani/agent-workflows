@@ -161,7 +161,9 @@ function inspectManifest(
 }
 
 /** The configured memory server name, or why it can't be used. */
-function memoryServer(root: string): { server: string } | { problem: string } {
+function memoryServer(
+  root: string,
+): { server: string } | { problem: string } | { unknown: true } {
   const configToml = join(root, '.agents/memory/config.toml');
   let configPresent = false;
   try {
@@ -172,9 +174,10 @@ function memoryServer(root: string): { server: string } | { problem: string } {
   }
   if (!configPresent) {
     // Tracked AGENTS.md vault routing (issue #93) carries no
-    // config.toml; the server name is the toolkit's only supported
-    // server. A malformed or absent block falls through to the
-    // config.toml-driven report unchanged.
+    // config.toml and does not record the registration name at all —
+    // it stays unknown rather than guessed, because custom names are
+    // valid consumer metadata. A malformed or absent block falls
+    // through to the config.toml-driven report unchanged.
     const agentsPath = join(root, 'AGENTS.md');
     try {
       if (
@@ -182,7 +185,7 @@ function memoryServer(root: string): { server: string } | { problem: string } {
         inspect_agents_memory_block(readText(agentsPath), 'AGENTS.md')
           .state === 'vault_routing'
       ) {
-        return { server: 'basic-memory' };
+        return { unknown: true };
       }
     } catch {
       // Fall through to the config.toml-driven problem report.
@@ -371,6 +374,31 @@ export function buildMcpAdvisory(input: McpAdvisoryInput): McpAdvisory {
 
   const configured = memoryServer(root);
   if ('problem' in configured) return incomplete(configured.problem);
+  if ('unknown' in configured) {
+    // The tracked AGENTS.md routing records vault scopes only; the
+    // registration name is not part of it, so every detected harness
+    // stays unknown rather than matched against a guessed name.
+    for (const harness of discovery.harness_detection.harnesses) {
+      if (harness.presence !== 'detected') continue;
+      memory.harnesses.push({
+        id: harness.id,
+        name: harness.name,
+        status: 'unknown',
+        reason:
+          'the Basic Memory MCP server registration name is not' +
+          ' recorded in tracked AGENTS.md routing',
+      });
+      advisory.unknown_count += 1;
+    }
+    advisory.notes.push(
+      memory.harnesses.length > 0
+        ? 'Custom registration names remain valid; per-harness matching' +
+            ' needs an explicit server mapping because tracked AGENTS.md' +
+            ' routing does not record the server name.'
+        : 'No harness was detected, so none was checked for Basic Memory.',
+    );
+    return advisory;
+  }
   memory.server = configured.server;
   const names = [
     configured.server,
@@ -415,7 +443,11 @@ export function renderMcpAdvisoryLines(mcp: McpAdvisory): string[] {
     lines.push(`  manifest: ${mcp.manifest.notice}`);
   }
   if (mcp.memory.harnesses.length > 0) {
-    lines.push(`  Basic Memory (\`${mcp.memory.server}\`) per harness:`);
+    lines.push(
+      mcp.memory.server === null
+        ? '  Basic Memory (server name unknown) per harness:'
+        : `  Basic Memory (\`${mcp.memory.server}\`) per harness:`,
+    );
   }
   for (const harness of mcp.memory.harnesses) {
     lines.push(`    ${harness.name}: ${harness.status} — ${harness.reason}`);

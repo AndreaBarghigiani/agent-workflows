@@ -2259,3 +2259,116 @@ test(
     );
   }),
 );
+
+test(
+  'test_migrate_to_agents_md_refuses_connection_opt_in',
+  withConsumer((c) => {
+    c.writeProfile();
+    c.trust();
+    apply(c, { portable: CONN_CONFIG + CONNECTIONS });
+    const before = snapshot(c.root);
+    const error = throwsRegex(
+      () => apply(c, { migrate_to_agents_md: true }),
+      /still opts into generated \[connection\] client files/,
+    );
+    assert.match(error.message, /claude, codex, opencode/);
+    assert.match(error.message, /keep the legacy v2 layout/);
+    // The refusal precedes any write: the whole tree is untouched.
+    assertTreeEqual(snapshot(c.root), before);
+    // Once the opt-in is removed and its generated files and ignore
+    // entries are reconciled, the same migration succeeds.
+    writeText(join(c.root, '.agents/memory/config.toml'), CONN_CONFIG);
+    for (const path of [
+      '.mcp.json',
+      '.codex/config.toml',
+      'opencode.json',
+      '.agents/memory/connections.json',
+    ]) {
+      unlinkSync(join(c.root, path));
+    }
+    writeText(
+      join(c.root, '.gitignore'),
+      readText(join(c.root, '.gitignore'))
+        .split('\n')
+        .filter(
+          (line) =>
+            ![
+              '/.mcp.json',
+              '/.codex/config.toml',
+              '/opencode.json',
+              '/.agents/memory/connections.json',
+            ].includes(line),
+        )
+        .join('\n'),
+    );
+    apply(c);
+    const migrated = apply(c, { migrate_to_agents_md: true });
+    assert.equal(migrated['routing_mode'], 'agents-md');
+    assert.ok(
+      readText(join(c.root, 'AGENTS.md')).includes(
+        '`write_project`: `pilot`',
+      ),
+    );
+  }),
+);
+
+test(
+  'test_write_project_refuses_connection_opt_in',
+  withConsumer((c) => {
+    c.writeProfile();
+    c.trust();
+    apply(c, { portable: CONN_CONFIG + CONNECTIONS });
+    const before = snapshot(c.root);
+    const error = throwsRegex(
+      () => apply(c, { write_project: 'pilot' }),
+      /still opts into generated \[connection\] client files/,
+    );
+    assert.match(error.message, /keep the legacy v2 layout/);
+    assertTreeEqual(snapshot(c.root), before);
+  }),
+);
+
+test(
+  'test_tracked_agents_md_connection_selection_reads_restored_config_md',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    // A worktree-side view: config.toml is git-ignored and absent, but
+    // a restored generated config.md still carries the marker.
+    mkdirSync(join(c.root, '.agents/memory'), { recursive: true });
+    writeText(
+      join(c.root, '.agents/memory/config.md'),
+      '# Development memory\n\n' +
+        'Use the native tools of MCP server `basic_memory`. All machines' +
+        ' and clients\n\n' +
+        connections.connectionGuidance(['claude', 'codex']),
+    );
+    const selection = setup.connection_selection(c.root);
+    assert.deepEqual(selection, [
+      ['claude', 'codex'],
+      'basic_memory',
+      'restored routing (.agents/memory/config.md in this checkout)',
+    ]);
+    // Without either file there is still no selection in the checkout.
+    unlinkSync(join(c.root, '.agents/memory/config.md'));
+    assert.equal(setup.connection_selection(c.root), null);
+  }),
+);
+
+test(
+  'test_tracked_agents_md_connection_selection_ignores_marker_with_config_toml',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    // A preserved config.toml without [connection] wins: a stale
+    // restored marker stays ignored rather than resurrecting clients.
+    mkdirSync(join(c.root, '.agents/memory'), { recursive: true });
+    writeText(join(c.root, '.agents/memory/config.toml'), CONN_CONFIG);
+    writeText(
+      join(c.root, '.agents/memory/config.md'),
+      '# Development memory\n\n' +
+        'Use the native tools of MCP server `basic_memory`. All machines' +
+        ' and clients\n\n' +
+        connections.connectionGuidance(['claude']),
+    );
+    assert.equal(setup.connection_selection(c.root), null);
+  }),
+);

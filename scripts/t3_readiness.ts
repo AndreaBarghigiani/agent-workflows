@@ -32,6 +32,7 @@ import {
   detectLegacyV2Artifacts,
   inspect_agents_memory_block,
 } from './lib/memory_routing.ts';
+import type { AgentsMemoryBlock } from './lib/memory_routing.ts';
 import { pyDecodeUtf8 } from './lib/pyio.ts';
 import {
   pyJsonLoads,
@@ -914,6 +915,27 @@ async function memory_helper(
 type WriteEntry = [string, 'link' | 'file', string | Buffer];
 
 /**
+ * The partial-migration diagnostic every readiness mode reports when the
+ * tracked AGENTS.md memory block already carries the vault routing while
+ * `memory.routing_source` in `.agent-workflows-t3.json` still names a
+ * legacy source — regardless of whether that file still exists or was
+ * removed. The owner re-records the enabled choice with
+ * `memory.routing_source: null`; `record_choice` validates the new data,
+ * so `--replace-choice` transitions cleanly.
+ */
+export function partialMigrationDiagnostic(sourceName: string): string {
+  return (
+    'The tracked AGENTS.md memory block already carries the vault' +
+    ` routing, but memory.routing_source in ${CONFIG} still names` +
+    ` ${sourceName}; record the enabled choice again with` +
+    ' `t3_readiness --project . --record-choice enabled' +
+    ' --replace-choice --config-file <reviewed-t3-inputs.json>`' +
+    ' carrying memory.routing_source: null (see' +
+    ' docs/memory/migration.md)'
+  );
+}
+
+/**
  * Preflight the complete derived toolkit; return only missing asset writes.
  */
 async function prerequisites(
@@ -1047,28 +1069,19 @@ async function prerequisites(
         );
         if (problem !== null) throw new ValueError(problem);
       }
-    } else if (
-      trackedRouting &&
-      !existsSync(
-        safe_path(root, sourceName as string, { allowMissing: true }),
-      )
-    ) {
+    } else if (trackedRouting) {
       // A partially migrated consumer: the block already carries the
-      // routing while the recorded source has been removed. The owner
+      // routing while the manifest still names a legacy source —
+      // whether that file still exists or was removed. The owner
       // re-records the enabled choice with memory.routing_source: null
       // rather than copying a legacy file back into place.
       throw new ValueError(
-        'The tracked AGENTS.md memory block already carries the vault' +
-          ` routing, but memory.routing_source in ${CONFIG} still names` +
-          ` missing ${sourceName}; record the enabled choice again with` +
-          ' a reviewed --config-file carrying memory.routing_source:' +
-          ' null and --replace-choice rather than copying a legacy' +
-          ' file',
+        partialMigrationDiagnostic(sourceName as string),
       );
     } else {
-      // Every other combination keeps the legacy v2 mechanics: a missing
-      // block or pointer state, or a tracked block alongside an
-      // explicitly recorded routing source that still exists.
+      // Every other combination keeps the legacy v2 mechanics: no
+      // tracked block — a missing block or the generated-pointer
+      // states — so the routing source mechanics still apply.
       if (sourceName === null && checkNullRouting) {
         const problem = nullGeneratedRoutingProblem(root);
         if (problem !== null) throw new ValueError(problem);
@@ -1877,7 +1890,11 @@ export async function assess(root: string): Promise<string[]> {
       existsSync(agentsPath) ? readTextErrno(agentsPath) : '',
       'AGENTS.md',
     );
-    if (block.state !== 'vault_routing' || sourceName !== null) {
+    if (block.state === 'vault_routing' && sourceName !== null) {
+      lines.push(
+        `NOTE: ${partialMigrationDiagnostic(sourceName)}`,
+      );
+    } else if (block.state !== 'vault_routing') {
       lines.push(
         'NOTE: Basic Memory vault routing can move into a tracked' +
           ' AGENTS.md block; run `setup_memory --project .' +
@@ -2160,7 +2177,27 @@ function agentsTrackedRoutingProblem(
       pyStrip(headResult.stderr) || 'git show HEAD:AGENTS.md failed',
     );
   }
-  if (!headResult.stdout.includes(workingBlock)) {
+  // The committed copy must parse as the same well-formed block — a
+  // substring match alone would pass a HEAD whose markers are
+  // duplicated or whose block carries different routing bytes.
+  let headBlock: AgentsMemoryBlock;
+  try {
+    headBlock = inspect_agents_memory_block(
+      headResult.stdout,
+      'HEAD:AGENTS.md',
+    );
+  } catch {
+    return (
+      'HEAD:AGENTS.md carries a malformed memory policy block while' +
+      ' the working tree carries the vault routing; review the' +
+      ' committed bytes before relying on tracked AGENTS.md vault' +
+      ' routing'
+    );
+  }
+  if (
+    headBlock.state !== 'vault_routing' ||
+    headBlock.current !== workingBlock
+  ) {
     return (
       'The AGENTS.md memory block in HEAD differs from the working' +
       ' tree while it carries the vault routing; commit the current' +
@@ -2220,6 +2257,9 @@ export async function routing_source_status(
     'AGENTS.md',
   );
   const trackedRouting = agentsBlock.state === 'vault_routing';
+  if (trackedRouting && sourceName !== null) {
+    throw new ValueError(partialMigrationDiagnostic(sourceName));
+  }
   if (sourceName === null && trackedRouting) {
     const problem = agentsTrackedRoutingProblem(
       resolved,
@@ -2383,19 +2423,25 @@ export async function reconcile_routing_source(
       : '',
     'AGENTS.md',
   );
-  if (sourceName === null && agentsBlock.state === 'vault_routing') {
-    // Tracked AGENTS.md vault routing (issue #93): nothing to
-    // reconcile, but the working-tree block must still be the one a
-    // fresh worktree receives.
-    const problem = agentsTrackedRoutingProblem(
-      resolved,
-      agentsBlock.current,
-    );
-    if (problem !== null) throw new ValueError(problem);
-    return [
-      'Basic Memory vault routing is tracked in AGENTS.md; no' +
-        ' routing-source reconciliation needed',
-    ];
+  if (agentsBlock.state === 'vault_routing') {
+    if (sourceName === null) {
+      // Tracked AGENTS.md vault routing (issue #93): nothing to
+      // reconcile, but the working-tree block must still be the one a
+      // fresh worktree receives.
+      const problem = agentsTrackedRoutingProblem(
+        resolved,
+        agentsBlock.current,
+      );
+      if (problem !== null) throw new ValueError(problem);
+      return [
+        'Basic Memory vault routing is tracked in AGENTS.md; no' +
+          ' routing-source reconciliation needed',
+      ];
+    }
+    // A partially migrated consumer still names a legacy source:
+    // re-record the choice rather than reconciling a file the tracked
+    // block made irrelevant.
+    throw new ValueError(partialMigrationDiagnostic(sourceName));
   }
   if (sourceName === null) {
     throw new ValueError(

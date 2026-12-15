@@ -1646,6 +1646,41 @@ test('test_tracked_agents_md_routing_reports_no_source_drift', withConsumer((c) 
   assert.equal(connections.routingSourceDrift(c.root), null);
 }));
 
+test('test_malformed_agents_md_block_falls_through_connection_checks', withConsumer((c) => {
+  // A malformed managed block cannot claim tracked routing: the
+  // connection checks fall through to the legacy mechanics instead of
+  // propagating the block's own error.
+  writeFile(
+    join(c.root, 'AGENTS.md'),
+    readText(join(c.root, 'AGENTS.md')) +
+      '\n<!-- agent-workflows:memory:start -->\nfirst\n' +
+      '<!-- agent-workflows:memory:end -->\n' +
+      '<!-- agent-workflows:memory:start -->\nsecond\n' +
+      '<!-- agent-workflows:memory:end -->\n',
+  );
+  writeFile(
+    join(c.root, '.agent-workflows-t3.json'),
+    JSON.stringify({
+      choice: 'enabled',
+      memory: { routing_source: 'routing.md' },
+    }),
+  );
+  assert.ok(
+    connections
+      .routingSourceDrift(c.root)
+      ?.includes('routing source routing.md is missing'),
+  );
+  assert.throws(
+    () => connections.checkConnectionIgnores(c.root, ['claude']),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /`setup_memory` manages/);
+      assert.doesNotMatch(error.message, /Tracked AGENTS\.md routing/);
+      return true;
+    },
+  );
+}));
+
 test('test_nonobject_t3_config_is_diagnostic', withConsumer((c) => {
   writeFile(join(c.root, '.agent-workflows-t3.json'), '[]');
   assert.ok(connections.routingSourceDrift(c.root)?.includes('JSON object'));

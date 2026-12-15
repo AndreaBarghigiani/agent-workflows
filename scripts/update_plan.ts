@@ -90,8 +90,10 @@ import {
 } from './lib/memory_routing.ts';
 import type { AgentsMemoryBlock } from './lib/memory_routing.ts';
 import {
+  config_data,
   connection_selection,
   expected_instructions,
+  parse_routing,
   setup_preflight,
 } from './setup_memory.ts';
 import {
@@ -99,6 +101,7 @@ import {
   BOOTSTRAP_MJS as T3_BOOTSTRAP_MJS,
   CONFIG as T3_CONFIG,
   legacy_id_action,
+  partialMigrationDiagnostic,
   python_era_action,
   validate_config as validateT3Config,
 } from './t3_readiness.ts';
@@ -2694,13 +2697,38 @@ function phaseMemory(state: PlanState): void {
     }
     const leftover = detectLegacyV2Artifacts(resolvedProject);
     if (leftover.length) {
+      // An opted-in [connection] blocks that same migration: generated
+      // client files still propagate through the v2 marker chain while
+      // config.toml stays git-ignored, so the advice is to keep the v2
+      // layout until the opt-in is retired.
+      let connClients: string[] = [];
+      try {
+        connClients = connectionClients(
+          config_data(
+            parse_routing(
+              readText(join(resolvedProject, routingInput)),
+              routingInput,
+            ),
+          ),
+        ) as string[];
+      } catch {
+        // expected_instructions already validated the routing input.
+      }
       state.notes.push(
-        'the consumer still carries legacy v2 Basic Memory routing' +
-          ` files (${leftover.join(', ')}); the non-destructive` +
-          ' migration is `setup_memory --project .' +
-          ' --migrate-to-agents-md` (docs/memory/migration.md), which' +
-          ' moves the reviewed routing into a tracked AGENTS.md block' +
-          ' and leaves the files for owner removal',
+        connClients.length
+          ? 'the consumer still carries legacy v2 Basic Memory routing' +
+              ` files (${leftover.join(', ')}) and opts into generated` +
+              ` [connection] client files (${connClients.join(', ')});` +
+              ' keep the legacy v2 layout until Basic Memory connections' +
+              ' move off [connection], or remove [connection] and' +
+              ' reconcile its generated files and ignore entries first' +
+              ' (docs/memory/migration.md)'
+          : 'the consumer still carries legacy v2 Basic Memory routing' +
+              ` files (${leftover.join(', ')}); the non-destructive` +
+              ' migration is `setup_memory --project .' +
+              ' --migrate-to-agents-md` (docs/memory/migration.md), which' +
+              ' moves the reviewed routing into a tracked AGENTS.md block' +
+              ' and leaves the files for owner removal',
       );
     }
   } else if (agentsBlock.state === 'customized') {
@@ -2994,30 +3022,25 @@ function phaseFollowUps(state: PlanState): void {
     });
   }
 
-  // Tracked AGENTS.md vault routing with a null routing source needs
-  // no routing-source check at all; a stale non-null record points the
-  // owner at the re-record step instead.
+  // Tracked AGENTS.md vault routing needs no routing-source check at
+  // all; a stale non-null record is a partial migration the owner
+  // resolves by re-recording the enabled choice, so the plan stops
+  // instead of returning ready with a check that would fail.
   if (
     state.t3Enabled &&
     state.memoryChoice === 'enabled' &&
     state.memoryRoutingMode === 'agents-md' &&
     state.t3RoutingSource !== null
   ) {
-    state.notes.push(
-      'the tracked AGENTS.md memory block carries the vault routing,' +
-        ` but ${T3_CONFIG} still records a non-null` +
-        ' memory.routing_source; record the enabled choice again with' +
-        ' memory.routing_source: null and --replace-choice to retire' +
-        ' the copy mechanics',
-    );
+    state.stops.push({
+      code: 't3-routing-source-migration',
+      message: partialMigrationDiagnostic(state.t3RoutingSource),
+    });
   }
   if (
     state.t3Enabled &&
     state.memoryChoice === 'enabled' &&
-    !(
-      state.memoryRoutingMode === 'agents-md' &&
-      state.t3RoutingSource === null
-    )
+    state.memoryRoutingMode === 'legacy-v2'
   ) {
     state.followUps.push({
       commands: [

@@ -67,6 +67,7 @@ import {
   BLOCK,
   END,
   PREVIOUS_BLOCK,
+  SLUG_RE,
   START,
   agents_routing_block,
   detectLegacyV2Artifacts,
@@ -75,7 +76,10 @@ import {
   validate_vault_routing,
   vaultRoutingEqual,
 } from './lib/memory_routing.ts';
-import type { VaultRouting } from './lib/memory_routing.ts';
+import type {
+  AgentsMemoryBlock,
+  VaultRouting,
+} from './lib/memory_routing.ts';
 import {
   osErrorName,
   UnicodeDecodeError,
@@ -617,7 +621,6 @@ function serverReleaseToml(record: ServerReleaseRecord): string {
 }
 
 const SLUG_NAME = '[a-z0-9][a-z0-9-]{0,62}';
-const SLUG_RE = new RegExp(`^${SLUG_NAME}$`);
 const SCOPE_RE = new RegExp(`^(?:${SLUG_NAME}/)?${SLUG_NAME}$`);
 
 export function config_data(data: unknown): unknown {
@@ -806,6 +809,27 @@ function legacy_v2_data(root: string, target: string): Dict | null {
 }
 
 /**
+ * An opted-in `[connection]` blocks moving to tracked AGENTS.md routing:
+ * generated client files would still propagate to fresh worktrees through
+ * the legacy v2 `.agents/memory/config.md` marker chain while
+ * `config.toml` stays git-ignored, so the consumer keeps the legacy v2
+ * layout until the connection slice lands.
+ */
+function connectionOptInRefusal(data: Dict): ValueError | null {
+  const clients = connectionClients(data) as string[];
+  if (!clients.length) return null;
+  return new ValueError(
+    '.agents/memory/config.toml still opts into generated [connection]' +
+      ` client files (${clients.join(', ')}), which propagate to fresh` +
+      ' worktrees through the legacy v2 .agents/memory/config.md marker' +
+      ' chain while config.toml stays git-ignored — keep the legacy v2' +
+      ' layout until Basic Memory connections move off [connection], or' +
+      ' remove [connection] and reconcile its generated files and ignore' +
+      ' entries first (see docs/memory/migration.md)',
+  );
+}
+
+/**
  * `existing` AGENTS.md text carrying `blockText` as its managed memory
  * block: an existing block span is replaced in place, an absent one is
  * appended with the usual blank-line separation. Callers have already
@@ -849,9 +873,9 @@ function legacy_v2_leftover_notices(
         '[connection] in .agents/memory/config.toml stays the reviewed' +
           ' source for project-scope client files;' +
           ' setup_memory_connections reads it directly (the tracked' +
-          ' AGENTS.md block carries no connection marker), so the table' +
-          ' reaches a worktree only when config.toml is tracked — until' +
-          ' the connection slice lands',
+          ' AGENTS.md block carries no connection marker), or from a' +
+          ' restored generated config.md marker in a worktree where' +
+          ' config.toml is absent — until the connection slice lands',
       );
     }
     if (dictHas(parsed, 'claude')) {
@@ -1086,11 +1110,12 @@ export function expected_instructions(root: string): [string, string] {
  * Callers combine a missing marker with ignore-entry evidence and the
  * ownership record to distinguish stale routing from deselected leftovers.
  *
- * On a tracked-AGENTS.md consumer there is no generated `config.md`, so
- * the `[connection]` table and `mcp_server` are read from the preserved
- * `config.toml` directly; an ignored `config.toml` does not reach
- * worktrees, where no selection is reported until the connection slice
- * moves the opt-in.
+ * On a tracked-AGENTS.md consumer the `[connection]` table and
+ * `mcp_server` are read from the preserved `config.toml` directly; when
+ * that file is absent in the checkout — an ignored `config.toml` does not
+ * travel to worktrees — a restored generated `config.md` marker still
+ * carries the selection, while a `config.toml` without `[connection]`
+ * means no selection even when a stale `config.md` lingers.
  */
 export function connection_selection(
   root: string,
@@ -1099,20 +1124,34 @@ export function connection_selection(
   const instructions = join(root, '.agents/memory/config.md');
   const routingToml = join(root, '.agents/memory/config.toml');
   const agents = join(root, 'AGENTS.md');
-  const block = inspect_agents_memory_block(
-    existsSync(agents) ? readText(agents) : '',
-  );
+  let block: AgentsMemoryBlock;
+  try {
+    block = inspect_agents_memory_block(
+      existsSync(agents) ? readText(agents) : '',
+    );
+  } catch {
+    // A malformed managed block cannot claim the tracked-routing model;
+    // the legacy marker chain below still describes the reviewed
+    // selection on its own.
+    block = { state: 'customized', current: '' };
+  }
   if (block.state === 'vault_routing') {
-    if (!existsSync(routingToml)) return null;
-    const data = legacy_v2_data(root, routingToml);
-    if (data === null) return null;
-    const clients = connectionClients(data) as string[];
-    if (!clients.length) return null;
-    return [
-      clients,
-      dictGet(dictGet(data, 'memory') as Dict, 'mcp_server') as string,
-      'reviewed routing (.agents/memory/config.toml)',
-    ];
+    if (existsSync(routingToml)) {
+      const data = legacy_v2_data(root, routingToml);
+      if (data === null) return null;
+      const clients = connectionClients(data) as string[];
+      if (!clients.length) return null;
+      return [
+        clients,
+        dictGet(dictGet(data, 'memory') as Dict, 'mcp_server') as string,
+        'reviewed routing (.agents/memory/config.toml)',
+      ];
+    }
+    // A linked worktree can restore the generated config.md marker
+    // while the git-ignored config.toml stays absent; fall through to
+    // the restored-marker read below. Without either there is no
+    // selection in this checkout.
+    if (!isFile(instructions)) return null;
   }
   let content: string | null = null;
   let origin: string | undefined;
@@ -1199,10 +1238,16 @@ export function run_connections(
         : [];
     if (evidence.length) {
       const agentsPath = join(root, 'AGENTS.md');
-      const trackedRouting =
-        inspect_agents_memory_block(
-          existsSync(agentsPath) ? readText(agentsPath) : '',
-        ).state === 'vault_routing';
+      let trackedRouting = false;
+      try {
+        trackedRouting =
+          inspect_agents_memory_block(
+            existsSync(agentsPath) ? readText(agentsPath) : '',
+          ).state === 'vault_routing';
+      } catch {
+        // A malformed managed block falls through to the generated
+        // routing remedy; the routing check reports it separately.
+      }
       const routingRepair = trackedRouting
         ? 'unignore and commit .agents/memory/config.toml in the main' +
           ' checkout — the reviewed [connection] selection lives there' +
@@ -1656,6 +1701,8 @@ export function setup_preflight(
       if (!(error instanceof ValueError)) throw error;
       throw new ValueError(routing_diagnostic(origin, error));
     }
+    const optIn = connectionOptInRefusal(migrated);
+    if (optIn !== null) throw optIn;
     vaultRouting = vault_routing_of(migrated);
     if (block.state === 'customized') throw customizedBlockRefusal();
     if (
@@ -1698,6 +1745,8 @@ export function setup_preflight(
     }
     const migrated = legacy_v2_data(root, routingTarget);
     if (migrated !== null) {
+      const optIn = connectionOptInRefusal(migrated);
+      if (optIn !== null) throw optIn;
       if (!vaultRoutingEqual(vault_routing_of(migrated), vaultRouting)) {
         throw new ValueError(
           'The supplied routing input disagrees with the existing' +
@@ -1812,13 +1861,24 @@ export function setup_preflight(
       );
     }
     updated = memory_agents_policy(existing, relative(root, agents));
+    const connClients = connectionClients(data) as string[];
     notices.push(
-      'This consumer still uses the legacy v2 Basic Memory routing' +
-        ` layout (${detectLegacyV2Artifacts(root)
-          .map((name) => `\`${name}\``)
-          .join(', ')}). Non-destructive migration to tracked AGENTS.md` +
-        ' routing: `setup_memory --project . [--claude-skills]' +
-        ' --migrate-to-agents-md`; see docs/memory/migration.md',
+      connClients.length
+        ? 'This consumer still uses the legacy v2 Basic Memory routing' +
+            ` layout (${detectLegacyV2Artifacts(root)
+              .map((name) => `\`${name}\``)
+              .join(', ')}) and opts into generated [connection] client` +
+            ` files (${connClients.join(', ')}); keep the legacy v2` +
+            ' layout until Basic Memory connections move off' +
+            ' [connection], or remove [connection] and reconcile its' +
+            ' generated files and ignore entries first (see' +
+            ' docs/memory/migration.md)'
+        : 'This consumer still uses the legacy v2 Basic Memory routing' +
+            ` layout (${detectLegacyV2Artifacts(root)
+              .map((name) => `\`${name}\``)
+              .join(', ')}). Non-destructive migration to tracked AGENTS.md` +
+            ' routing: `setup_memory --project . [--claude-skills]' +
+            ' --migrate-to-agents-md`; see docs/memory/migration.md',
     );
   } else if (block.state === 'customized') {
     throw customizedBlockRefusal();

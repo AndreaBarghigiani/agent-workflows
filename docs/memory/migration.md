@@ -25,7 +25,12 @@ The run reads `.agents/memory/config.toml`, validates it with the usual v2
 rules, and writes the equivalent routing block into `AGENTS.md`. It refuses a
 customized managed block and a block whose vaults disagree with `config.toml`
 — reconcile the difference in review, never by re-running with different
-flags. Nothing under `.agents/memory/` or in `.gitignore` is created,
+flags. It also refuses while `config.toml` still opts into generated
+`[connection]` client files: those propagate to fresh worktrees through the
+legacy `config.md` marker chain while `config.toml` stays git-ignored, so an
+opted-in consumer keeps the legacy v2 layout until `[connection]` is removed
+and its generated files and ignore entries are reconciled. Nothing under
+`.agents/memory/` or in `.gitignore` is created,
 modified or deleted: the preserved `config.toml`, `config.md` and any tracked
 `.agents/memory-routing.md` stay for the owner to remove after verifying the
 tracked routing. The run's notices name each preserved file.
@@ -35,9 +40,9 @@ Leftover tables keep working where their owning mechanism still reads them:
 - `[connection]` stays the reviewed source for `setup_memory_connections` and
   generated client connection files until the connection slice retires it.
   The command reads the table from `config.toml` directly — the tracked
-  `AGENTS.md` block carries no connection marker — so worktrees see the
-  selection only when `config.toml` itself is tracked (see
-  [project-scope client connections](connections.md)).
+  `AGENTS.md` block carries no connection marker — or from a restored
+  generated `config.md` marker in a worktree where `config.toml` is absent
+  (see [project-scope client connections](connections.md)).
 - `[server]` still supplies `memory_preflight`; if `config.toml` is removed,
   pass `--server-release` explicitly instead.
 - `[claude]` is superseded by a direct `autoMemoryEnabled: false` in
@@ -54,9 +59,12 @@ node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . \
 
 where the reviewed JSON carries `"memory": {"routing_source": null}`.
 `t3_readiness` reports the mixed state — a tracked block while
-`memory.routing_source` still names a source — with the same advice, and a
-worktree refuses to prepare until the committed `AGENTS.md` carries the
-block. See [the T3 worktree setup guide](../t3-checkout-readiness.md).
+`memory.routing_source` still names a source, whether that file still
+exists or was already removed — with the same advice in every readiness
+mode, and `update plan` stops for it rather than scheduling a check that
+would fail. A worktree also refuses to prepare until the committed
+`AGENTS.md` carries the block. See
+[the T3 worktree setup guide](../t3-checkout-readiness.md).
 
 The sections below cover the older migrations: the custom checkpoint workflow
 and the `--skills` installation model.

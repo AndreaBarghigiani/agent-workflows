@@ -46,8 +46,13 @@ authorized procedure in the
   **after** opting in (see [Keeping worktrees current](#keeping-worktrees-current)).
   On a tracked-AGENTS.md consumer there is no generated marker, so
   `setup_memory_connections` reads the `[connection]` table from
-  `config.toml` directly — which reaches a worktree only when the file
-  itself is tracked (unignored and committed).
+  `config.toml` directly — or from a restored generated `config.md`
+  marker in a worktree where `config.toml` is absent (a git-ignored
+  file does not travel). That dependency on the v2 marker chain is
+  also why `--migrate-to-agents-md` refuses while `config.toml` still
+  selects clients: migrate only after removing the opt-in and
+  reconciling its generated files and ignore entries (see
+  [the migration guide](migration.md)).
 - **Ownership, not shape.** The helper records the entries it generated in a
   git-ignored `.agents/memory/connections.json` inside each checkout. Only a
   recorded entry is regenerated on a profile change; a hand-written or
@@ -167,7 +172,8 @@ authorized procedure in the
 selection recorded in the generated `.agents/memory/config.md` — the artifact
 T3 readiness restores into every legacy v2 worktree — or, on a
 tracked-AGENTS.md consumer, from the `[connection]` table in `config.toml`
-itself; in either case it works where the reviewed selection is readable:
+itself or from a restored generated `config.md` marker where that file is
+absent; in either case it works where the reviewed selection is readable:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts setup_memory_connections --project .
@@ -209,7 +215,8 @@ files are ignored too. In the shared-routing null model the generated
 consumer the selection lives only in `config.toml` — which is git-ignored
 by default, so a worktree reports no selection until the file is unignored
 and committed (remove the `/.agents/memory/` entry, commit `config.toml`
-and `.gitignore`) or until the connection slice moves the opt-in. So after
+and `.gitignore`), until a restored generated `config.md` marker carries
+it there, or until the connection slice moves the opt-in. So after
 opting in (or
 changing the selection), refresh the generated routing, then reconcile and
 commit the explicit source or commit the generated file for a null source —

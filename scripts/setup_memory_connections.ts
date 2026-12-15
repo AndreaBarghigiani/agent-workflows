@@ -4,8 +4,9 @@
  * The reviewed selection lives in `.agents/memory/config.toml`; a legacy
  * v2 worktree recovers it from the generated `.agents/memory/config.md`
  * marker that T3 readiness restores, while a tracked-AGENTS.md consumer
- * reads the preserved `config.toml` directly — so this command works in
- * any checkout of an opted-in consumer. It renders each selected client's
+ * reads the preserved `config.toml` directly or the same restored marker
+ * when that file is absent — so this command works in any checkout of an
+ * opted-in consumer. It renders each selected client's
  * connection file from the machine-local profile (endpoint and credential
  * env-var NAME only), never writes a credential value, and reports drift,
  * shadowing and missing prerequisites with `--check`. A tracked client
@@ -82,7 +83,8 @@ const HELP_TEXT =
   'reviewed selection lives in `.agents/memory/config.toml`; a legacy v2\n' +
   'worktree recovers it from the generated `.agents/memory/config.md` marker\n' +
   'that T3 readiness restores, while a tracked-AGENTS.md consumer reads the\n' +
-  'preserved `config.toml` directly, so this command works in any checkout\n' +
+  'preserved `config.toml` directly or the same restored marker when that\n' +
+  'file is absent, so this command works in any checkout\n' +
   'of an opted-in consumer. It renders each selected client\'s connection file from the machine-\n' +
   'local profile (endpoint and credential env-var NAME only), never writes a\n' +
   'credential value, and reports drift, shadowing and missing prerequisites with\n' +

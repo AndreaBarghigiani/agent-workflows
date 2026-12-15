@@ -481,6 +481,74 @@ test('test_tracked_agents_md_consumer_has_no_generated_instructions', withConsum
   );
 }));
 
+test('test_tracked_agents_md_preserved_config_toml_keeps_release', withConsumer((c) => {
+  // A migrated consumer's preserved config.toml still supplies the
+  // recorded server release while the tracked block makes the
+  // generated-instructions verdict not applicable — even though no
+  // config.md exists at all.
+  c.upstream('v1.0.0');
+  writeText(
+    join(c.root, '.agents/memory/config.toml'),
+    CONFIG + SERVER_RECORD,
+  );
+  const agents = join(c.root, 'AGENTS.md');
+  writeText(
+    agents,
+    readText(agents) +
+      '\n' +
+      setup.agents_routing_block({
+        write_project: 'consumer',
+        search_projects: ['consumer'],
+        related_projects: [],
+      }) +
+      '\n',
+  );
+  const record = preflight.preflight(c.root);
+  assert.equal(
+    record['generated_instructions'],
+    'not applicable (tracked in AGENTS.md)',
+  );
+  assert.equal(record['server_release'], '1.0.0');
+  assert.equal(record['verdict'], 'compatible');
+}));
+
+test('test_customized_agents_md_block_is_its_own_instructions_verdict', withConsumer((c) => {
+  // A hand-edited managed block without config.toml reports the
+  // AGENTS.md customization itself — never a --portable pointer.
+  unlinkSync(join(c.root, '.agents/memory/config.toml'));
+  const agents = join(c.root, 'AGENTS.md');
+  writeText(
+    agents,
+    readText(agents) +
+      '\n<!-- agent-workflows:memory:start -->\n' +
+      '## Development memory\n\nHand-edited policy.\n' +
+      '<!-- agent-workflows:memory:end -->\n',
+  );
+  assert.equal(
+    preflight.preflight(c.root)['generated_instructions'],
+    'customized (AGENTS.md)',
+  );
+}));
+
+test('test_malformed_agents_md_block_reports_unavailable', withConsumer((c) => {
+  // Malformed managed markers surface in the instructions verdict
+  // instead of throwing through the advisory preflight.
+  unlinkSync(join(c.root, '.agents/memory/config.toml'));
+  const agents = join(c.root, 'AGENTS.md');
+  writeText(
+    agents,
+    readText(agents) +
+      '\n<!-- agent-workflows:memory:start -->\nfirst\n' +
+      '<!-- agent-workflows:memory:end -->\n' +
+      '<!-- agent-workflows:memory:start -->\nsecond\n' +
+      '<!-- agent-workflows:memory:end -->\n',
+  );
+  assert.match(
+    preflight.preflight(c.root)['generated_instructions'] as string,
+    /^unavailable: Malformed memory policy block/,
+  );
+}));
+
 test('test_cli_exit_codes_and_unreadable_lock', withConsumer((c) => {
   const run = (...args: string[]) =>
     spawnSync(

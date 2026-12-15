@@ -3239,6 +3239,24 @@ function routingSourceRemedy(root: string, reconcile: string): string {
 }
 
 /**
+ * Whether `root`'s AGENTS.md carries the tracked vault-routing block —
+ * false when the file is absent, unreadable or its managed block is
+ * malformed (the caller's own routing checks report those states).
+ */
+function trackedVaultRouting(root: string): boolean {
+  const agents = join(root, 'AGENTS.md');
+  try {
+    return (
+      isFile(agents) &&
+      inspect_agents_memory_block(readText(agents)).state ===
+        'vault_routing'
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Describe drift between the tracked routing source and generated routing.
  *
  * In a consumer with an enabled `.agent-workflows-t3.json`, the generated
@@ -3252,14 +3270,7 @@ export function routingSourceDrift(root: string): string | null {
   if (!isFile(config)) return null;
   // Tracked AGENTS.md routing carries no connection marker and needs no
   // source reconciliation — t3_readiness verifies the committed block.
-  const agents = join(root, 'AGENTS.md');
-  if (
-    inspect_agents_memory_block(
-      isFile(agents) ? readText(agents) : '',
-    ).state === 'vault_routing'
-  ) {
-    return null;
-  }
+  if (trackedVaultRouting(root)) return null;
   let sourceName: unknown;
   try {
     const data = jsonLoads(readText(config));
@@ -3370,11 +3381,7 @@ export function checkConnectionIgnores(
   if (generated.length && !gitConnectionState(root, CONNECTION_STATE)[1]) {
     missing.push([CONNECTION_STATE_IGNORE, CONNECTION_STATE]);
   }
-  const agentsPath = join(root, 'AGENTS.md');
-  const trackedRouting =
-    isFile(agentsPath) &&
-    inspect_agents_memory_block(readText(agentsPath)).state ===
-      'vault_routing';
+  const trackedRouting = trackedVaultRouting(root);
   for (const [line, relativePath] of missing) {
     throw new ValueError(
       `${relativePath} is not git-ignored; generated connection files must` +

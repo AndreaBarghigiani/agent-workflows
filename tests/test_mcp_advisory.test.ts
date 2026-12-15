@@ -221,10 +221,10 @@ describe('McpAdvisoryTests', () => {
     assert.match(text(advisory), /No harness was detected/);
   });
 
-  test('tracked AGENTS.md routing supplies the toolkit server name', () => {
-    // Issue #93: a tracked-routing consumer carries no config.toml;
-    // the managed AGENTS.md block implies the toolkit's only
-    // supported server name.
+  test('tracked AGENTS.md routing reports the server name unknown', () => {
+    // Issue #93: a tracked-routing consumer carries no config.toml and
+    // the managed AGENTS.md block records no registration name, so the
+    // name stays unknown rather than guessed — custom names are valid.
     project('.agent-workflows-capabilities.json', {
       schema_version: 1,
       memory: 'enabled',
@@ -239,10 +239,57 @@ describe('McpAdvisoryTests', () => {
         }) +
         '\n',
     );
+    // A detected harness with no registrations keeps the manifest
+    // notice out of the count.
     trusted();
-    project('.codex/config.toml', CODEX_ENTRY);
+    project('.codex/config.toml', '');
     const advisory = build();
-    assert.equal(advisory.memory.server, 'basic-memory');
+    assert.equal(advisory.memory.server, null);
+    assert.equal(advisory.state, 'checked');
+    assert.equal(advisory.finding_count, 0);
+    assert.equal(advisory.unknown_count, 1);
+    const found = row(advisory, 'codex');
+    assert.equal(found.status, 'unknown');
+    assert.match(
+      found.reason,
+      /registration name is not recorded in tracked AGENTS\.md routing/,
+    );
+    assert.match(
+      text(advisory),
+      /Basic Memory \(server name unknown\) per harness:/,
+    );
+    assert.match(text(advisory), /Custom registration names remain valid/);
+  });
+
+  test('tracked AGENTS.md routing keeps a preserved custom server name', () => {
+    // A migrated consumer's preserved config.toml still records the
+    // reviewed registration name — here a custom one — and per-harness
+    // matching uses it.
+    project('.agent-workflows-capabilities.json', {
+      schema_version: 1,
+      memory: 'enabled',
+    });
+    project(
+      'AGENTS.md',
+      '# Consumer\n\n' +
+        agents_routing_block({
+          write_project: 'consumer',
+          search_projects: ['consumer'],
+          related_projects: [],
+        }) +
+        '\n',
+    );
+    project(
+      '.agents/memory/config.toml',
+      '[memory]\nmcp_server = "basic_memory_nas"\n',
+    );
+    trusted();
+    project(
+      '.codex/config.toml',
+      `[mcp_servers.basic_memory_nas]\nurl = "${ENDPOINT}"\n`,
+    );
+    const advisory = build();
+    assert.equal(advisory.memory.server, 'basic_memory_nas');
     const found = row(advisory, 'codex');
     assert.equal(found.status, 'registered', found.reason);
   });

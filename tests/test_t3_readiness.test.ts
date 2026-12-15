@@ -2673,27 +2673,52 @@ test('test_tracked_agents_md_lists_preserved_legacy_files', async (t) => {
   assert.match(status.stdout, /\.agents\/memory-routing\.md/);
 });
 
+/**
+ * Every readiness mode reports the same partial-migration diagnostic —
+ * the tracked block carries the routing while memory.routing_source
+ * still names a legacy source — whether that file exists or was
+ * removed, and --prepare never copies the legacy file back.
+ */
+async function assertPartialMigrationModes(f: Fixture): Promise<void> {
+  const pattern =
+    /still names \.agents\/memory-routing\.md[\s\S]*record the enabled choice again[\s\S]*routing_source: null/;
+  await rejectsRegex(() => readiness.assess(f.root), pattern);
+  await rejectsRegex(() => readiness.restore_missing(f.root), pattern);
+  for (const mode of [
+    '--check',
+    '--prepare',
+    '--check-routing-source',
+    '--reconcile-routing-source',
+  ]) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 1, mode);
+    assert.match(result.stderr, pattern);
+  }
+  // --prepare never copied the named legacy routing file back into the
+  // ignored generated location.
+  assert.equal(existsSync(join(f.root, '.agents/memory/config.md')), false);
+}
+
 test('test_tracked_agents_md_stale_nonnull_source_is_explained', async (t) => {
   const f = await makeFixture();
   t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
   await enableGeneratedMemory(f);
-  // Migrate the block into AGENTS.md while the manifest still names
-  // the now-removed tracked source.
+  // Migrate the block into AGENTS.md while the manifest still names the
+  // tracked source; the source file itself still exists.
   const setupMem = await memoryModule(f.library);
   captureStdout(() =>
     (setupMem.setup as CallableFunction)(f.library, f.root, {
       migrate_to_agents_md: true,
     }),
   );
+  // Removing the generated copy proves --prepare refuses before any
+  // copy: the named source must not be restored while the partial
+  // migration stands.
+  unlinkSync(route(f));
+  await assertPartialMigrationModes(f);
+  // The same diagnostic holds once the named source was removed too.
   unlinkSync(join(f.root, RELOCATED));
-  await rejectsRegex(
-    () => readiness.assess(f.root),
-    /memory\.routing_source[\s\S]*still names missing[\s\S]*routing_source: null/,
-  );
-  await rejectsRegex(
-    () => readiness.restore_missing(f.root),
-    /still names missing/,
-  );
+  await assertPartialMigrationModes(f);
   // Re-recording the enabled choice with routing_source null clears it.
   dictSet(
     dictGet(f.config, 'memory') as Dict,
@@ -2707,4 +2732,35 @@ test('test_tracked_agents_md_stale_nonnull_source_is_explained', async (t) => {
   const status = runCli(['--project', f.root, '--check-routing-source']);
   assert.equal(status.status, 0, status.stderr);
   assert.match(status.stdout, /tracked in AGENTS\.md/);
+});
+
+test('test_tracked_agents_md_duplicate_block_in_head_fails_cleanly', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableTrackedMemory(f);
+  // Poison HEAD: commit AGENTS.md carrying two managed memory blocks,
+  // then remove one in the working tree. A substring comparison would
+  // still find the working block inside the committed text; parsing
+  // the committed bytes catches the malformed markers instead.
+  const agents = join(f.root, 'AGENTS.md');
+  const working = readFileSync(agents, 'utf8');
+  const start = working.indexOf('<!-- agent-workflows:memory:start -->');
+  const end =
+    working.indexOf('<!-- agent-workflows:memory:end -->') +
+    '<!-- agent-workflows:memory:end -->'.length;
+  const blockText = working.slice(start, end);
+  writeText(agents, `${working}\n${blockText}\n`);
+  runGit(f.root, ['add', 'AGENTS.md']);
+  commit(f.root, 'poisoned HEAD with duplicate memory block');
+  writeText(agents, working);
+  for (const mode of [
+    '--check',
+    '--prepare',
+    '--check-routing-source',
+    '--reconcile-routing-source',
+  ]) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 1, mode);
+    assert.match(result.stderr, /malformed memory policy block/);
+  }
 });
