@@ -11,7 +11,7 @@ numbering restarts here.
 
 ## [0.5.0] - 2026-12-15
 
-Update plan findings, Claude in linked worktrees and reliable MCP approvals.
+Reliable Claude approvals, sturdier MCP setup and new update plan checks.
 
 ### Added
 
