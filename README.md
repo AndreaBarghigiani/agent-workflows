@@ -171,7 +171,7 @@ Configure or verify local Basic Memory routing after workflow installation, or i
 
 ### `configure-mcp`
 
-Check which MCP services a project declares in `.agents/mcp-requirements.json` and how the Claude, Codex, OpenCode, opt-in Antigravity and agent-led T3 Code configuration covers them on this machine — and, only after explicit owner confirmation of a reviewed redacted plan, apply or hand off the bounded edits that align the selected services. The check path is the default and writes nothing; with the read-only discovery inventory it also reports undeclared checkout registrations while leaving broad user-scope registrations personal. A missing manifest may be created only through per-entry owner confirmation of an exact JSON diff; declined choices live in the versioned machine-local [MCP selections file](docs/mcp-selections.md), never in a checkout. Separately, the read-only [known service catalog](docs/mcp-catalog.md) can offer vendor-evidence-backed recipes through an explicit no-preselection multi-select flow; catalog activation still writes no native client configuration and returns to the normal plan/apply approval path. The setup path reuses matching registrations under their existing names, refuses conflicts without a recorded resolution, re-verifies every destination before writing, keeps agent-led writes inside the checkout (`.mcp.json` rather than Claude's home-scoped `local` config), keeps private `local_config_ref` endpoints and path-bearing `command_ref` commands as plan placeholders resolved only at apply time into repository `.gitignore`-ignored files when inside Git, and never copies credential values. T3 Code actions remain agent-led through reviewed T3 tools, with offline recovery verification and no direct settings writes. Unlike `setup-basic-memory`, which drives Basic Memory's profile-driven routing flow, `configure-mcp` covers the general service set declared by the [MCP requirements manifest](docs/mcp-requirements.md).
+Check which MCP services a project declares in `.agents/mcp-requirements.json` and how the Claude, Codex, OpenCode, opt-in Antigravity and agent-led T3 Code configuration covers them on this machine — and, only after explicit owner confirmation of a reviewed redacted plan, apply or hand off the bounded edits that align the selected services. The check path is the default and writes nothing; with the read-only discovery inventory it also reports undeclared checkout registrations while leaving broad user-scope registrations personal. A missing manifest may be created only through per-entry owner confirmation of an exact JSON diff; declined choices live in the versioned machine-local [MCP selections file](docs/mcp-selections.md), never in a checkout. Separately, the read-only [known service catalog](docs/mcp-catalog.md) can offer vendor-evidence-backed recipes through an explicit no-preselection multi-select flow; catalog activation still writes no native client configuration and returns to the normal plan/apply approval path. The setup path reuses matching registrations under their existing names, refuses conflicts without a recorded resolution, re-verifies every destination before writing, keeps agent-led writes inside the checkout (`.mcp.json` rather than Claude's home-scoped `local` config), keeps private `local_config_ref` endpoints and path-bearing `command_ref` commands as plan placeholders resolved only at apply time into repository `.gitignore`-ignored files when inside Git, and never copies credential values. OpenCode inspection covers `opencode.json`, `opencode.jsonc` and both `.opencode/` project files; automated writes stay in `opencode.json`, while projects using only an alternate OpenCode file receive manual paste instructions instead of a competing file. T3 Code actions remain agent-led through reviewed T3 tools, with offline recovery verification and no direct settings writes. Unlike `setup-basic-memory`, which drives Basic Memory's profile-driven routing flow, `configure-mcp` covers the general service set declared by the [MCP requirements manifest](docs/mcp-requirements.md).
 
 **Example request:**
 > "Check this project's MCP requirements and align the selected services with Claude, Codex and OpenCode on this machine."
@@ -276,6 +276,13 @@ Ordinary captures write to the configured project. Read that project first, then
 ## Install and set up
 
 A **consumer** is the project checkout using this library. It needs a root `AGENTS.md` and Git. A native MCP connection to Basic Memory is needed only when configuring or using memory workflows. Node.js 22.18+ runs setup and library validation. No custom memory service or hook is installed.
+
+### Dispatcher paths
+
+Consumer-facing commands use the default submodule path, as in
+`node .agent-workflows/bin/agent-workflows.ts ...`. Inside this library's own
+checkout use `node bin/agent-workflows.ts ...` instead; when the submodule is
+pinned at another path, replace `.agent-workflows` with that path.
 
 ### 1. Add the library and install the versioned toolkit
 
@@ -385,7 +392,8 @@ configuration. With Git 2.56:
 
 - `pull`, `checkout`, `switch`, `reset`, `restore`, `fetch`, `grep`, `push`
   and `read-tree` recurse into initialized submodules.
-- `clone` and `ls-files` do not recurse, and neither does `git worktree add`.
+- `clone`, `merge` and `ls-files` do not recurse, and neither does
+  `git worktree add`.
   `branch` recurses only when `submodule.propagateBranches` is also enabled;
   this installation does not set that policy.
 - When `push.recurseSubmodules` is unset, `push` defaults to
@@ -404,8 +412,10 @@ configuration. With Git 2.56:
 The setting does not initialize or move a submodule checkout. A fresh clone
 and a newly added worktree can still need one `git submodule update --init`;
 a checkout already behind the recorded gitlink still needs one
-`git submodule update`. Each worktree has its own submodule checkout, so a
-pull in one worktree moves only that worktree's submodule.
+`git submodule update`. So does a checkout after a local `git merge`, which
+doesn't move the submodule either; `git submodule status` shows no leading `+`
+once it matches. Each worktree has its own submodule checkout, so a pull in one
+worktree moves only that worktree's submodule.
 
 To adopt another reviewed revision, use
 [`update-agent-workflows`](.agents/skills/update-agent-workflows/SKILL.md) to

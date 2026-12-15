@@ -43,6 +43,12 @@ reports:
   flags that apply to this checkout, and the reason for each decision.
 - `follow_ups`: the `setup_memory`, `t3_readiness` and `memory_preflight`
   commands that apply, in order, and when each runs.
+- `git`: advisory findings from local Git state: the branch is behind its
+  upstream, or the old and new pins have separate histories. They never become
+  stops and never change the exit code.
+- `mcp`: advisory findings about this machine's MCP registrations, defined in
+  [MCP discovery](../../../../docs/mcp-discovery.md#update-plan-advisory).
+  They never become stops and never change the exit code.
 - `owner_questions`: choices only the owner makes, such as the
   delivery-profiles offer or selecting Claude. Ask them; add the flag the
   plan names only on an explicit yes. Each question carries what the yes
@@ -57,6 +63,21 @@ reports:
   the helper adds the ignore entry. Existing ignore rules are never
   removed.
 - `notes`: facts to carry into the handoff.
+
+Present the Git findings to the owner with the plan review, even when there
+are none, and include the notes about what could not be checked. The plan
+compares local refs that may be old. If the branch is behind, let the owner
+decide whether to update it first; don't fetch or switch branches for them.
+Separate histories are not a downgrade, even when the version number is lower;
+the library's `CHANGELOG.md` explains the new numbering.
+
+Present the MCP findings to the owner with the plan review: both counts, the
+manifest notice, unreadable files, and each harness with its reason. Say that
+only this machine was inspected, and report zero findings as a result rather
+than leaving the section out. Don't repair anything during the update;
+`configure-mcp` and the memory-connection workflow need their own
+authorization. If the pinned dispatcher is v0.4.0 or older, its plan has no
+`mcp` key: say so, and present the findings from the post-adoption rerun.
 
 A missing memory choice or configuration is an initial-setup or enablement
 route, not evidence that a pin update failed. Parent dirt alone does not
@@ -138,6 +159,23 @@ Follow-up results that still need the owner:
   pending and the update as unverified.
   Its printed repair (`--reconcile-routing-source`) runs only with owner
   approval and a reviewed diff.
+- For every T3-enabled consumer the plan lists a registration follow-up after
+  the pin commit. Capture the project's effective T3 action list with T3 tools
+  as `"${TMPDIR:-/tmp}/captured-t3-actions.json"` outside the checkout in the
+  documented top-level JSON array shape (each object needs nonempty string
+  `name` and `command` fields), then run the planned
+  `t3_readiness --check --registration-evidence
+  "${TMPDIR:-/tmp}/captured-t3-actions.json"` and delete the evidence file
+  afterwards.
+  A missing action fails and names the GUI import step; import it in T3 project
+  settings (**Actions → Import scripts → Import from t3.json**) and capture the
+  effective list again. For a stale same-name action, edit the existing
+  action's command instead, or remove it before importing, because T3 hides an
+  import candidate whose name already exists. IDs are irrelevant because T3 can
+  derive its own. Without evidence `--check` only reports registration as
+  `unverified`; never report registration as confirmed from that warning.
+  Registration evidence still does not prove that setup executed in a fresh
+  worktree.
 - The TypeScript-cutover `t3_readiness` commands refuse a pin that is only
   staged, so they run after the update's scoped commit. The first `--check`
   is expected to fail with either the migration diagnostic naming the stale
@@ -174,11 +212,12 @@ Follow-up results that still need the owner:
   of these commands.
 - `memory_preflight` reads local files only. Any nonzero exit is a stop to
   report with the printed reasons: `incompatible` (3), `unknown` (4) or an
-  error (1). Never treat `unknown` as a pass, and never guess
-  `--server-release`. For a memory-enabled consumer, follow
+  error (1). Never treat `unknown` as a pass. Without a
+  [recorded release](../../../../docs/memory/configuration.md#recording-the-server-release),
+  ask the owner for `--server-release`. For a memory-enabled consumer, follow
   `docs/memory/consumer-update.md` in the library and record the previous
-  pin, the installation flags and the instruction state before changing
-  anything; that record is what a rollback needs.
+  pin, the installation flags, any server-release record, and the instruction
+  state before changing anything; that record is what a rollback needs.
 - An update past library version 0.2.1 retires the four Basic Memory skills
   the library used to vendor. Tell the owner the project has no memory skills
   until the upstream ones are installed at the release matching its server
@@ -216,8 +255,9 @@ the update must commit, the update cannot be isolated: stop, name the
 blocking paths and leave everything staged and unstaged for the owner.
 
 The plan's committed-pin follow-ups run after this commit — the
-TypeScript-cutover `t3_readiness` commands and `--check-routing-source`
-refuse a pin that is only staged. Their approved outputs, such as the
+TypeScript-cutover `t3_readiness` commands, registration evidence check and
+`--check-routing-source` refuse a pin that is only staged.
+Their approved outputs, such as the
 regenerated `t3.json` and `.agent-workflows-t3.mjs` or a reconciled routing
 source, are tracked follow-up changes: commit them the same scoped way
 before landing. Then execute the consumer's required checks; a failed
@@ -239,6 +279,17 @@ git ls-tree FETCH_HEAD -- <library-path>
 ```
 
 Report the update as landed only when that listing shows the new pin SHA.
+
+A local `git merge` doesn't move the submodule, even with
+`submodule.recurse=true`. After merging, run:
+
+```bash
+git submodule update -- <library-path>
+git submodule status -- <library-path>
+```
+
+The status line must show the new pin SHA without a leading `+`, `-` or `U`.
+Otherwise the consumer's checks run against the old library.
 
 ## Verify and hand off
 

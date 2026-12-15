@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { fileTree } from './testlib/tree.ts';
 import * as install from '../scripts/install.ts';
 import * as updatePlan from '../scripts/update_plan.ts';
+import { antigravitySetupNotice } from '../scripts/lib/antigravity_setup.ts';
 import * as setupMemory from '../scripts/setup_memory.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -125,6 +126,58 @@ function commit(root: string, message: string): void {
   );
 }
 
+function machineHome(): string {
+  return join(ctx.tmp, 'machine-home');
+}
+
+function machineXdg(): string {
+  return join(ctx.tmp, 'machine-xdg');
+}
+
+function machinePath(): string {
+  return join(ctx.tmp, 'machine-path');
+}
+
+/** The throwaway machine an in-process plan inspects. */
+function machine(): updatePlan.PlanOptions['machine'] {
+  return {
+    env: {
+      HOME: machineHome(),
+      XDG_CONFIG_HOME: machineXdg(),
+      PATH: machinePath(),
+    },
+    home: machineHome(),
+    platform: 'linux',
+  };
+}
+
+function prepareMachineFixture(): void {
+  for (const path of [machineHome(), machineXdg(), machinePath()]) {
+    mkdirSync(path, { recursive: true });
+  }
+  const git = (ENV.PATH ?? '')
+    .split(':')
+    .map((directory) => join(directory, 'git'))
+    .find((candidate) => existsSync(candidate));
+  assert.ok(git, 'test requires git on the original PATH');
+  symlinkSync(git, join(machinePath(), 'git'));
+}
+
+function dispatcherEnv(): Record<string, string | undefined> {
+  if (!ctx.tmp) return ENV;
+  const env: Record<string, string | undefined> = {
+    ...ENV,
+    HOME: machineHome(),
+    XDG_CONFIG_HOME: machineXdg(),
+    PATH: machinePath(),
+  };
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CODEX_HOME;
+  delete env.OPENCODE_CONFIG;
+  delete env.OPENCODE_CONFIG_CONTENT;
+  return env;
+}
+
 function runDispatcher(
   dispatcher: string,
   args: string[],
@@ -133,7 +186,7 @@ function runDispatcher(
   const result = spawnSync(process.execPath, [dispatcher, ...args], {
     cwd,
     encoding: 'utf8',
-    env: ENV,
+    env: dispatcherEnv(),
   });
   return {
     status: result.status ?? 1,
@@ -212,6 +265,7 @@ function buildFixture(options: FixtureOptions = {}): void {
   ctx.upstream = join(ctx.tmp, 'library-source');
   mkdirSync(ctx.project);
   mkdirSync(ctx.upstream);
+  prepareMachineFixture();
   for (const root of [ctx.project, ctx.upstream]) gitOk(root, 'init', '-q');
 
   // Old revision. The library also ships the memory capability's skill;
@@ -373,12 +427,32 @@ function buildFixture(options: FixtureOptions = {}): void {
   commit(ctx.project, 'consumer pin');
 }
 
-function plan(target?: string | null): updatePlan.PlanDocument {
-  return updatePlan.plan(ctx.source, ctx.project, { target });
+function plan(
+  target?: string | null,
+  options: Partial<updatePlan.PlanOptions> = {},
+): updatePlan.PlanDocument {
+  return updatePlan.plan(ctx.source, ctx.project, {
+    target,
+    machine: machine(),
+    ...options,
+  });
 }
 
 function head(): string {
   return gitOk(ctx.source, 'rev-parse', 'HEAD');
+}
+
+/** Put the consumer branch one commit behind a local upstream branch. */
+function makeConsumerBehindUpstream(): void {
+  const branch = gitOk(ctx.project, 'symbolic-ref', '--short', 'HEAD');
+  gitOk(ctx.project, 'checkout', '-q', '-b', 'upstream');
+  gitOk(
+    ctx.project,
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '-q', '--allow-empty', '-m', 'ahead',
+  );
+  gitOk(ctx.project, 'checkout', '-q', branch);
+  gitOk(ctx.project, 'branch', '-q', '--set-upstream-to=upstream');
 }
 
 /**
@@ -464,7 +538,7 @@ function runPlannedCommand(command: string): {
   const result = spawnSync(process.execPath, words.slice(1), {
     cwd: ctx.project,
     encoding: 'utf8',
-    env: ENV,
+    env: dispatcherEnv(),
   });
   return {
     status: result.status ?? 1,
@@ -540,7 +614,8 @@ function writeRouting(
     // An earlier generated variant: replaceable, therefore stale.
     writeText(target, setupMemory.previous_generated(generated)[0]);
   } else if (instructions === 'python-era') {
-    // The exact text v0.4.0 through v0.5.0 generated: the connection
+    // The exact text that releases v0.4.0 through v0.5.0 of the earlier
+    // private repository generated: the connection
     // paragraph named the Python helper (#139).
     writeText(
       target,
@@ -587,6 +662,109 @@ describe('UpdatePlanTests', () => {
     assert.equal(document.status, 'ready');
     assert.match(document.notes.join('\n'), /mcp_config.json is absent/);
     assert.deepEqual(fileTree(ctx.project), before);
+  });
+
+  test('unusual MCP requirements manifest is reported without hanging', () => {
+    if (process.platform === 'win32') return;
+    const cases = [
+      { kind: 'fifo', description: 'a named pipe' },
+      { kind: 'broken-link', description: 'a broken symbolic link' },
+      { kind: 'directory', description: 'a directory' },
+    ];
+    for (const testCase of cases) {
+      const manifest = join(ctx.project, '.agents/mcp-requirements.json');
+      try {
+        mkdirSync(dirname(manifest), { recursive: true });
+        if (testCase.kind === 'fifo') {
+          const fifo = spawnSync('mkfifo', [manifest], { encoding: 'utf8' });
+          assert.equal(fifo.status, 0, fifo.stderr);
+        } else if (testCase.kind === 'broken-link') {
+          symlinkSync('missing-target', manifest);
+        } else {
+          mkdirSync(manifest, { recursive: true });
+        }
+        const script =
+          `import * as updatePlan from './scripts/update_plan.ts';\n` +
+          `const home = ${JSON.stringify(machineHome())};\n` +
+          `const document = updatePlan.plan(\n` +
+          `  ${JSON.stringify(ctx.source)},\n` +
+          `  ${JSON.stringify(ctx.project)},\n` +
+          '  {\n' +
+          '    target: null,\n' +
+          '    machine: {\n' +
+          '      env: {\n' +
+          '        HOME: home,\n' +
+          `        XDG_CONFIG_HOME: ${JSON.stringify(machineXdg())},\n` +
+          `        PATH: ${JSON.stringify(machinePath())},\n` +
+          '      },\n' +
+          '      home,\n' +
+          "      platform: 'linux',\n" +
+          '    },\n' +
+          '  },\n' +
+          ');\n' +
+          `process.stdout.write(JSON.stringify({\n` +
+          `  notice: document.notes.find((note) =>\n` +
+          `    note.includes('.agents/mcp-requirements.json')\n` +
+          '  ) ?? null,\n' +
+          '}));\n';
+        const child = spawnSync(
+          process.execPath,
+          ['--input-type=module', '-e', script],
+          { cwd: REPO, encoding: 'utf8', timeout: 5000 },
+        );
+        assert.equal(child.error, undefined, `${testCase.kind} timed out`);
+        assert.equal(child.status, 0, child.stderr);
+        const outcome = JSON.parse(child.stdout) as { notice: string | null };
+        assert.ok(
+          outcome.notice?.includes(
+            `.agents/mcp-requirements.json is ${testCase.description}`,
+          ),
+          `${testCase.kind}: ${outcome.notice}`,
+        );
+        const stats = lstatSync(manifest);
+        if (testCase.kind === 'fifo') assert.ok(stats.isFIFO());
+        else if (testCase.kind === 'directory') assert.ok(stats.isDirectory());
+        else assert.ok(stats.isSymbolicLink());
+      } finally {
+        rmSync(manifest, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('requirements manifest symlink to a regular file still counts', () => {
+    const target = join(ctx.project, '.agents/requirements-target.json');
+    const manifest = join(ctx.project, '.agents/mcp-requirements.json');
+    cpSync(
+      join(REPO, 'tests/fixtures/mcp-requirements/public-remote.json'),
+      target,
+    );
+    symlinkSync('requirements-target.json', manifest);
+    const notice = antigravitySetupNotice(ctx.project);
+    assert.match(notice ?? '', /mcp_config\.json is absent/);
+    assert.ok(isSymlink(manifest));
+  });
+
+  test('mcp advisory failure stays inside the section and never blocks', () => {
+    const document = plan(null, {
+      machine: {
+        env: {
+          get CLAUDE_CONFIG_DIR(): string {
+            throw new Error('fixture exception must not leak');
+          },
+        },
+      },
+    });
+
+    assert.equal(document.status, 'ready');
+    assert.equal(document.mcp.state, 'incomplete');
+    assert.equal(document.mcp.finding_count, 1);
+    assert.equal(document.mcp.manifest.state, 'could-not-be-checked');
+    const output = `${updatePlan.renderText(document)}\n${JSON.stringify(document)}`;
+    assert.ok(!output.includes('fixture exception must not leak'));
+    assert.match(
+      updatePlan.renderText(document),
+      /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m,
+    );
   });
 
   test('test_routine_refresh_is_ready', () => {
@@ -645,7 +823,7 @@ describe('UpdatePlanTests', () => {
       return spawnSync(process.execPath, words.slice(1), {
         cwd: ctx.project,
         encoding: 'utf8',
-        env: ENV,
+        env: dispatcherEnv(),
       });
     };
     const installResult = runPlanned(document.install.command);
@@ -856,11 +1034,30 @@ describe('UpdatePlanTests', () => {
     assert.ok(stop?.message.includes('git submodule init'), stop?.message);
   });
 
+  test('test_git_findings_compare_the_pins_without_lazy_fetches', () => {
+    const local: string[][] = [];
+    const document = updatePlan.plan(ctx.source, ctx.project, {
+      target: ctx.target,
+      machine: machine(),
+      runGitImpl: (root, args, extraEnv) => {
+        if (extraEnv?.GIT_NO_LAZY_FETCH === '1') local.push(args);
+        return updatePlan.runPlanGit(root, args, extraEnv);
+      },
+    });
+    assert.equal(document.git.pins.state, 'related');
+    assert.equal(document.git.finding_count, 0);
+    assert.deepEqual(
+      local.find((args) => args[0] === 'merge-base'),
+      ['merge-base', ctx.pin, ctx.target],
+    );
+  });
+
   test('test_fetch_runs_only_for_a_target_not_already_present', () => {
     const fetches = (target?: string) => {
       const calls: string[][] = [];
       updatePlan.plan(ctx.source, ctx.project, {
         target,
+        machine: machine(),
         runGitImpl: (root, args) => {
           calls.push(args);
           return updatePlan.runPlanGit(root, args);
@@ -921,13 +1118,17 @@ describe('UpdatePlanTests', () => {
 
   test('test_unregistered_or_missing_pin_stops_not_pinned', () => {
     // The upstream checkout is outside the consumer.
-    const outside = updatePlan.plan(ctx.upstream, ctx.project);
+    const outside = updatePlan.plan(ctx.upstream, ctx.project, {
+      machine: machine(),
+    });
     assert.equal(outside.status, 'stop');
     assert.deepEqual(stopCodes(outside), ['not-pinned']);
     // A copied library directory inside the consumer is not a pin.
     const copy = join(ctx.project, 'library-copy');
     cpSync(ctx.source, copy, { recursive: true });
-    const copied = updatePlan.plan(copy, ctx.project);
+    const copied = updatePlan.plan(copy, ctx.project, {
+      machine: machine(),
+    });
     assert.equal(copied.status, 'stop');
     assert.deepEqual(stopCodes(copied), ['not-pinned']);
   });
@@ -1141,6 +1342,7 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
+      machine: machine(),
       runGitImpl: () => {
         throw failure;
       },
@@ -1166,6 +1368,7 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
+      machine: machine(),
       runGitImpl: (root, args) => {
         if (
           args.length === 4 &&
@@ -1892,6 +2095,59 @@ describe('FollowUpTests', () => {
     );
   });
 
+  test('test_server_release_record_survives_update_refresh', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const serverRecord =
+      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16\n';
+    const toml = ROUTING_TOML + serverRecord;
+    writeText(join(ctx.project, '.agents/memory/config.toml'), toml);
+    writeText(
+      join(ctx.project, '.agents/memory/config.md'),
+      generatedRouting(toml),
+    );
+    const document = plan();
+    assert.equal(
+      document.status,
+      'ready',
+      JSON.stringify(document.stops ?? document.owner_questions),
+    );
+    assert.ok(
+      !document.install.edits.some(
+        (edit) => edit.path === '.agents/memory/config.toml',
+      ),
+      JSON.stringify(document.install.edits),
+    );
+    const setup = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('setup_memory'),
+    );
+    assert.ok(setup, 'expected a setup_memory follow-up');
+    const runPlanned = (command: string) => {
+      const words = command.split(' ');
+      assert.equal(words[0], 'node');
+      return spawnSync(process.execPath, words.slice(1), {
+        cwd: ctx.project,
+        encoding: 'utf8',
+        env: ENV,
+      });
+    };
+    const installResult = runPlanned(document.install.command);
+    assert.equal(installResult.status, 0, installResult.stderr);
+    const setupResult = runPlanned(setup.commands[0]);
+    assert.equal(setupResult.status, 0, setupResult.stderr);
+    assert.equal(
+      readFileSync(join(ctx.project, '.agents/memory/config.toml'), 'utf8'),
+      toml,
+    );
+    assert.match(
+      readFileSync(join(ctx.project, '.agents/memory/config.md'), 'utf8'),
+      /agent-workflows:memory-server-release/,
+    );
+    const checkResult = runPlanned(setup.commands[1]);
+    assert.equal(checkResult.status, 0, checkResult.stderr);
+  });
+
   test('test_recorded_claude_auto_memory_optin_is_noted', () => {
     // A consumer whose reviewed routing records [claude]
     // auto_memory = "off" replays the opt-in through the ordinary
@@ -1967,7 +2223,7 @@ describe('FollowUpTests', () => {
       return spawnSync(process.execPath, words.slice(1), {
         cwd: ctx.project,
         encoding: 'utf8',
-        env: ENV,
+        env: dispatcherEnv(),
       });
     };
     const installResult = runPlanned(document.install.command);
@@ -2069,7 +2325,7 @@ describe('FollowUpTests', () => {
       return spawnSync(process.execPath, words.slice(1), {
         cwd: ctx.project,
         encoding: 'utf8',
-        env: ENV,
+        env: dispatcherEnv(),
       });
     };
     const installResult = runPlanned(document.install.command);
@@ -3091,6 +3347,11 @@ describe('FollowUpTests', () => {
     const none = plan();
     assert.equal(none.t3.choice, null);
     assert.match(updatePlan.renderText(none), /t3: no recorded choice/);
+    assert.ok(
+      !none.follow_ups.some((entry) =>
+        entry.commands[0].includes('--registration-evidence'),
+      ),
+    );
     writeT3Config({ routing_source: null });
     const enabled = plan();
     assert.equal(enabled.t3.choice, 'enabled');
@@ -3101,6 +3362,40 @@ describe('FollowUpTests', () => {
     const declined = plan();
     assert.equal(declined.t3.choice, 'declined');
     assert.match(updatePlan.renderText(declined), /t3: declined/);
+    assert.ok(
+      !declined.follow_ups.some((entry) =>
+        entry.commands[0].includes('--registration-evidence'),
+      ),
+    );
+  });
+
+  test('test_t3_enabled_adds_registration_confirmation_followup', () => {
+    writeT3Config({ routing_source: null });
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    const registration = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('--registration-evidence'),
+    );
+    assert.ok(registration, 'expected a registration follow-up');
+    assert.deepEqual(registration.commands, [
+      'node .agent-workflows/bin/agent-workflows.ts t3_readiness' +
+        ' --project . --check --registration-evidence' +
+        ' "${TMPDIR:-/tmp}/captured-t3-actions.json"',
+    ]);
+    assert.equal(registration.when, 'after the owner commits the pin');
+    assert.ok(
+      registration.reason.includes('capture the project') &&
+        registration.reason.includes('effective action list') &&
+        registration.reason.includes('outside the checkout') &&
+        registration.reason.includes('delete the evidence file afterwards') &&
+        registration.reason.includes('edit the existing action') &&
+        registration.reason.includes('Import from t3.json'),
+      registration.reason,
+    );
+    assert.match(
+      updatePlan.renderText(document),
+      /--registration-evidence "\$\{TMPDIR:-\/tmp\}\/captured-t3-actions\.json"/,
+    );
   });
 
   test('test_t3_enabled_and_memory_enabled_adds_routing_source_check', () => {
@@ -3119,6 +3414,7 @@ describe('FollowUpTests', () => {
     const kinds = followUpKinds(document);
     assert.deepEqual(kinds, [
       'setup_memory',
+      't3_readiness',
       't3_readiness',
       'memory_preflight',
     ]);
@@ -3720,7 +4016,82 @@ describe('DispatcherTests', () => {
     );
     assert.equal(dirty.status, 3);
     assert.match(dirty.stdout, /stop \[dirty\]/);
+    assert.match(dirty.stdout, /^mcp findings: 0 to review, 0 unknown \(this machine only\)$/m);
     unlinkSync(join(ctx.source, 'dirty.txt'));
+  });
+
+  test('test_git_findings_print_before_stops_and_keep_exit_unchanged', () => {
+    buildFixture({ dispatcher: true });
+    makeConsumerBehindUpstream();
+    writeText(join(ctx.source, 'dirty.txt'), 'x\n');
+    const result = runDispatcher(
+      join(ctx.source, 'bin/agent-workflows.ts'),
+      ['update', 'plan', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(result.status, 3);
+    assert.match(result.stdout, /^git findings: 1 to review$/m);
+    const section = result.stdout.indexOf('Git findings:');
+    const stop = result.stdout.indexOf('stop [');
+    assert.ok(section >= 0, result.stdout);
+    assert.ok(stop >= 0, result.stdout);
+    assert.ok(section < stop, result.stdout);
+
+    const json = runDispatcher(
+      join(ctx.source, 'bin/agent-workflows.ts'),
+      ['update', 'plan', '--project', '.', '--json'],
+      ctx.project,
+    );
+    assert.equal(json.status, 3);
+    const document = JSON.parse(json.stdout) as updatePlan.PlanDocument;
+    assert.equal(document.git.branch.state, 'behind');
+    assert.equal(document.git.branch.behind, 1);
+    assert.equal(document.git.finding_count, 1);
+  });
+
+  test('test_pinned_dispatcher_reports_mcp_findings_without_changing_exit', () => {
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const endpoint = 'https://memory.example.test/mcp';
+    writeText(
+      join(ctx.project, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: { basic_memory: { type: 'http', url: endpoint } },
+      }),
+    );
+    writeText(
+      join(machineHome(), '.claude/settings.json'),
+      JSON.stringify({ enabledMcpjsonServers: ['basic_memory'] }),
+    );
+    const run = (...flags: string[]) => {
+      const result = runDispatcher(
+        join(ctx.source, 'bin/agent-workflows.ts'),
+        ['update', 'plan', '--project', '.', ...flags],
+        ctx.project,
+      );
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, '');
+      assert.ok(!result.stdout.includes(endpoint));
+      return result.stdout;
+    };
+
+    const parsed = JSON.parse(run('--json')) as updatePlan.PlanDocument;
+    assert.equal(parsed.status, 'ready');
+    assert.equal(parsed.mcp.finding_count, 1);
+    assert.ok(parsed.mcp.manifest.notice?.includes('configure-mcp'));
+    assert.deepEqual(parsed.mcp.memory.harnesses, [
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        status: 'registered',
+        reason: 'enabled entry `basic_memory` in project scope',
+      },
+    ]);
+
+    const text = run();
+    assert.match(text, /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m);
+    assert.match(text, /^MCP findings \(this machine only\):$/m);
+    assert.match(text, /Claude Code: registered/);
   });
 
   test('test_pinned_dispatcher_self_referential_link_exits_3', () => {

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -15,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as mc from '../scripts/mcp_configure.ts';
+import { discoverMcpRegistrations } from '../scripts/mcp_discover.ts';
 import * as t3 from '../scripts/mcp_t3.ts';
 import { jsonDumps } from '../scripts/memory_connections.ts';
 import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
@@ -105,6 +107,27 @@ function inventory(registrations: unknown[] = []): Record<string, unknown> {
   return { registrations };
 }
 
+function antigravityDiscoveryInventory(content: string | null) {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-t3-discovery-'));
+  const root = join(dir, 'project');
+  const home = join(dir, 'home');
+  const xdg = join(dir, 'xdg');
+  const pathDir = join(dir, 'bin');
+  for (const path of [root, home, xdg, pathDir]) {
+    mkdirSync(path, { recursive: true });
+  }
+  if (content !== null) {
+    const config = join(home, '.gemini', 'antigravity', 'mcp_config.json');
+    mkdirSync(dirname(config), { recursive: true });
+    writeFileSync(config, content);
+  }
+  return discoverMcpRegistrations({
+    root,
+    home,
+    env: { HOME: home, XDG_CONFIG_HOME: xdg, PATH: pathDir },
+  });
+}
+
 function assessT3(
   state: Record<string, unknown>,
   inv: unknown = inventory(),
@@ -125,6 +148,14 @@ function resultFor(report: unknown, service: string): unknown {
     if (get(entry, 'service') === service) return entry;
   }
   assert.fail(`no t3 result for ${service}`);
+}
+
+function collisionMessage(result: unknown): string {
+  const diagnostic = (get(result, 'diagnostics') as string[]).find((text) =>
+    text.includes('collides with checkout client registration evidence'),
+  );
+  assert.ok(diagnostic, 'missing collision diagnostic');
+  return diagnostic;
 }
 
 function serviceOf(id: string): unknown {
@@ -206,6 +237,17 @@ test('test_machine_path_stdio_command_is_redacted_in_plan_view', () => {
   assert.deepEqual(missing.prerequisites, [
     'stdio executable from command_ref does not resolve on this machine',
   ]);
+});
+
+test('test_host_like_single_token_stdio_command_ref_is_redacted_in_plan_view', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  machine.executables = ['cmd-host.local'];
+  (machine.local_config_refs as Record<string, unknown>).LINT_MCP_COMMAND =
+    { command: ['cmd-host.local'] };
+  const translation = t3.translateT3(serviceOf('local-lint') as never, machine as never);
+  assert.equal(get(translation.redactedEntry, 'command'), '<command_ref:LINT_MCP_COMMAND>');
+  assert.deepEqual(get(translation.redactedEntry, 'args'), []);
+  assert.ok(!strings(translation.redactedEntry).some((text) => text.includes('cmd-host.local')));
 });
 
 // --- Input validation: no guessing ---------------------------------------
@@ -364,6 +406,70 @@ test('test_exact_name_checkout_registration_is_collision_evidence', () => {
   const evidence = get(result, 'collision_evidence') as unknown[];
   assert.equal(evidence.length, 1);
   assert.equal(get(evidence[0], 'kind'), 'exact-name');
+  assert.equal(
+    collisionMessage(result),
+    "T3 registration 'docs' collides with checkout client registration evidence; " +
+      'exact equivalence must be proven explicitly. Inside a T3 session, when both entries are enabled: ' +
+      "claude (project): T3's entry answers.",
+  );
+});
+
+test('test_opencode_collision_message_names_both_entries_and_plain_name_owner', () => {
+  const inv = inventory([
+    { name: 'docs', client: 'opencode', scope: 'project', inspection: 'ok' },
+  ]);
+  const report = assessT3(t3State(PROJECT), inv);
+  const result = resultFor(report, 'docs-api');
+  assert.equal(get(result, 'state'), 'conflict');
+  assert.equal(
+    collisionMessage(result),
+    "T3 registration 'docs' collides with checkout client registration evidence; " +
+      'exact equivalence must be proven explicitly. Inside a T3 session, when both entries are enabled: ' +
+      "opencode (project): both entries stay, the plain name is the project file's " +
+      "entry, and T3's copy is t3u-<hash>-<name>.",
+  );
+});
+
+test('test_codex_exact_name_collision_message_says_t3_answers', () => {
+  const inv = inventory([
+    { name: 'docs', client: 'codex', scope: 'project', inspection: 'ok' },
+  ]);
+  const result = resultFor(assessT3(t3State(PROJECT), inv), 'docs-api');
+  assert.equal(get(result, 'state'), 'conflict');
+  assert.match(collisionMessage(result), /: codex \(project\): T3's entry answers\.$/);
+});
+
+test('test_checkout_local_collision_message_marks_project_file_result_untested', () => {
+  const inv = inventory([
+    { name: 'docs', client: 'claude', scope: 'checkout-local', inspection: 'ok' },
+  ]);
+  const report = assessT3(t3State(PROJECT), inv);
+  const result = resultFor(report, 'docs-api');
+  assert.equal(get(result, 'state'), 'conflict');
+  assert.equal(
+    collisionMessage(result),
+    "T3 registration 'docs' collides with checkout client registration evidence; " +
+      'exact equivalence must be proven explicitly. Inside a T3 session, when both entries are enabled: ' +
+      'claude (checkout-local): the effect is untested outside project files.',
+  );
+});
+
+test('test_multi_client_collision_message_names_each_effect', () => {
+  const inv = inventory([
+    { name: 'docs', client: 'claude', scope: 'project', inspection: 'ok' },
+    { name: 'docs', client: 'antigravity', scope: 'project', inspection: 'ok' },
+  ]);
+  const report = assessT3(t3State(PROJECT), inv);
+  const result = resultFor(report, 'docs-api');
+  assert.equal(get(result, 'state'), 'conflict');
+  const message = collisionMessage(result);
+  assert.ok(message.includes("claude (project): T3's entry answers"));
+  assert.ok(
+    message.includes(
+      "antigravity (project): both entries stay, the plain name is the project file's " +
+        "entry, and T3's copy is <name>_<hash>",
+    ),
+  );
 });
 
 test('test_codex_hyphen_underscore_alias_is_collision_evidence', () => {
@@ -379,9 +485,16 @@ test('test_codex_hyphen_underscore_alias_is_collision_evidence', () => {
     t3Inventory: inv,
   });
   const result = resultFor(report, 'issue-tracker');
+  assert.equal(get(result, 'state'), 'conflict');
   const evidence = get(result, 'collision_evidence') as unknown[];
   assert.equal(evidence.length, 1);
   assert.equal(get(evidence[0], 'kind'), 'codex-hyphen-underscore-alias');
+  assert.equal(
+    collisionMessage(result),
+    "T3 registration 'issue-tracker' collides with checkout client registration evidence; " +
+      'exact equivalence must be proven explicitly. Inside a T3 session, when both entries are enabled: ' +
+      'codex (project): the effect is untested for a hyphen/underscore alias.',
+  );
   // Claude registrations are exact-name only; underscore aliases do not apply.
   const claudeOnly = mc.assess(PROJECT, {
     machine: structuredClone(MACHINE),
@@ -410,6 +523,74 @@ test('test_unreliable_inventory_forces_conflict_and_is_named', () => {
       text.includes('unreadable or unknown-inspection'),
     ),
   );
+});
+
+test('test_empty_antigravity_user_file_gives_the_same_t3_actions_as_no_file', () => {
+  const absent = antigravityDiscoveryInventory(null);
+  const empty = antigravityDiscoveryInventory('');
+  const source = empty.sources.find(
+    (candidate) =>
+      candidate.client === 'antigravity' &&
+      candidate.scope === 'user' &&
+      candidate.path === '~/.gemini/antigravity/mcp_config.json',
+  );
+  assert.equal(source?.inspection, 'ok');
+  assert.ok(
+    source?.diagnostics.includes(
+      'configuration file is empty; treating it as zero registrations',
+    ),
+  );
+  assert.equal(empty.registrations.length, 0);
+
+  const selections = ['basic-memory', 'issue-tracker'];
+  const withoutFile = buildT3(selections, {}, { inventory: absent });
+  const withEmptyFile = buildT3(selections, {}, { inventory: empty });
+  assert.equal(
+    jsonDumps(get(withEmptyFile, 'actions')),
+    jsonDumps(get(withoutFile, 'actions')),
+  );
+});
+
+test('test_malformed_antigravity_file_blocks_and_names_client_and_redacted_path', () => {
+  const inv = antigravityDiscoveryInventory('{truncated');
+  const source = inv.sources.find(
+    (candidate) => candidate.client === 'antigravity' && candidate.scope === 'user',
+  );
+  assert.equal(source?.inspection, 'unknown-inspection');
+
+  const plan = buildT3(['basic-memory'], {}, { inventory: inv });
+  assert.equal(get(actionFor(plan, 'basic-memory'), 'action'), 'conflict-needs-resolution');
+  const inventoryMetadata = get(get(plan, 't3'), 'inventory');
+  assert.deepEqual(get(inventoryMetadata, 'diagnostics'), [
+    'inventory antigravity user source at ~/.gemini/antigravity/mcp_config.json ' +
+      'is unreadable or unknown-inspection',
+  ]);
+});
+
+test('test_inventory_source_diagnostics_never_echo_untrusted_paths_or_values', () => {
+  const rawPath = '/definitely/not/a/redacted/source.json';
+  const untrusted = t3.validateT3Inventory({
+    registrations: [],
+    sources: [{
+      id: 'source-1',
+      client: 'antigravity',
+      path: rawPath,
+      inspection: 'unknown-inspection',
+    }],
+  });
+  assert.deepEqual(untrusted.unreliable, [
+    'inventory antigravity source with a missing or untrusted path is ' +
+      'unreadable or unknown-inspection',
+  ]);
+  assert.ok(!untrusted.unreliable[0].includes(rawPath));
+
+  const missing = t3.validateT3Inventory({
+    registrations: [],
+    sources: [{ inspection: 'unknown-inspection' }],
+  });
+  assert.deepEqual(missing.unreliable, [
+    'inventory source at index 0 is unreadable or unknown-inspection',
+  ]);
 });
 
 // --- Digests and identity ----------------------------------------------------
@@ -555,6 +736,40 @@ test('test_redacted_capture_enforces_boolean_enabled_http_scheme_and_command_sha
   assert.ok(!serialized.includes('--unsafe'));
 });
 
+test('test_bare_host_whitespace_and_ip_commands_are_redacted_in_t3_entries', () => {
+  for (const command of [
+    'mcp-proxy --host cmd-leak.local',
+    'cmd-host.local',
+    '127.0.0.1',
+    'priv-host.example.test',
+  ]) {
+    const redacted = t3.redactedT3Entry({ command, args: [] });
+    assert.equal(get(redacted, 'command'), '<redacted-command>');
+    assert.ok(!jsonDumps(redacted).includes(command));
+  }
+  for (const command of ['lint-mcp', 'private-tool', 'python3.12', 'run.sh']) {
+    assert.equal(get(t3.redactedT3Entry({ command, args: [] }), 'command'), command);
+  }
+});
+
+test('test_missing_unsafe_stdio_executable_prerequisite_does_not_echo_host', () => {
+  const service = {
+    layer: 'personal',
+    connection: { type: 'stdio', command: ['cmd-host.local'] },
+    credential_refs: [],
+  };
+  const translation = t3.translateT3(service as never, {
+    env: [],
+    executables: [],
+    local_config_refs: {},
+  } as never);
+  assert.deepEqual(translation.prerequisites, [
+    'personal stdio executable does not resolve on this machine',
+  ]);
+  assert.ok(!strings(translation.redactedEntry).some((text) => text.includes('cmd-host.local')));
+  assert.ok(!translation.prerequisites.some((text) => text.includes('cmd-host.local')));
+});
+
 test('test_stdio_argv_is_redacted_in_plan_even_when_executable_is_bare', () => {
   const plan = buildT3(['local-lint']);
   const action = actionFor(plan, 'local-lint');
@@ -564,6 +779,81 @@ test('test_stdio_argv_is_redacted_in_plan_even_when_executable_is_bare', () => {
   const serialized = jsonDumps(plan);
   assert.ok(!serialized.includes('--stdio'));
   assert.ok(!serialized.includes('lint-mcp'));
+});
+
+
+test('test_schemeless_local_config_ref_scheme_is_redacted_in_t3_check_and_plan', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  set(
+    get(get(machine, 'local_config_refs'), 'machine-local memory profile'),
+    'endpoint',
+    'ref-host.example.test:8443/mcp',
+  );
+  const state = t3State(PROJECT);
+  const report = mc.assess(PROJECT, {
+    machine,
+    mapping: { 'basic-memory': { t3: 'memory' } },
+    clients: ['t3'],
+    t3State: state,
+    t3Inventory: inventory(),
+  });
+  const checkResult = resultFor(report, 'basic-memory');
+  assert.ok(
+    (get(checkResult, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('endpoint scheme <redacted>'),
+    ),
+  );
+  assert.ok(!jsonDumps(report).includes('ref-host.example.test'));
+
+  const plan = buildT3(['basic-memory'], {}, { machine: machine as typeof MACHINE });
+  const act = actionFor(plan, 'basic-memory');
+  assert.equal(get(act, 'action'), 'unsupported');
+  assert.ok(
+    (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('endpoint scheme <redacted>'),
+    ),
+  );
+  assert.ok(!jsonDumps(plan).includes('ref-host.example.test'));
+});
+
+test('test_credential_like_nonflag_uses_position_in_t3_check_and_plan', () => {
+  const machine = structuredClone(MACHINE) as Record<string, unknown>;
+  set(get(machine, 'local_config_refs'), 'LINT_MCP_COMMAND', {
+    command: [
+      'lint-mcp',
+      '--auth-server:https://ref-host.example.test/x',
+      '--stdio',
+    ],
+  });
+  const state = t3State(PROJECT);
+  const report = mc.assess(PROJECT, {
+    machine,
+    mapping: { 'local-lint': { t3: 'lint' } },
+    clients: ['t3'],
+    t3State: state,
+    t3Inventory: inventory(),
+  });
+  const checkResult = resultFor(report, 'local-lint');
+  assert.ok(
+    (get(checkResult, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('command argument at position 1 looks credential-bearing'),
+    ),
+  );
+  const checkSerialized = jsonDumps(report);
+  assert.ok(!checkSerialized.includes('ref-host.example.test'));
+  assert.ok(!checkSerialized.includes('--auth-server:https://'));
+
+  const plan = buildT3(['local-lint'], {}, { machine: machine as typeof MACHINE });
+  const act = actionFor(plan, 'local-lint');
+  assert.equal(get(act, 'action'), 'unsupported');
+  assert.ok(
+    (get(act, 'diagnostics') as string[]).some((diagnostic) =>
+      diagnostic.includes('command argument at position 1 looks credential-bearing'),
+    ),
+  );
+  const planSerialized = jsonDumps(plan);
+  assert.ok(!planSerialized.includes('ref-host.example.test'));
+  assert.ok(!planSerialized.includes('--auth-server:https://'));
 });
 
 // --- Recovery verification ----------------------------------------------------

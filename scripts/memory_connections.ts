@@ -40,6 +40,12 @@ import {
 } from './vendor/smol-toml/index.js';
 import { atomicWrite } from './lib/atomic.ts';
 import { runGit } from './lib/git.ts';
+import {
+  CLAUDE_MAIN_LOCAL_SETTINGS,
+  CLAUDE_WORKTREE_LOCAL_SETTINGS,
+  claudeMainLocalSettingsRoot,
+  claudeProjectRecordRoot,
+} from './lib/claude_worktree.ts';
 import { pyJson } from './lib/pyjson.ts';
 import {
   jsonLoadsError,
@@ -2153,29 +2159,33 @@ export function parseJsonc(text: string): unknown {
 // --- Shadowing and prerequisites ---------------------------------------------------
 
 /**
- * Accessible Claude settings files: (path, scope, applies_untrusted).
+ * Accessible Claude settings files: (path, scope).
  *
- * Approvals recorded in committed project settings are ignored until the
- * workspace is trusted, so a cloned repository cannot approve its own
- * servers; user, local-untracked and managed sources apply regardless.
- * Runtime-only sources (`--settings`, `--setting-sources`, permission
- * modes) cannot be inspected and are documented as a limitation.
+ * A linked worktree has two local files outside Windows: the main checkout's
+ * file first, then the worktree's own. Claude Code 2.1.207 and later wait for
+ * trust before applying approvals from `.claude/settings.local.json`;
+ * `claudeApproval` owns that approval rule. Rejections never wait for trust.
+ * Runtime-only sources (`--settings`, `--setting-sources`, permission modes)
+ * cannot be inspected and are documented as a limitation.
  */
 export function claudeSettingsLayers(
   root: string,
   home: string,
-): [string, string, boolean][] {
+): [string, string][] {
   const configDir = process.env.CLAUDE_CONFIG_DIR || join(home, '.claude');
-  const [tracked] = gitConnectionState(root, CLAUDE_LOCAL_SETTINGS);
+  const worktreeRoot = resolvePath(root);
+  const mainRoot = claudeMainLocalSettingsRoot(root);
+  const localLayers: [string, string][] = mainRoot === null
+    ? [[join(worktreeRoot, CLAUDE_LOCAL_SETTINGS), CLAUDE_LOCAL_SETTINGS]]
+    : [
+        [join(mainRoot, CLAUDE_LOCAL_SETTINGS), CLAUDE_MAIN_LOCAL_SETTINGS],
+        [join(worktreeRoot, CLAUDE_LOCAL_SETTINGS), CLAUDE_WORKTREE_LOCAL_SETTINGS],
+      ];
   return [
-    [join(configDir, 'settings.json'), '~/.claude/settings.json', true],
-    [CLAUDE_MANAGED_SETTINGS, CLAUDE_MANAGED_SETTINGS, true],
-    [
-      join(root, CLAUDE_LOCAL_SETTINGS),
-      CLAUDE_LOCAL_SETTINGS,
-      !tracked,
-    ],
-    [join(root, '.claude/settings.json'), '.claude/settings.json', false],
+    [join(configDir, 'settings.json'), '~/.claude/settings.json'],
+    [CLAUDE_MANAGED_SETTINGS, CLAUDE_MANAGED_SETTINGS],
+    ...localLayers,
+    [join(root, '.claude/settings.json'), '.claude/settings.json'],
   ];
 }
 
@@ -2183,7 +2193,8 @@ export function claudeSettingsLayers(
 //
 // The settings key and its layers are documented in the Claude Code
 // settings reference; precedence is managed > `--settings` > local >
-// committed project > user, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
+// committed project > user. In a linked worktree the main checkout's local
+// file outranks the worktree's own local file. `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
 // overrides the key for a session in either direction.
 
 /** Edit the target member in a previously validated JSON object. */
@@ -2324,14 +2335,15 @@ export interface ClaudeAutoMemoryReport {
   /** The `autoMemoryEnabled` equivalent of a documented env value. */
   envValue: boolean | undefined;
   envUnrecognized: boolean;
-  /** managed, local, committed project and user, highest precedence first. */
+  /** Managed, local, committed project and user, highest precedence first. */
   layers: ClaudeAutoMemoryLayer[];
 }
 
 /**
  * Inspect `autoMemoryEnabled` across the accessible Claude settings
  * layers plus the session env var, in documented precedence order —
- * managed > local > committed project > user — with the env override
+ * managed > main local > worktree local > committed project > user in a
+ * linked worktree — with the env override
  * evaluated above them all. Reuses `claudeSettingsLayers` for the layer
  * discovery; `--settings` and `--setting-sources` stay runtime-only and
  * uninspectable (reported by `claudeAutoMemoryWarnings`).
@@ -2343,9 +2355,11 @@ export function inspectClaudeAutoMemory(
   const homeDir = home ?? homedir();
   const precedence = new Map<string, number>([
     [CLAUDE_MANAGED_SETTINGS, 0],
+    [CLAUDE_MAIN_LOCAL_SETTINGS, 1],
     [CLAUDE_LOCAL_SETTINGS, 1],
-    ['.claude/settings.json', 2],
-    ['~/.claude/settings.json', 3],
+    [CLAUDE_WORKTREE_LOCAL_SETTINGS, 2],
+    ['.claude/settings.json', 3],
+    ['~/.claude/settings.json', 4],
   ]);
   const layers: ClaudeAutoMemoryLayer[] = [];
   for (const [path, scope] of claudeSettingsLayers(root, homeDir)) {
@@ -2417,6 +2431,10 @@ export function claudeAutoMemoryWarnings(
   optedIn: boolean,
 ): string[] {
   const warnings: string[] = [];
+  const mainLocal = report.layers.find(
+    (layer) => layer.scope === CLAUDE_MAIN_LOCAL_SETTINGS,
+  );
+  const mainKeepsItOn = mainLocal?.status === 'set' && mainLocal.value !== false;
   if (!optedIn && claudeAutoMemoryEffective(report) !== false) {
     const effective =
       report.envValue !== undefined ||
@@ -2426,11 +2444,15 @@ export function claudeAutoMemoryWarnings(
     warnings.push(
       'Claude Code auto memory is on for this checkout' +
         ` (\`autoMemoryEnabled\` is ${effective}); it competes with the` +
-        ' configured Basic Memory routing. To turn it off for this' +
-        ' checkout only, opt in with' +
-        ' `setup_memory --project . --claude-skills' +
-        ' --claude-auto-memory off` — recorded in' +
-        ' .agents/memory/config.toml. The interactive /memory toggle' +
+        ' configured Basic Memory routing. ' +
+        (mainKeepsItOn
+          ? `To turn it off, change ${CLAUDE_MAIN_LOCAL_SETTINGS}: its` +
+            " value overrides the worktree's"
+          : 'To turn it off for this checkout only, opt in with' +
+            ' `setup_memory --project . --claude-skills' +
+            ' --claude-auto-memory off` — recorded in' +
+            ' .agents/memory/config.toml') +
+        '. The interactive /memory toggle' +
         ' writes ~/.claude/settings.json and disables it in every' +
         ' project',
     );
@@ -2445,8 +2467,7 @@ export function claudeAutoMemoryWarnings(
     warnings.push(
       `${CLAUDE_AUTO_MEMORY_ENV}=${pyRepr(report.envRaw ?? '')} keeps` +
         ' auto memory enabled for sessions in this environment; it' +
-        ` overrides \`autoMemoryEnabled: false\` in` +
-        ` ${CLAUDE_LOCAL_SETTINGS}`,
+        ' overrides `autoMemoryEnabled: false` in the local settings files',
     );
   } else if (report.envValue === false) {
     warnings.push(
@@ -2462,24 +2483,68 @@ export function claudeAutoMemoryWarnings(
     if (managed.status === 'unreadable') {
       warnings.push(
         `managed settings (${managed.scope}) cannot be inspected; a` +
-          ' managed `autoMemoryEnabled` value overrides' +
-          ` ${CLAUDE_LOCAL_SETTINGS}`,
+          ' managed `autoMemoryEnabled` value overrides the local settings files',
       );
     } else if (managed.status === 'set') {
       warnings.push(
         `managed settings (${managed.scope}) sets \`autoMemoryEnabled\`` +
-          ` to ${pyRepr(managed.value)}; it overrides` +
-          ` ${CLAUDE_LOCAL_SETTINGS}` +
+          ` to ${pyRepr(managed.value)}; it overrides the local settings files` +
           (managed.value === true ? ' — auto memory stays enabled' : ''),
       );
     }
   }
+  const worktreeLocal = report.layers.find(
+    (layer) => layer.scope === CLAUDE_WORKTREE_LOCAL_SETTINGS,
+  );
+  if (mainLocal?.status === 'unreadable') {
+    warnings.push(
+      `${CLAUDE_MAIN_LOCAL_SETTINGS} cannot be read; an` +
+        ' `autoMemoryEnabled` value there overrides the worktree\'s',
+    );
+  } else if (
+    mainLocal?.status === 'set' &&
+    ((optedIn && mainKeepsItOn) ||
+      (worktreeLocal?.status === 'set' &&
+        !pyEq(mainLocal.value, worktreeLocal.value)))
+  ) {
+    warnings.push(
+      `${CLAUDE_MAIN_LOCAL_SETTINGS} sets \`autoMemoryEnabled\` to` +
+        ` ${pyRepr(mainLocal.value)}; it overrides` +
+        ` ${CLAUDE_WORKTREE_LOCAL_SETTINGS}`,
+    );
+  }
   warnings.push(
     'runtime-only sources (`--settings`, `--setting-sources`) can set' +
-      ` \`autoMemoryEnabled\` above ${CLAUDE_LOCAL_SETTINGS} and cannot` +
+      ' `autoMemoryEnabled` above the local settings files and cannot' +
       ' be inspected',
   );
   return warnings;
+}
+
+/**
+ * Claude's effective project record and the trust evidence for a checkout.
+ * Local entries and recorded choices come only from the record Claude uses;
+ * workspace trust may be recorded under either the main checkout or the
+ * worktree path.
+ */
+function claudeRecordState(
+  root: string,
+  data: unknown,
+): { record: Dict; trusted: boolean } {
+  const projects = isDict(data) ? dictGet(data, 'projects') : undefined;
+  if (!isDict(projects)) return { record: {}, trusted: false };
+  const found = dictGet(projects, claudeProjectRecordRoot(root));
+  const record: Dict = isDict(found) ? found : {};
+  const worktreeKeys = [...new Set([resolvePath(root), resolve(root)])];
+  const trusted = [
+    record,
+    ...worktreeKeys.map((key) => dictGet(projects, key)),
+  ].some(
+    (candidate) =>
+      isDict(candidate) &&
+      dictGet(candidate, 'hasTrustDialogAccepted') === true,
+  );
+  return { record, trusted };
 }
 
 /** Local-scope shadowing, user-scope duplicates and approval state. */
@@ -2492,7 +2557,6 @@ function claudeShadowing(
   const failures: string[] = [];
   const warnings: string[] = [];
   const path = join(home, '.claude.json');
-  let record: Dict = new Map<string, unknown>();
   let data: unknown = null;
   if (isFile(path)) {
     try {
@@ -2505,16 +2569,14 @@ function claudeShadowing(
           ' user-scope shadowing unverified',
       );
     }
-    if (isDict(data)) {
-      const projects = dictGetOr(data, 'projects', {});
-      const found = isDict(projects) ? dictGetOr(projects, root, {}) : {};
-      record = isDict(found) ? found : new Map<string, unknown>();
-    } else if (data !== null && data !== undefined) {
+    if (!isDict(data) && data !== null && data !== undefined) {
       warnings.push(
         '~/.claude.json has an unexpected shape;' + ' shadowing unverified',
       );
     }
   }
+  const recordState = claudeRecordState(root, data);
+  const record = recordState.record;
   const servers = dictGetOr(record, 'mcpServers', {});
   const entry = isDict(servers) ? dictGet(servers, name) : undefined;
   if (isDict(entry)) {
@@ -2567,7 +2629,14 @@ function claudeShadowing(
       );
     }
   }
-  const [status, detail] = claudeApproval(root, name, home, record, warnings);
+  const [status, detail] = claudeApproval(
+    root,
+    name,
+    home,
+    record,
+    warnings,
+    recordState.trusted,
+  );
   if (status === 'disabled') {
     failures.push(
       `Claude Code records \`${name}\` in disabledMcpjsonServers` +
@@ -2577,10 +2646,10 @@ function claudeShadowing(
     );
   } else if (status === 'committed') {
     warnings.push(
-      `Claude Code approval for \`${name}\` is recorded only in committed` +
-        ` settings (${detail}), which apply once this workspace is` +
-        ' trusted; verify the effective approval in a session (see' +
-        ' docs/claude.md)',
+      `Claude Code approval for \`${name}\` is recorded only in settings` +
+        ` that wait for workspace trust (${detail}); it applies once this` +
+        ' workspace is trusted; verify the effective approval in a session' +
+        ' (see docs/claude.md)',
     );
   } else if (status === 'pending') {
     warnings.push(
@@ -2600,13 +2669,13 @@ function claudeShadowing(
  * Recorded approval state for a project .mcp.json server.
  *
  * Returns ('disabled' | 'approved' | 'committed' | 'pending', detail).
- * A `disabledMcpjsonServers` entry in any settings file rejects the server
- * in every permission mode. Approvals count from the sources that apply
- * without workspace trust — user and managed settings, an untracked
- * `.claude/settings.local.json`, `--settings` (not inspectable here) and the
- * recorded interactive choice in `~/.claude.json` — and from committed
- * project settings only once the workspace is trusted ('committed' reports
- * that caveat instead of counting as approval).
+ * A `disabledMcpjsonServers` entry rejects the server straight away in every
+ * permission mode, wherever it is recorded. In a linked worktree either local
+ * file can approve after trust, and a rejection in either wins. Only user and
+ * managed approvals count without trust (`--settings` is not inspectable
+ * here). Approvals in local settings (since Claude Code 2.1.207), committed
+ * project settings and the `~/.claude.json` record wait for it; 'committed'
+ * reports that caveat instead of counting as approval.
  */
 function claudeApproval(
   root: string,
@@ -2614,15 +2683,12 @@ function claudeApproval(
   home: string,
   record: Dict,
   warnings: string[],
+  trusted: boolean,
 ): [string, string] {
   const disabled: string[] = [];
-  const committedDisabled: string[] = [];
   const enabled: string[] = [];
-  const committed: string[] = [];
-  for (const [path, scope, appliesUntrusted] of claudeSettingsLayers(
-    root,
-    home,
-  )) {
+  const trustGated: string[] = [];
+  for (const [path, scope] of claudeSettingsLayers(root, home)) {
     if (!isFile(path)) continue;
     let data: unknown;
     try {
@@ -2635,14 +2701,17 @@ function claudeApproval(
     if (!isDict(data)) continue;
     const denied = dictGetOr(data, 'disabledMcpjsonServers', []);
     if (Array.isArray(denied) && pyContains(denied, name)) {
-      (appliesUntrusted ? disabled : committedDisabled).push(scope);
+      disabled.push(scope);
     }
     const granted = dictGetOr(data, 'enabledMcpjsonServers', []);
     if (
       (Array.isArray(granted) && pyContains(granted, name)) ||
       dictGet(data, 'enableAllProjectMcpServers') === true
     ) {
-      (appliesUntrusted ? enabled : committed).push(scope);
+      const appliesBeforeTrust =
+        scope === '~/.claude/settings.json' ||
+        scope === CLAUDE_MANAGED_SETTINGS;
+      (appliesBeforeTrust ? enabled : trustGated).push(scope);
     }
   }
   let recorded = dictGetOr(record, 'disabledMcpjsonServers', []);
@@ -2651,26 +2720,47 @@ function claudeApproval(
   }
   recorded = dictGetOr(record, 'enabledMcpjsonServers', []);
   if (Array.isArray(recorded) && pyContains(recorded, name)) {
-    enabled.push('~/.claude.json project record');
-  }
-  const trusted = dictGet(record, 'hasTrustDialogAccepted') === true;
-  if (committedDisabled.length && !trusted) {
-    warnings.push(
-      `Claude Code records \`${name}\` in disabledMcpjsonServers in` +
-        ` committed settings (${committedDisabled.join(', ')}); it takes` +
-        ' effect once this workspace is trusted and then rejects the' +
-        ' generated entry in every permission mode — reconcile it now' +
-        ' (see docs/claude.md)',
-    );
+    trustGated.push('~/.claude.json project record');
   }
   if (trusted) {
-    disabled.push(...committedDisabled);
-    enabled.push(...committed);
+    enabled.push(...trustGated);
   }
   if (disabled.length) return ['disabled', disabled.join(', ')];
   if (enabled.length) return ['approved', enabled.join(', ')];
-  if (committed.length) return ['committed', committed.join(', ')];
+  if (trustGated.length) return ['committed', trustGated.join(', ')];
   return ['pending', ''];
+}
+
+/**
+ * Whether Claude Code would load an entry, for read-only reports: 'off' when
+ * `/mcp` switched the server off for this checkout, otherwise 'approved' or,
+ * for a project `.mcp.json` entry, `claudeApproval`'s state. 'unverified'
+ * means a file that decides this could not be read.
+ *
+ * Claude Code 2.1.207's local-settings trust rule is shared with
+ * `claudeApproval`; this function adds no extra case of its own.
+ */
+export function claudeEntryState(
+  root: string,
+  name: string,
+  home: string,
+  projectEntry: boolean,
+): string {
+  const path = join(home, '.claude.json');
+  let data: unknown = null;
+  try {
+    if (isFile(path)) data = jsonLoads(readText(path));
+  } catch {
+    return 'unverified';
+  }
+  const { record, trusted } = claudeRecordState(root, data);
+  const off = dictGet(record, 'disabledMcpServers');
+  if (Array.isArray(off) && pyContains(off, name)) return 'off';
+  if (!projectEntry) return 'approved';
+  const warnings: string[] = [];
+  const [status] = claudeApproval(root, name, home, record, warnings, trusted);
+  if (warnings.length) return 'unverified';
+  return status;
 }
 
 /**
@@ -3049,6 +3139,87 @@ export function shadowReport(
 
 // --- Routing-source propagation (T3 worktrees) -------------------------------------
 
+/** `git diff --quiet` compatibility wrapper used by the drift checks. */
+function gitDiffClean(root: string, args: string[]): boolean {
+  const result = runGit(root, args);
+  return result.status === 0;
+}
+
+/**
+ * Index flags that make `git diff` unable to see working-tree drift.
+ * `git ls-files -v` lowercases the marker for assume-unchanged and uses
+ * `S` for skip-worktree (`s` when both are set).
+ */
+function hiddenDriftFlag(root: string, relativeName: string): string | null {
+  const result = runGit(root, ['ls-files', '-v', '-z', '--', relativeName]);
+  if (result.status !== 0) {
+    throw new ValueError(
+      result.stderr.trim() || `git ls-files failed for ${relativeName}`,
+    );
+  }
+  const entry = result.stdout.split('\0')[0];
+  if (!entry) return null;
+  const marker = entry[0];
+  if (marker === 'h') return 'assume-unchanged';
+  if (marker === 'S') return 'skip-worktree';
+  if (marker === 's') return 'assume-unchanged and skip-worktree';
+  return null;
+}
+
+/** Whether the tracked generated routing itself propagates with null source. */
+function generatedRoutingDrift(root: string): string | null {
+  const name = '.agents/memory/config.md';
+  if (!isFile(join(root, name))) {
+    return `the generated routing ${name} is missing and memory.routing_source is null`;
+  }
+  if (
+    runGit(root, ['check-ignore', '-q', '--no-index', '--', name])
+      .status === 0
+  ) {
+    return `the generated routing ${name} is ignored and memory.routing_source is null`;
+  }
+  if (runGit(root, ['cat-file', '-e', `HEAD:${name}`]).status !== 0) {
+    return `the generated routing ${name} is not committed in HEAD`;
+  }
+  const hidden = hiddenDriftFlag(root, name);
+  if (hidden !== null) {
+    return `the generated routing ${name} is marked ${hidden}; these ` +
+      'index flags can hide working-tree drift from git diff — clear or ' +
+      'review the flag before relying on a null memory.routing_source';
+  }
+  if (
+    !gitDiffClean(root, ['diff', '--quiet', '--', name]) ||
+    !gitDiffClean(root, ['diff', '--cached', '--quiet', 'HEAD', '--', name])
+  ) {
+    return `${name} differs from HEAD; review and commit it before creating worktrees`;
+  }
+  return null;
+}
+
+/** Whether the T3 manifest explicitly relies on the generated routing file. */
+export function nullRoutingSource(root: string): boolean {
+  try {
+    const data = jsonLoads(readText(join(root, T3_CONFIG)));
+    if (!isDict(data) || dictGet(data, 'choice') !== 'enabled') return false;
+    const memory = dictGet(data, 'memory');
+    return isDict(memory) && dictGet(memory, 'routing_source') === null;
+  } catch {
+    return false;
+  }
+}
+
+function routingSourceRemedy(root: string, reconcile: string): string {
+  if (nullRoutingSource(root)) {
+    return (
+      'make .agents/memory/config.md unignored, committed in HEAD and' +
+      ' clean; alternatively declare a reviewed non-secret' +
+      ' memory.routing_source, then repair that explicit source from the' +
+      ` consumer root: \`${reconcile}\``
+    );
+  }
+  return `repair from the consumer root: \`${reconcile}\``;
+}
+
 /**
  * Describe drift between the tracked routing source and generated routing.
  *
@@ -3072,6 +3243,9 @@ export function routingSourceDrift(root: string): string | null {
   } catch (error) {
     if (!isValueOrOSError(error)) throw error;
     return 'the T3 configuration is unreadable or invalid JSON';
+  }
+  if (sourceName === null) {
+    return nullRoutingSource(root) ? generatedRoutingDrift(root) : null;
   }
   if (typeof sourceName !== 'string' || !sourceName) return null;
   if (isAbsolute(sourceName) || sourceName.split('/').includes('..')) {
@@ -3111,6 +3285,13 @@ export function routingSourceWarning(
 ): string | null {
   const drift = routingSourceDrift(root);
   if (drift === null) return null;
+  if (nullRoutingSource(root)) {
+    return (
+      `Routing-source drift: ${drift}. Fresh worktrees would restore` +
+      ' missing or stale routing and silently lose the connection opt-in;' +
+      ` ${routingSourceRemedy(root, reconcile)}`
+    );
+  }
   return (
     `Routing-source drift: ${drift}. Fresh worktrees would restore stale` +
     ' routing and silently lose the connection opt-in. Repair from the' +
@@ -3352,12 +3533,15 @@ export function checkConnections(
   );
   const sourceDrift = routingSourceDrift(root);
   if (sourceDrift) {
+    const remedy = nullRoutingSource(root)
+      ? `${routingSourceRemedy(root, reconcileCommand)}`
+      : `repair from the consumer root: \`${reconcileCommand}\`, review its` +
+        ' diff, then commit the routing source and .gitignore before' +
+        ' creating worktrees';
     allFailures.push(
       `Routing-source drift: ${sourceDrift}; fresh worktrees would` +
-        ' restore stale routing and silently lose the connection opt-in.' +
-        ` Repair from the consumer root: \`${reconcileCommand}\`, review its diff,` +
-        ' then commit the routing source and .gitignore before creating' +
-        ' worktrees',
+        ' restore missing or stale routing and silently lose the connection' +
+        ` opt-in; ${remedy}`,
     );
   }
   if (allFailures.length || prerequisites.length) {

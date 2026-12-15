@@ -478,7 +478,12 @@ test('checkout apply redacts private endpoints, resolves them only with --machin
   const settings = readFileSync(join(root, '.claude/settings.local.json'), 'utf8');
   assert.ok(settings.includes('mcp__unrelated'));
   assert.ok(settings.includes('synthetic-status'));
-  assert.ok(settings.includes('mcp__memory'));
+  assert.deepEqual(
+    (JSON.parse(settings) as { enabledMcpjsonServers?: unknown })
+      .enabledMcpjsonServers,
+    ['memory'],
+  );
+  assert.ok(!settings.includes('mcp__memory'));
 
   const refreshed = readFileSync(planPath, 'utf8');
   assert.ok(refreshed.includes(`<local_config_ref:${LOCAL_REF}>`));

@@ -110,11 +110,35 @@ refuses conflicting/customized assets. It does not rewrite the consumer's
 `AGENTS.md`; missing or customized managed pointers require normal reviewed setup.
 
 Memory-disabled consumers need neither memory files nor MCP access. For enabled
-memory, an existing `.agents/memory/config.md` is preserved. To restore an ignored
-missing file, explicitly set `memory.routing_source` to a reviewed non-secret
-file relative to the consumer root, available in a fresh checkout. This source
-contains routing instructions, never credentials or client connection settings.
-The destination must match its declared source if both exist. Symlink sources,
+memory, an existing `.agents/memory/config.md` is preserved. There are two
+reviewed propagation models. In the default model the memory directory is
+ignored: `memory.routing_source` names a reviewed non-secret file relative to
+the consumer root, available in a fresh checkout, and the helper restores the
+ignored generated file from that tracked copy. This source contains routing
+instructions, never credentials or client connection settings. The destination
+must match its declared source if both exist.
+
+In the shared-routing model the memory configuration is intentionally unignored
+(`setup_memory --share-config` or a reviewed ignore edit) and
+`.agents/memory/config.md` itself is tracked. Then `memory.routing_source` may
+stay `null`: the generated file is already present in every fresh worktree.
+That null form is valid only while the file is unignored, committed in `HEAD`,
+clean in both the index and the working tree, and current. "Current" means the
+byte-exact output of the current reviewed `.agents/memory/config.toml`; the
+main checkout's `--check-routing-source` applies the same missing, stale and
+customized generated-routing classifications as memory setup. A fresh worktree
+can lack the reviewed input, so preparation cannot recompute the output there:
+it verifies the tracked copy's Git state and treats the committed bytes as the
+routing the worktree receives. Validate currency in the main checkout before
+creating worktrees.
+
+An ignored, untracked, merely staged, missing or dirty generated file fails the
+null-source check even when some bytes are present; an ignore rule matching a
+tracked file is still a failure because the propagation setup was not the
+reviewed shared-routing state. The remedy is to restore/refresh routing in the
+main checkout, make the generated file unignored, commit it cleanly, or instead
+declare a reviewed non-secret `memory.routing_source` explicitly. The reconcile
+command never declares or repairs a null source implicitly. Symlink sources,
 destinations and parent paths are refused. Other memory artifacts and client
 settings remain consumer-owned; declare and prepare those separately when needed.
 A local routing check does not establish runtime MCP connectivity.
@@ -139,25 +163,31 @@ conflict or shadowing. Codex inherits the main checkout's path trust for a
 linked worktree through the common Git directory; only an explicit
 `[projects."<worktree>"]` trust level overrides that fallback.
 
-The opt-in selection reaches a worktree only through the tracked routing
-source, so after enabling or changing `[connection]` reconcile and commit
-that source — plus `.gitignore`, which carries the generated connection
+The opt-in selection reaches a worktree only through tracked routing —
+either the explicit tracked routing source or, in the shared-routing null
+model, the tracked generated file itself — so after enabling or changing
+`[connection]` reconcile and commit the explicit source or refresh and commit
+the generated file, plus `.gitignore`, which carries the generated connection
 ignore entries — **before** creating worktrees:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . --reconcile-routing-source
 ```
 
-A stale tracked source restores routing that predates the opt-in; the
-worktree command detects the leftover ignore entries and fails with this
-reconcile route rather than silently reporting no selection — the
-`setup_memory.ts` repair does not apply there because `config.toml` is
-git-ignored and absent in a worktree.
+A stale tracked source or tracked generated file restores routing that
+predates the opt-in; the worktree command detects the leftover ignore entries
+and fails with the routing repair route rather than silently reporting no
+selection. In the default ignored-input model the `setup_memory.ts` repair
+does not apply there because `config.toml` is git-ignored and absent in a
+worktree.
 
 The declared source is a tracked copy of the generated
-`.agents/memory/config.md`; keep it byte-identical. When migrations retire or
-rename routing artifacts, the recorded path drifts and every fresh worktree
-fails preparation. Check and repair it explicitly:
+`.agents/memory/config.md`; keep it byte-identical. With a null source the
+generated file is the tracked copy, so `--reconcile-routing-source` does not
+apply: refresh it with memory setup and commit it yourself, or declare an
+explicit source first. When migrations retire or rename routing artifacts,
+the recorded path drifts and every fresh worktree fails preparation. Check
+and repair an explicit source explicitly:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . --check-routing-source
@@ -170,10 +200,12 @@ before checking or repairing; a pin-state refusal leaves this verification
 pending and is not a routing-drift verdict.
 
 
-The check is read-only: it reports a missing or mismatched recorded source —
-or a recorded path that cannot hold the tracked copy — with the exact repair
-command, and the `setup_memory.ts` remedy when the generated routing itself
-is absent or stale. The repair writes the named file with the exact bytes of
+The check is read-only. For an explicit source it reports a missing or
+mismatched recorded source — or a recorded path that cannot hold the tracked
+copy — with the exact repair command. For a null source it reports the
+generated file's ignore/tracking/cleanliness problem and still applies the
+`setup_memory.ts` remedy when that generated routing is absent, stale or
+customized. The explicit-source repair writes the named file with the exact bytes of
 the current generated routing and repoints `memory.routing_source` to
 `.agents/memory-routing.md` only when the recorded path cannot hold the
 tracked copy: the generated destination, the reviewed `config.toml` input,
@@ -278,6 +310,73 @@ GUI-imported and hand-created actions their own ID derived from the action
 name, so the effective action's ID can differ from the `id` in `t3.json`;
 that is expected, not drift.
 
+### Offline registration evidence
+
+`t3_readiness --check` deliberately separates local readiness from T3
+registration. Without evidence it exits 0 when the local prerequisites pass,
+prints `Local readiness: ready`, then a prominent
+`WARNING: T3 action registration: unverified` with the next step. That warning
+is not a registration pass. Registration verification is offline: the helper
+never calls T3 and never reads T3's private storage. Capture the project's
+effective action list with T3 tools, save it as a JSON file outside the
+checkout, pass that file, and delete it afterwards because captured commands
+can be private:
+
+```bash
+node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . \
+  --check --registration-evidence "${TMPDIR:-/tmp}/captured-t3-actions.json"
+```
+
+The evidence shape is exactly a top-level JSON array of action objects. Every
+object must carry nonempty string `name` and `command` fields. Other captured
+fields are allowed; `runOnWorktreeCreate` is used for the creation-order
+warning described below, while unrelated fields are ignored. The evidence must
+be a regular file of at most 1 MiB (a symlink to a regular file is accepted).
+The file can contain unrelated project actions. For example:
+
+```json
+[
+  {
+    "id": "agent-workflows-checkout",
+    "name": "Agent workflows checkout readiness",
+    "command": "node .agent-workflows-t3.mjs",
+    "runOnWorktreeCreate": true,
+    "async": false
+  }
+]
+```
+
+Matching never uses `id`, because GUI import derives its own ID. Leading and
+trailing whitespace is ignored. A command match means the captured command is
+the expected effective command, or it runs the current launcher either directly
+(`node .agent-workflows-t3.mjs` or `node ./.agent-workflows-t3.mjs`) or as the
+first step of a `&&` composition. A current command match proves the effective
+registration even when the captured name differs. When the name also matches
+case-insensitively, the report says it matched by name and command.
+
+A case-insensitive name match with a non-retired command that is not recognized
+as running the readiness launcher is still reported as registered by name and
+exits 0, but with a warning that the captured command needs review; the helper
+never prints that command. The managed name on the retired Python launcher is
+stale. Because T3 hides an import candidate whose name already exists, the
+remedy is to edit the existing action's command in T3 project settings, or to
+remove that action and then import. A retired launcher command with no matching
+name is stale too, while evidence with neither a matching name nor a matching
+command is missing; those cases fail as `T3 action registration: missing` and
+name the import step (**Actions → Import scripts → Import from t3.json**).
+
+When the captured entries include `runOnWorktreeCreate`, T3 runs only the first
+action with that field set to true. If the matched readiness action is not that
+first action, registration stays `registered` but the report warns that new
+worktrees will not run it. When no captured entry carries the field, the report
+says nothing about creation order.
+
+Malformed or excessively deep JSON, an unreadable or non-regular file, a file
+over the size limit, a non-array document or an entry missing a nonempty string
+`name`/`command` is an input error beginning `Invalid registration evidence:`.
+It is never evidence of either registration or absence.
+`--registration-evidence` is valid only with `--check`.
+
 Before claiming delivery, verify these separate milestones on an authorized
 disposable/pilot project:
 
@@ -294,17 +393,19 @@ node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . --check
 node .agent-workflows-t3.mjs --check
 ```
 
-The helper checks all declared prerequisites and generated definitions; the
-standalone launcher's `--check` checks only its bootstrap/base/pin prerequisites.
-Neither initializes, restores, rewrites, registers or executes setup. For an
-explicit local preparation run, invoke `node .agent-workflows-t3.mjs`.
+The helper checks all declared prerequisites and generated definitions, then
+reports the registration verdict described above; the standalone launcher's
+`--check` checks only its bootstrap/base/pin prerequisites. Neither initializes,
+restores, rewrites, registers or executes setup. For an explicit local
+preparation run, invoke `node .agent-workflows-t3.mjs`.
 
 Troubleshoot the exact failure: review a wrong base, unavailable pin or transport;
 restore a missing managed pointer through normal setup; preserve customized
 routing/actions for a reviewed decision. Missing-source and routing-conflict
 readiness failures name `memory.routing_source` in `.agent-workflows-t3.json`
-and cite the reconcile repair (or `setup_memory.ts` when the generated
-routing itself is absent). `install.ts` and `setup_memory.ts`
+and cite the reconcile repair for an explicit source, the tracking remedy for
+a null source, or `setup_memory.ts` when the generated routing itself is
+absent or stale. `install.ts` and `setup_memory.ts`
 check failures identify the specific missing, stale, customized or conflicting
 artifact and print either a deterministic repair command or the reviewed input
 required. Existing consumers use this procedure

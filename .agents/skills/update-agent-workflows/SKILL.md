@@ -11,7 +11,9 @@ docs, the current library's setup instructions, and [the update procedure](refer
 Use its [provider discovery and selection guidance](references/provider-selection.md)
 when an update mentions an execution harness or provider.
 Use the consumer's check guidance to resolve exact required commands, context
-and scope. Preserve local work, recorded capability choices, routing and
+and scope. When a repository-wide formatter is configured, give the owner the
+[files it should skip](../../../docs/consumer-checks.md#files-a-formatter-should-skip);
+never edit its configuration. Preserve local work, recorded capability choices, routing and
 overrides. A pin update
 does not authorize editing shared-library source or another project.
 
@@ -33,10 +35,15 @@ them. Run the plan before changing anything and again after adopting the
 target, so the destination revision's rules decide the flags. Show the owner
 the exact planned pin and installation edits for review; accepting them
 approves the refresh and — unless the owner asks to keep it local-only — its
-scoped commit. The existing
-`install`, `setup_memory`, `t3_readiness` and `memory_preflight` commands
-remain the writes; run the ones the plan names only after the owner has
-accepted the plan.
+scoped commit. Present the plan's
+Git findings and [MCP findings](../../../docs/mcp-discovery.md#update-plan-advisory) with it,
+even when there are none; they never block the update or authorize a repair.
+The existing `install`, `setup_memory`, `t3_readiness` and
+`memory_preflight` commands remain the writes; run the ones the plan names
+only after the owner has accepted the plan. `memory_preflight` uses the
+server release recorded in the project's routing, or an owner-confirmed
+`--server-release`. Never take the release from the MCP handshake and never
+guess it.
 
 What stays with you and the owner, never the command: choosing the target
 (an agreed reviewed revision, a tag resolved to its SHA, or an explicit
@@ -64,7 +71,11 @@ and guided interactive flow in [delivery profiles](../../../docs/delivery-profil
 T3 Code worktree setup is an independent opt-in; a routine refresh never
 changes its recorded choice. For a separately requested enablement, use the
 [T3 Code worktree setup guide](../../../docs/t3-checkout-readiness.md); it
-does not require changing the pin.
+does not require changing the pin. For a T3-enabled consumer, the plan's
+registration follow-up is part of verification: capture the effective action
+list as documented outside the checkout, check it with
+`--registration-evidence`, and delete the evidence file afterwards. A bare
+`--check` warning means registration is unverified, never confirmed.
 
 Approval of the exact target and planned changes carries the routine update
 through landing: the refresh, a scoped local commit of the gitlink and its

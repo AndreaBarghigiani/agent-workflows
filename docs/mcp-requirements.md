@@ -131,7 +131,9 @@ credential names and endpoints differ.
 ## Inventory comparison and manifest adoption
 
 `configure-mcp check` compares the declaration with the redacted
-[`mcp-discover`](mcp-discovery.md) inventory in both directions. Declared
+[`mcp-discover`](mcp-discovery.md) inventory in both directions. Its inspected
+client entries follow the same endpoint-host redaction, except that a URL
+already declared in the tracked manifest may be named. Declared
 services keep the existing per-client readiness states. Checkout-affecting
 registrations — project files and Claude checkout-specific entries — with no
 confirmed mapping to a manifest service are reported with state `undeclared`.
@@ -145,16 +147,28 @@ declaration-to-registration match. Unknown or unsupported registration shapes
 remain unknown and cannot be adopted silently.
 
 For a missing or existing manifest, `configure-mcp` can propose new services
-from confirmed checkout registration identities. An owner-approved shareable
-HTTPS endpoint goes into `connection.url` so the next checkout can use it
-directly. A remote entry with no approved URL stays pending unless the owner
-explicitly selects a machine-local reference. Stdio registrations use a
-machine-local `command_ref` name. Authentication methods and credential
-environment-variable names can be recorded separately from credential values.
-Requiredness,
-purpose, workflow applicability and verification text are owner-reviewed
-manifest declarations; conservative defaults are shown in the diff and may be
-overridden in the per-entry decision input.
+from confirmed checkout registration identities. The default service ID is the
+normalized registration name, lowercase with separators folded to `-`; it has
+no client prefix, scope suffix or numeric disambiguator. The same registration
+name in Claude, Codex, OpenCode and Antigravity therefore produces the same
+portable service ID. A decision may instead supply an explicit `id` matching
+`^[a-z][a-z0-9-]*$`; invalid values are refused before preview generation or
+any write. Every adoption preview candidate reports its effective `service_id`.
+The generated default `purpose` names the registration but not the client:
+`MCP service registered as <name> in this project.`
+
+An owner-approved shareable HTTPS endpoint goes into `connection.url` so the
+next checkout can use it directly. A remote entry with no approved URL stays
+pending unless the owner explicitly selects a machine-local reference. That
+machine-local remote reference is `<service-id>-endpoint`, derived from the
+effective service ID. It is never a `discovered-endpoint-N` key copied from a
+discovery report, so it does not depend on the order or number of registrations
+inventoried on one machine. Stdio registrations use a machine-local
+`command_ref` name. Authentication methods and credential environment-variable
+names can be recorded separately from credential values. Requiredness, purpose,
+workflow applicability and verification text are owner-reviewed manifest
+declarations; conservative defaults are shown in the diff and may be overridden
+in the per-entry decision input.
 
 A generated `guidance` reference uses the client setup documentation shipped
 with the toolkit, preferring `.agent-workflows/docs/<client>.md` in an installed
@@ -178,7 +192,31 @@ Adoption is bounded:
    only `mcp-selections.json` outside the checkout.
 
 Adoption only appends services. A differing URL for an existing service is
-reported as a conflict and the approved entry is preserved.
+reported as a conflict and the approved entry is preserved. Existing services
+are recognized by the effective ID. Without an explicit override, recognition
+also covers the raw registration name and the v0.4.0 `<client>-<derived-id>`
+form for any supported client, preventing a duplicate when a consumer already
+has a client-prefixed entry. With an explicit `id`, only that exact ID matches.
+
+When two adopted registrations resolve to the same effective service ID, every
+colliding adoption stays pending with `service: null`; neither is written. The
+owner must either adopt one registration and map the other client registration
+through `--mapping`, or give the services distinct `id` values. Unadopted
+candidates remain ordinary proposals.
+
+Manifests written by v0.4.0 are not rewritten automatically. To hand-correct a
+v0.4.0 entry in a consumer project, remove the `<client>-` prefix from its `id`
+and update the service-ID keys in `--mapping` and in each machine descriptor's
+`registrations` to match the new `id`. For a remote machine-local entry,
+replace `discovered-endpoint-N` in `local_config_ref` with
+`<service-id>-endpoint` and rename the matching `local_config_refs` key in each
+machine's descriptor from `discovered-endpoint-N` to `<service-id>-endpoint`.
+For a stdio entry, `command_ref` can stay as it is; if renamed to
+`MCP_COMMAND_<ID>`, rename the matching environment variable or
+machine-descriptor key (`local_config_refs` / `env`) in the same edit.
+Optionally remove the client name from `purpose`. Review the result as a
+consumer-owned manifest edit; adoption then recognizes the corrected portable
+entry.
 
 ## Precedence and conflicts
 

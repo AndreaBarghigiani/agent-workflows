@@ -69,6 +69,8 @@ mcp_server = "basic_memory"
 `;
 const CONNECTIONS =
   '[connection]\nclients = ["claude", "codex", "opencode"]\n';
+const SERVER_RECORD =
+  '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16\n';
 const PREVIOUS_MEMORY_BLOCK =
   '<!-- agent-workflows:memory:start -->\n' +
   '## Development memory\n\n' +
@@ -263,7 +265,7 @@ class Consumer {
   private env = new EnvPatch();
 
   constructor(cleanup: (fn: () => void) => void) {
-    this.temp = mkdtempSync(join(tmpdir(), 'setup-memory-'));
+    this.temp = realpathSync(mkdtempSync(join(tmpdir(), 'setup-memory-')));
     this.root = join(this.temp, 'consumer');
     mkdirSync(this.root, { recursive: true });
     execFileSync('git', ['init', '-q', this.root]);
@@ -389,6 +391,44 @@ function enable(
   if (clients.includes('codex')) consumer.trust();
   apply(consumer, { portable: CONN_CONFIG + selected });
 }
+
+test('test_declined_t3_choice_does_not_trigger_null_source_memory_drift', withConsumer((c) => {
+  enable(c, ['claude']);
+  writeText(
+    join(c.root, '.agent-workflows-t3.json'),
+    JSON.stringify({ choice: 'declined', memory: { routing_source: null } }),
+  );
+  cpSync(join(ROOT, 'scripts'), join(c.source, 'scripts'), {
+    recursive: true,
+  });
+  cpSync(join(ROOT, 'bin'), join(c.source, 'bin'), { recursive: true });
+  const commands = [
+    [join(c.source, 'scripts/setup_memory.ts'), '--project', c.root, '--check'],
+    [
+      join(c.source, 'scripts/setup_memory_connections.ts'),
+      '--project',
+      c.root,
+      '--check',
+      '--profile',
+      c.profile,
+    ],
+  ];
+  for (const command of commands) {
+    const result = spawnSync(process.execPath, command, {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        XDG_CONFIG_HOME: c.xdg,
+        CODEX_HOME: c.codexHome,
+      },
+    });
+    assert.equal(
+      result.status,
+      0,
+      `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+    );
+  }
+}));
 
 // --- SetupTests -------------------------------------------------------------
 
@@ -1206,6 +1246,149 @@ test('test_instruction_upgrade_waits_for_full_install_preflight', withConsumer((
   assertTreeEqual(snapshot(c.root), before);
 }));
 
+test('test_no_server_record_keeps_generated_instructions_byte_identical', withConsumer((c) => {
+  apply(c, { portable: CONN_CONFIG });
+  assert.equal(
+    readText(join(c.root, '.agents/memory/config.md')),
+    readText(join(ROOT, 'tests/fixtures/native-memory-v2-current-config.md')),
+  );
+}));
+
+test('test_server_record_is_generated_into_instructions_and_checked', withConsumer((c) => {
+  apply(c, { portable: CONFIG + SERVER_RECORD });
+  assert.equal(
+    readText(join(c.root, '.agents/memory/config.toml')),
+    CONFIG + SERVER_RECORD,
+  );
+  const generated = readText(join(c.root, '.agents/memory/config.md'));
+  assert.match(generated, /Recorded Basic Memory server release: `1\.0\.0`/);
+  assert.match(generated, /confirmed on\s+2026-11-16/);
+  assert.match(
+    generated,
+    /The version in the MCP handshake is not the Basic Memory release\./,
+  );
+  assert.match(
+    generated,
+    /agent-workflows:memory-server-release: \{"release":"1\.0\.0","confirmed_on":"2026-11-16"\}/,
+  );
+  for (const result of [apply(c), apply(c, { check: true })]) {
+    assert.deepEqual(result['server'], {
+      release: '1.0.0',
+      confirmed_on: '2026-11-16',
+    });
+  }
+  assert.equal(readText(join(c.root, '.agents/memory/config.md')), generated);
+}));
+
+test('test_combined_routing_changes_are_stale_and_edits_stay_customized', withConsumer((c) => {
+  const target = join(c.root, '.agents/memory/config.toml');
+  const instructions = join(c.root, '.agents/memory/config.md');
+  const servers = ['', SERVER_RECORD, SERVER_RECORD.replace('1.0.0', '1.0.1')];
+  const connections = [
+    '',
+    '[connection]\nclients = ["claude"]\n',
+    '[connection]\nclients = ["claude", "codex"]\n',
+  ];
+  const variants = servers.flatMap((server) =>
+    connections.flatMap((connection) =>
+      ['basic_memory', 'other_memory'].map(
+        (name) =>
+          CONFIG.replace(
+            /^mcp_server = .*$/m,
+            `mcp_server = "${name}"`,
+          ) + connection + server,
+      ),
+    ),
+  );
+  mkdirSync(dirname(target), { recursive: true });
+  for (const before of variants) {
+    writeText(target, before);
+    const [generated] = setup.expected_instructions(c.root);
+    for (const after of variants) {
+      writeText(target, after);
+      writeText(instructions, generated);
+      assert.equal(
+        setup.expected_instructions(c.root)[1],
+        before === after ? 'current' : 'stale',
+        `${before}\n=>\n${after}`,
+      );
+      writeText(
+        instructions,
+        generated.replace('"confirmed_on":"2026', '"confirmed_on":"x'),
+      );
+      if (before.includes('[server]')) {
+        assert.equal(setup.expected_instructions(c.root)[1], 'customized');
+      }
+      writeText(instructions, generated + 'Owner note.\n');
+      assert.equal(setup.expected_instructions(c.root)[1], 'customized');
+    }
+  }
+}));
+
+test('test_server_record_add_change_and_remove_are_stale_not_customized', withConsumer((c) => {
+  apply(c, { portable: CONN_CONFIG });
+  const target = join(c.root, '.agents/memory/config.toml');
+  const instructions = join(c.root, '.agents/memory/config.md');
+  writeText(target, CONN_CONFIG + SERVER_RECORD);
+  assert.equal(setup.expected_instructions(c.root)[1], 'stale');
+  throwsRegex(() => apply(c, { check: true }), /Stale generated instructions/);
+  apply(c);
+  assert.match(readText(instructions), /server release: `1\.0\.0`/);
+
+  writeText(target, CONN_CONFIG + SERVER_RECORD.replace('1.0.0', '1.0.1'));
+  assert.equal(setup.expected_instructions(c.root)[1], 'stale');
+  apply(c);
+  assert.match(readText(instructions), /server release: `1\.0\.1`/);
+
+  writeText(target, CONN_CONFIG);
+  assert.equal(setup.expected_instructions(c.root)[1], 'stale');
+  apply(c);
+  assert.equal(
+    readText(instructions),
+    readText(join(ROOT, 'tests/fixtures/native-memory-v2-current-config.md')),
+  );
+  apply(c, { check: true });
+}));
+
+test('test_invalid_server_record_is_rejected_before_setup_writes', withConsumer((c) => {
+  apply(c, { portable: CONFIG });
+  writeText(
+    join(c.root, '.agents/memory/config.toml'),
+    CONFIG + '[server]\nrelease = "1.0.0"\n',
+  );
+  const before = snapshot(c.root);
+  throwsRegex(() => apply(c), /server\.confirmed_on/);
+  assertTreeEqual(snapshot(c.root), before);
+  writeText(
+    join(c.root, '.agents/memory/config.toml'),
+    CONFIG + '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-02-30\n',
+  );
+  const invalidDate = snapshot(c.root);
+  throwsRegex(() => apply(c), /config\.toml: .*invalid date/);
+  assertTreeEqual(snapshot(c.root), invalidDate);
+}));
+
+test('test_portable_input_preserves_release_recorded_in_generated_routing', withConsumer((c) => {
+  apply(c, { portable: CONFIG + SERVER_RECORD });
+  const generated = readText(join(c.root, '.agents/memory/config.md'));
+  unlinkSync(join(c.root, '.agents/memory/config.toml'));
+  const restored = apply(c, { portable: CONFIG });
+  assert.match(
+    (restored['warnings'] as string[]).join(' '),
+    /restored release 1\.0\.0 \(confirmed on 2026-11-16\)/,
+  );
+  assert.equal(
+    readText(join(c.root, '.agents/memory/config.toml')),
+    CONFIG + '\n' + SERVER_RECORD,
+  );
+  assert.equal(readText(join(c.root, '.agents/memory/config.md')), generated);
+  assert.deepEqual(
+    readdirSync(join(c.root, '.agents/memory')).sort(),
+    ['config.md', 'config.toml'],
+  );
+  apply(c, { check: true });
+}));
+
 // --- ConnectionTests methods deferred from #113 --------------------------------
 // `tests/test_memory_connections.py` keeps these names; their assertions are
 // `setup_memory`/`run_connections` behaviour.
@@ -1225,7 +1408,8 @@ test('test_v050_connection_routing_is_stale_not_customized', withConsumer((c) =>
   enable(c);
   const instructions = join(c.root, '.agents/memory/config.md');
   const current = readText(instructions);
-  // The exact text v0.4.0 through v0.5.0 generated: the same paragraph
+  // The exact text that releases v0.4.0 through v0.5.0 of the earlier
+  // private repository generated: the same paragraph
   // naming the Python helper (#139).
   const python = current.replace(
     '`setup_memory_connections`',

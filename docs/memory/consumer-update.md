@@ -41,6 +41,8 @@ Record these and keep them with the update handoff:
 - the flags the installation uses (`--claude-skills`, `--codex-agents`,
   `--delivery-profiles`, `--share-config`);
 - the recorded memory choice in `.agent-workflows-capabilities.json`;
+- the reviewed server-release record in `.agents/memory/config.toml`, when
+  `[server]` is present, including its confirmation date;
 - whether `.agents/memory/config.md` is customized. `setup_memory.ts --check`
   reports it. Copy a customized file somewhere safe; it is usually ignored by
   Git, so Git cannot restore it.
@@ -55,7 +57,14 @@ Record these and keep them with the update handoff:
    refuses a customized file and keeps it; reconcile that file by hand.
 3. Install the upstream skills at the release matching the server, following
    [installing Basic Memory's skills](upstream-skills.md).
-4. Run the preflight with the server's release:
+4. Run the preflight. When the reviewed routing already records `[server]`,
+   omit the flag and let the record supply the release:
+
+   ```bash
+   node .agent-workflows/bin/agent-workflows.ts memory_preflight --project .
+   ```
+
+   Without a record, pass the owner-confirmed server release explicitly:
 
    ```bash
    node .agent-workflows/bin/agent-workflows.ts memory_preflight --project . --server-release 1.0.0
@@ -72,17 +81,18 @@ Record these and keep them with the update handoff:
 | `compatible` | 0 | `skills-lock.json` records all four skills at a release reviewed with that server |
 | `not applicable` | 0 | Memory is declined or no choice is recorded |
 | `incompatible` | 3 | Skills and server use different tool names, or the skills are mixed. Stop: memory calls would fail |
-| `unknown` | 4 | A skill is missing or has no recorded ref, no server release was given, or the skills ref or server release is not one of the reviewed ones. Stop and resolve it; unknown is not a pass |
+| `unknown` | 4 | A skill is missing or has no recorded ref, no server release was given or recorded, or the skills ref or server release is not one of the reviewed ones. Stop and resolve it; unknown is not a pass |
 
 Exit 1 is an error, such as an unreadable lock file, and is also a stop.
 
 The preflight reads local files only. It cannot discover the server's release,
-so read that on the service host and pass it in. It accepts only the exact
-pairs in the [compatibility contract](compatibility.md): a newer release, even
-a patch release, is `unknown` until it is reviewed and added there. It trusts
-what `skills-lock.json` records; it does not read the skill files, the
-`.claude/skills` links or any client's tool list. It describes the state after
-the update, so it does not replace the record taken before it.
+so read that on the service host, then
+[record it](configuration.md#recording-the-server-release) or pass it in. It
+accepts only the exact pairs in the [compatibility contract](compatibility.md):
+a newer release, even a patch release, is `unknown` until it is reviewed and
+added there. It trusts what `skills-lock.json` records; it does not read the
+skill files, the `.claude/skills` links or any client's tool list. It describes
+the state after the update, so it does not replace the record taken before it.
 
 ## After the files are right
 
@@ -102,6 +112,13 @@ reached, report memory as unverified, not as failed and not as working.
 ## Go back
 
 Use the commit recorded before the update.
+
+If `.agents/memory/config.toml` has a `[server]` table and the older pin
+doesn't support it (v0.4.0 and earlier don't), remove the table and run the
+current `setup_memory` before step 2. If it refuses customized instructions,
+continue: step 4 handles that file. The older helpers refuse both the table
+and the generated instructions that mention the release. Note the value, so the
+owner can record it again later.
 
 1. Remove the upstream skills:
 

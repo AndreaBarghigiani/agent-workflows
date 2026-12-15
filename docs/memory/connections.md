@@ -37,9 +37,10 @@ authorized procedure in the
   value, and an endpoint with embedded credentials (userinfo) is rejected.
 - **A selection that survives worktrees.** The reviewed client selection is
   embedded in the generated `.agents/memory/config.md` as a comment marker;
-  the T3 routing-source copy carries it to every worktree — as long as the
-  tracked routing source is reconciled and committed **after** opting in
-  (see [Keeping worktrees current](#keeping-worktrees-current)).
+  tracked routing carries it to every worktree — either the explicit T3
+  routing-source copy or, in the shared-routing null model, that generated
+  file itself — as long as the tracked routing is refreshed and committed
+  **after** opting in (see [Keeping worktrees current](#keeping-worktrees-current)).
 - **Ownership, not shape.** The helper records the entries it generated in a
   git-ignored `.agents/memory/connections.json` inside each checkout. Only a
   recorded entry is regenerated on a profile change; a hand-written or
@@ -54,7 +55,8 @@ authorized procedure in the
 - Clients keep their native precedence, so an existing local- or user-scope
   entry with the same name can shadow or duplicate the generated project
   entry. The check reports them — it never moves, overwrites or deletes
-  client configuration.
+  client configuration. In a T3 session, T3 can add a same-name entry too: see
+  [which one answers](../../.agents/skills/setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
 - Codex reads a project's `.codex/config.toml` only for trusted paths.
   Upstream resolves a linked worktree against the **main checkout's** trust
   entry through the common Git directory, so trusting the main checkout
@@ -106,9 +108,10 @@ authorized procedure in the
    ```
 
    `mcp_server` stays the connection name every rendered file uses. Devin and
-   Grok take no generated file (Devin inherits the T3 servers; Grok follows
-   the generic client steps until integrated), so they are not valid
-   `clients` values.
+   Grok take no generated file: this toolkit does not write Devin
+   configuration (a missing T3 registration leaves Devin's effective
+   connection unknown, not missing), and Grok follows the generic client
+   steps until integrated. They are not valid `clients` values.
 4. **Setup** from the consumer root:
 
    ```bash
@@ -123,11 +126,10 @@ authorized procedure in the
    tracked file's consumer-owned entry instead of writing it, and refuses a
    conflicting same-name entry.
 5. **Approvals, per client.** Claude Code approves a project `.mcp.json`
-   server through `enabledMcpjsonServers` or `enableAllProjectMcpServers` in
-   user, managed, or untracked local settings, or through a one-time
-   interactive prompt (recorded in `~/.claude.json`); committed
-   `.claude/settings.json` entries apply once the workspace is trusted, and
-   `disabledMcpjsonServers` anywhere rejects the entry outright.
+   server through a settings file or a one-time interactive prompt. Most
+   approvals count only once the workspace is trusted, and linked worktrees
+   share them with the main checkout: see
+   [which approvals count](../claude.md#review-the-connection-scope).
    Non-interactive `claude -p` and Agent SDK sessions with the projectSettings source enabled load project servers
    without the interactive prompt according to upstream; this is unverified
    here. Approval is warning-only: verify effective tools in both T3/SDK
@@ -190,12 +192,15 @@ setup action.
 
 ## Keeping worktrees current
 
-A worktree receives the connection selection only through the **tracked**
-routing source that T3 readiness restores from — the marker lives in the
-ignored generated `config.md`, and `config.toml`, the ownership record and
-the rendered client files are all ignored too. So after opting in (or
-changing the selection), reconcile and commit the tracked source **before**
-creating worktrees:
+A worktree receives the connection selection only through **tracked**
+routing. In the default ignored-memory model the marker lives in the ignored
+generated `config.md`, and T3 readiness restores it from the tracked explicit
+routing source; `config.toml`, the ownership record and the rendered client
+files are ignored too. In the shared-routing null model the generated
+`config.md` itself is tracked and already present. So after opting in (or
+changing the selection), refresh the generated routing, then reconcile and
+commit the explicit source or commit the generated file for a null source —
+in both cases together with `.gitignore` — **before** creating worktrees:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . --reconcile-routing-source
@@ -203,21 +208,28 @@ git add <routing-source-path> .gitignore
 git commit -m "sync memory routing source with connection opt-in"
 ```
 
+The reconcile command applies only to an explicit source. For
+`memory.routing_source: null`, run memory setup to refresh
+`.agents/memory/config.md`, review it, and commit that file instead; the
+null-source check requires it unignored, clean and current.
+
 Both helpers detect the drift and refuse to pass silently:
 
-- In the main checkout, render and `--check` compare the tracked routing
-  source to the current generated routing and report "routing-source
-  drift" with the reconcile command.
-- In a fresh worktree whose restored routing predates the opt-in, the
-  standalone command fails naming the reconcile route instead of reporting
-  "not configured": the committed `.gitignore` still carries the connection
-  ignore entries, which indicates a selection was previously recorded — even
-  though the ignored ownership record cannot travel there.
+- In the main checkout, render and `--check` compare tracked routing to the
+  current generated routing and report "routing-source drift" with the
+  remedy appropriate to an explicit or null source.
+- In a fresh worktree whose tracked routing predates the opt-in, the
+  standalone command fails naming the appropriate tracked-routing repair
+  instead of reporting "not configured": the committed `.gitignore` still
+  carries the connection ignore entries, which indicates a selection was
+  previously recorded — even though the ignored ownership record cannot
+  travel there.
 
-The reconcile route is the only repair for ignored connection files in a
-worktree, because `setup_memory.ts --project .` needs `config.toml`, which
-worktrees intentionally do not have. Fix the main checkout, commit, then
-rerun the worktree setup action (or the standalone command).
+The tracked-routing repair in the main checkout is the only repair for
+ignored connection files in a worktree when the reviewed input is absent,
+because `setup_memory.ts --project .` needs `config.toml`. Fix the main
+checkout, commit, then rerun the worktree setup action (or the standalone
+command).
 
 ## Client specifics
 
@@ -233,14 +245,16 @@ configuration.
 | Claude Code | `.mcp.json` | project | approval (settings or one-time prompt) | local > project > user (whole entry) |
 | Codex | `.codex/config.toml` `[mcp_servers.<name>]` | trusted project | path trust (main checkout covers worktrees; an explicit worktree trust level overrides) | field-level merge; project fields win |
 | OpenCode | `opencode.json` `mcp.servers.<name>` | project | — | `.opencode` directory configs override every direct file; then `opencode.jsonc`, `OPENCODE_CONFIG_CONTENT`, `/etc/opencode` and managed settings |
-| Devin | — | inherits the T3-configured servers | — | — |
+| Devin | — | no generated file; T3 ACP exposure is only one possible source, so a missing T3 registration means unknown | — | — |
 | Grok / others | — | generic client steps until integrated | — | — |
 
-Shadowing detection inspects `~/.claude.json` (this path's local scope and
-the user scope), the accessible Claude settings files
+Shadowing detection inspects `~/.claude.json` (the effective checkout
+record's local scope and the user scope), the accessible Claude settings files
 (`~/.claude/settings.json`, managed settings, `.claude/settings.local.json`
 and committed `.claude/settings.json` — `--settings`, `--setting-sources`
-and permission modes are runtime-only and documented here as uninspectable),
+and permission modes are runtime-only and documented here as uninspectable).
+In a linked worktree outside Windows, both the main checkout's and the
+worktree's local settings files are inspected. Detection also reads
 `$CODEX_HOME/config.toml` or `~/.codex/config.toml` (trust, including the
 main-checkout fallback for linked worktrees, and the user layer's
 field-level contributions), and these accessible OpenCode layers:

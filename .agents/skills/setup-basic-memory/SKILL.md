@@ -40,7 +40,11 @@ check the project's `skills-lock.json` for those four skills and the upstream
 ref they were installed from. Report each as installed, missing, or installed
 with no recorded ref. Compare the ref with the server's release when that
 release is known; report a mismatch as a stop, and an unknown release as
-unverified. Installing or replacing them runs an external installer and writes
+unverified. The owner can
+[record the release](../../../docs/memory/configuration.md#recording-the-server-release)
+in `.agents/memory/config.toml`. Never take it from the MCP handshake, which
+announces a different version, and never guess it.
+Installing or replacing the skills runs an external installer and writes
 project files, so do it only when the owner asks. Tool names and arguments come
 from the deployed tool schemas and differ between releases; see the
 [compatibility contract](../../../docs/memory/compatibility.md).

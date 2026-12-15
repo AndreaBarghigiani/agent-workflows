@@ -70,6 +70,21 @@ import {
   pruneCleanedOwnership,
 } from './memory_connections.ts';
 import {
+  buildMcpAdvisory,
+  renderMcpAdvisoryLines,
+  unavailableMcpAdvisory,
+  type McpAdvisory,
+  type McpAdvisoryInput,
+} from './lib/mcp_advisory.ts';
+export type { McpAdvisory, McpHarnessFinding } from './lib/mcp_advisory.ts';
+import {
+  buildGitAdvisory,
+  renderGitAdvisoryLines,
+  unavailableGitAdvisory,
+  type GitAdvisory,
+} from './lib/git_advisory.ts';
+export type { GitAdvisory } from './lib/git_advisory.ts';
+import {
   expected_instructions,
   setup_preflight,
 } from './setup_memory.ts';
@@ -102,7 +117,11 @@ const GIT_TIMEOUT_MS = 300_000;
  * of waiting. Same runner contract as `lib/git.ts`: `git -C <root>`,
  * text output, exit status.
  */
-export function runPlanGit(root: string, args: string[]): GitResult {
+export function runPlanGit(
+  root: string,
+  args: string[],
+  extraEnv: Record<string, string> = {},
+): GitResult {
   const result = spawnSync(
     'git',
     [
@@ -122,6 +141,7 @@ export function runPlanGit(root: string, args: string[]): GitResult {
         ...process.env,
         GIT_OPTIONAL_LOCKS: '0',
         GIT_TERMINAL_PROMPT: '0',
+        ...extraEnv,
       },
     },
   );
@@ -338,6 +358,8 @@ export interface PlanDocument {
     edits: PlanEdit[];
   };
   follow_ups: PlanFollowUp[];
+  git: GitAdvisory;
+  mcp: McpAdvisory;
 }
 
 export interface PlanOptions {
@@ -345,7 +367,13 @@ export interface PlanOptions {
    * already present in the library. */
   target?: string | null;
   /** Test seam replacing `runPlanGit`, like `install`'s `runGitImpl`. */
-  runGitImpl?: (root: string, args: string[]) => GitResult;
+  runGitImpl?: (
+    root: string,
+    args: string[],
+    extraEnv?: Record<string, string>,
+  ) => GitResult;
+  /** Test seam: the machine the advisory MCP section inspects. */
+  machine?: Omit<McpAdvisoryInput, 'root'>;
 }
 
 interface LibraryState {
@@ -1166,6 +1194,8 @@ function inspectionFallbackDocument(
       edits: [],
     },
     follow_ups: [],
+    git: unavailableGitAdvisory('the plan stopped before this check'),
+    mcp: unavailableMcpAdvisory('the plan stopped before this check'),
   };
 }
 
@@ -1237,7 +1267,11 @@ interface PlanState {
   source: string;
   /** Resolved consumer root. */
   project: string;
-  run: (root: string, args: string[]) => GitResult;
+  run: (
+    root: string,
+    args: string[],
+    extraEnv?: Record<string, string>,
+  ) => GitResult;
   target: string | null;
   stops: PlanStop[];
   ownerQuestions: PlanStop[];
@@ -1276,6 +1310,7 @@ interface PlanState {
   cutover: PlanFollowUp | null;
   command: string;
   checkCommand: string;
+  machine: PlanOptions['machine'];
 }
 
 function missingObjectsStop(state: PlanState, sha: string | null): void {
@@ -2817,6 +2852,30 @@ function phaseFollowUps(state: PlanState): void {
 
   if (state.cutover !== null) state.followUps.push(state.cutover);
 
+  if (state.t3Enabled) {
+    state.followUps.push({
+      commands: [
+        helperCommand(state, 't3_readiness.py', [
+          '--check',
+          '--registration-evidence',
+          '"${TMPDIR:-/tmp}/captured-t3-actions.json"',
+        ]),
+      ],
+      when: 'after the owner commits the pin',
+      reason:
+        'confirm the T3 readiness action is registered: capture the' +
+        ' project\'s effective action list with T3 tools as' +
+        ' "${TMPDIR:-/tmp}/captured-t3-actions.json" outside the checkout' +
+        ' (the documented JSON array shape), then run this evidence check' +
+        ' and delete the evidence file afterwards; if it reports missing,' +
+        ' import the action in T3 project settings (Actions -> Import' +
+        ' scripts -> Import from t3.json) and capture the list again.' +
+        ' For a stale same-name action, edit the existing action\'s' +
+        ' command instead, or remove it before importing because T3 hides' +
+        ' an import candidate whose name already exists',
+    });
+  }
+
   if (state.t3Enabled && state.memoryChoice === 'enabled') {
     state.followUps.push({
       commands: [
@@ -2834,11 +2893,13 @@ function phaseFollowUps(state: PlanState): void {
       commands: [helperCommand(state, 'memory_preflight.py', [])],
       when: 'after the refresh',
       reason:
-        'record the post-update memory state; --server-release is' +
-        ' owner-supplied and never guessed',
+        'record the post-update memory state; the server release comes' +
+        ' from the reviewed record or an owner-supplied --server-release,' +
+        ' never a guess',
     });
     state.notes.push(
-      'memory_preflight: --server-release is owner-supplied and never' +
+      'memory_preflight: use the reviewed server-release record when' +
+        ' present; otherwise --server-release is owner-supplied and never' +
         ' guessed; a nonzero exit (3 incompatible, 4 unknown, 1 error)' +
         ' is a stop to report',
     );
@@ -2894,6 +2955,7 @@ function initialPlanState(
     cutover: null,
     command: '',
     checkCommand: '',
+    machine: options.machine,
   };
 }
 
@@ -2908,6 +2970,32 @@ function runPlanPhases(state: PlanState): void {
   phaseT3(state);
   phaseMemory(state);
   phaseFollowUps(state);
+}
+
+/** The Git advisory section; a failure in it never affects the plan. */
+function gitAdvisoryFor(state: PlanState): GitAdvisory {
+  try {
+    const run = (root: string, args: string[]) =>
+      state.run(root, args, { GIT_NO_LAZY_FETCH: '1' });
+    return buildGitAdvisory({
+      consumerRoot: state.project,
+      libraryRoot: state.source,
+      oldPin: state.pins.old,
+      newPin: state.pins.new,
+      run,
+    });
+  } catch {
+    return unavailableGitAdvisory('the inspection failed');
+  }
+}
+
+/** The advisory section; a failure in it never affects the plan. */
+function mcpAdvisoryFor(state: PlanState): McpAdvisory {
+  try {
+    return buildMcpAdvisory({ ...state.machine, root: state.project });
+  } catch {
+    return unavailableMcpAdvisory('the inspection failed');
+  }
 }
 
 function documentFromState(state: PlanState): PlanDocument {
@@ -2927,6 +3015,8 @@ function documentFromState(state: PlanState): PlanDocument {
       edits: state.edits,
     },
     follow_ups: state.followUps,
+    git: gitAdvisoryFor(state),
+    mcp: mcpAdvisoryFor(state),
   };
 }
 
@@ -2947,7 +3037,12 @@ function finishPlan(state: PlanState): PlanDocument {
 
 /** Concise human-readable rendering of the same plan data. */
 export function renderText(document: PlanDocument): string {
-  const lines: string[] = [`status: ${document.status}`];
+  const lines: string[] = [
+    `status: ${document.status}`,
+    `git findings: ${document.git.finding_count} to review`,
+    `mcp findings: ${document.mcp.finding_count} to review, ${document.mcp.unknown_count} unknown (${document.mcp.scope})`,
+  ];
+  lines.push(...renderGitAdvisoryLines(document.git));
   for (const stop of document.stops) {
     lines.push(`stop [${stop.code}]: ${stop.message}`);
   }
@@ -2986,6 +3081,9 @@ export function renderText(document: PlanDocument): string {
   for (const edit of document.install.edits) {
     lines.push(`edit: ${edit.path} — ${edit.change}`);
   }
+
+  lines.push(...renderMcpAdvisoryLines(document.mcp));
+
   for (const followUp of document.follow_ups) {
     lines.push(`follow-up (${followUp.when}): ${followUp.reason}`);
     for (const command of followUp.commands) {

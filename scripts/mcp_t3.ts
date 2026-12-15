@@ -21,6 +21,13 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import * as mcpRequirements from './mcp_requirements.ts';
+import {
+  endpointReport,
+  redactedEndpointScheme,
+  redactedEndpointUrl,
+  redactCommandToken,
+  SIMPLE_CLI_FLAG,
+} from './mcp_discover.ts';
 import { jsonDumpsSorted } from './memory_connections.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { pyRepr, pyStrRepr } from './lib/pyrepr.ts';
@@ -72,6 +79,7 @@ const ENV_VAR = /^[A-Z][A-Z0-9_]*$/;
 const ENV_REFERENCE = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
 const INVENTORY_CLIENTS = new Set(['claude', 'codex', 'opencode', 'antigravity']);
 const CHECKOUT_SCOPES = new Set(['project', 'checkout-local']);
+const INVENTORY_SCOPES = new Set([...CHECKOUT_SCOPES, 'user']);
 const WRITE_RESOLUTIONS = new Set(['add', 'replace', 'reenable']);
 const ALL_RESOLUTIONS = new Set(['keep', ...WRITE_RESOLUTIONS]);
 
@@ -270,6 +278,67 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+const REDACTED_SOURCE_PATHS = new Map<string, Set<string>>([
+  ['claude', new Set([
+    '.mcp.json',
+    '~/.claude.json',
+    '$CLAUDE_CONFIG_DIR/.claude.json',
+  ])],
+  ['codex', new Set([
+    '.codex/config.toml',
+    '~/.codex/config.toml',
+    '$CODEX_HOME/config.toml',
+  ])],
+  ['opencode', new Set([
+    'opencode.json',
+    'opencode.jsonc',
+    '.opencode/opencode.json',
+    '.opencode/opencode.jsonc',
+    '~/.config/opencode/opencode.json',
+    '~/.config/opencode/opencode.jsonc',
+    '$XDG_CONFIG_HOME/opencode/opencode.json',
+    '$XDG_CONFIG_HOME/opencode/opencode.jsonc',
+    '$OPENCODE_CONFIG',
+  ])],
+  ['antigravity', new Set([
+    '.agents/mcp_config.json',
+    '~/.gemini/antigravity/mcp_config.json',
+  ])],
+]);
+const T3_ANTIGRAVITY_SOURCE =
+  /^~\/\.t3\/userdata\/providers\/antigravity\/<instance(?:-[0-9]+)?>\/config\/mcp_config\.json$/;
+
+function inventorySourceLabel(rawSource: Dict, index: number): string {
+  const rawClient = dictGet(rawSource, 'client');
+  const client =
+    nonEmptyString(rawClient) && INVENTORY_CLIENTS.has(rawClient)
+      ? rawClient
+      : null;
+  const rawId = dictGet(rawSource, 'id');
+  const fallback =
+    nonEmptyString(rawId) && /^source-[0-9]+$/.test(rawId)
+      ? rawId
+      : `source at index ${index}`;
+  if (client === null) return fallback;
+  const rawScope = dictGet(rawSource, 'scope');
+  const owner =
+    nonEmptyString(rawScope) && INVENTORY_SCOPES.has(rawScope)
+      ? `${client} ${rawScope}`
+      : client;
+  const rawPath = dictGet(rawSource, 'path');
+  const redacted =
+    nonEmptyString(rawPath) &&
+    (
+      REDACTED_SOURCE_PATHS.get(client)?.has(rawPath) === true ||
+      (client === 'antigravity' && T3_ANTIGRAVITY_SOURCE.test(rawPath))
+    )
+      ? rawPath
+      : null;
+  return redacted === null
+    ? `${owner} source with a missing or untrusted path`
+    : `${owner} source at ${redacted}`;
+}
+
 function errorPrefix(what: string): string {
   return `invalid ${what}`;
 }
@@ -423,7 +492,7 @@ export function validateT3Inventory(raw: unknown): InventoryAssessment {
       }
       if (dictGet(rawSource, 'inspection') !== 'ok') {
         unreliable.push(
-          `inventory source ${pyRepr(dictGetOr(rawSource, 'id', index))} ` +
+          `inventory ${inventorySourceLabel(rawSource, index)} ` +
             'is unreadable or unknown-inspection',
         );
       }
@@ -548,8 +617,11 @@ function credentialLikeArgs(command: readonly string[]): string[] {
       flag.startsWith('-') &&
       /token|key|secret|password|passwd|credential|auth|api/i.test(flag.replace(/^-+/, ''))
     ) {
+      const label = SIMPLE_CLI_FLAG.test(flag)
+        ? `command argument ${flag}`
+        : `command argument at position ${index}`;
       problems.push(
-        `command argument ${flag} looks credential-bearing; use environment-variable ` +
+        `${label} looks credential-bearing; use environment-variable ` +
           'references instead of literal credential arguments',
       );
     }
@@ -581,7 +653,9 @@ function redactPlannedEntry(
   if (
     commandRef !== null &&
     command !== null &&
-    (commandHasMachinePath(command) || command.length > 1)
+    (commandHasMachinePath(command) ||
+      command.length > 1 ||
+      redactCommandToken(command[0]) !== command[0])
   ) {
     dictSet(redacted, 'command', `<command_ref:${commandRef}>`);
     dictSet(redacted, 'args', []);
@@ -659,7 +733,7 @@ export function translateT3(service: Dict, machine: Dict): T3Translation {
         const scheme = pyUrlsplit(endpoint).scheme;
         if (scheme !== 'http' && scheme !== 'https') {
           diagnostics.push(
-            `endpoint scheme ${pyStrRepr(scheme)} is not a transport T3 can express`,
+            `endpoint scheme ${redactedEndpointScheme(endpoint, scheme)} is not a transport T3 can express`,
           );
         }
       } catch {
@@ -753,7 +827,9 @@ export function translateT3(service: Dict, machine: Dict): T3Translation {
         ? 'personal stdio executable does not resolve on this machine'
         : commandRef !== null
           ? 'stdio executable from command_ref does not resolve on this machine'
-          : `executable ${pyStrRepr((command as string[])[0])} does not resolve on this machine (machine descriptor)`,
+          : redactCommandToken((command as string[])[0]) === (command as string[])[0]
+          ? `executable ${pyStrRepr((command as string[])[0])} does not resolve on this machine (machine descriptor)`
+          : 'the configured executable does not resolve on this machine (machine descriptor)',
     );
   }
   if (dictHas(machine, 'env')) {
@@ -904,30 +980,14 @@ function referenceNames(value: unknown): string[] {
 
 function redactUrl(value: unknown): string | null {
   if (typeof value !== 'string' || !value) return null;
-  try {
-    const parts = pyUrlsplit(value);
-    if (parts.scheme !== 'http' && parts.scheme !== 'https') {
-      return '<redacted-url>';
-    }
-    if (parts.hostname === null || parts.hostname === '') return '<redacted-url>';
-    return `${parts.scheme}://<redacted-host>${parts.port === null ? '' : `:${parts.port}`}`;
-  } catch {
+  const endpoint = endpointReport(value);
+  if (
+    endpoint === null ||
+    (endpoint.scheme !== 'http' && endpoint.scheme !== 'https')
+  ) {
     return '<redacted-url>';
   }
-}
-
-function redactCommand(value: unknown): string | null {
-  if (typeof value !== 'string' || !value) return null;
-  if (!/^[A-Za-z0-9_./+-]+$/.test(value) || value.startsWith('-')) {
-    return '<redacted-command>';
-  }
-  return value === '.' ||
-    value === '..' ||
-    value.includes('/') ||
-    value.includes('\\') ||
-    value.startsWith('~')
-    ? '<redacted-command>'
-    : value;
+  return redactedEndpointUrl(endpoint);
 }
 
 function valueClasses(values: Dict | null): {
@@ -982,7 +1042,15 @@ export function redactedT3Entry(raw: unknown): Dict {
     ['inspection', remote || stdio ? 'ok' : 'unknown-inspection'],
     ['enabled', typeof dictGet(entry, 'enabled') === 'boolean' ? dictGet(entry, 'enabled') : null],
     ['url', redactUrl(dictGet(entry, 'url'))],
-    ['command', redactCommand(dictGet(entry, 'command'))],
+    [
+      'endpoint',
+      endpointReport(
+        typeof dictGet(entry, 'url') === 'string'
+          ? (dictGet(entry, 'url') as string)
+          : null,
+      ),
+    ],
+    ['command', redactCommandToken(dictGet(entry, 'command'))],
     ['args', Array.isArray(dictGet(entry, 'args')) ? (dictGet(entry, 'args') as unknown[]).length : 0],
     ['header_names', headerInfo.names],
     ['header_refs', headerInfo.references],
@@ -1039,6 +1107,50 @@ function collisionEvidence(
   );
 }
 
+function collisionEffect(collision: Dict): string {
+  const client = dictGet(collision, 'client') as string;
+  const scope = dictGet(collision, 'scope') as string;
+  const kind = dictGet(collision, 'kind') as string;
+  const label = `${client} (${scope})`;
+  if (scope !== 'project') {
+    return `${label}: the effect is untested outside project files`;
+  }
+  if (kind === 'codex-hyphen-underscore-alias') {
+    return `${label}: the effect is untested for a hyphen/underscore alias`;
+  }
+  if (kind !== 'exact-name') {
+    return `${label}: the effect is untested`;
+  }
+  if (client === 'claude' || client === 'codex') {
+    return `${label}: T3's entry answers`;
+  }
+  if (client === 'opencode') {
+    return `${label}: both entries stay, the plain name is the project file's ` +
+      "entry, and T3's copy is t3u-<hash>-<name>";
+  }
+  if (client === 'antigravity') {
+    return `${label}: both entries stay, the plain name is the project file's ` +
+      "entry, and T3's copy is <name>_<hash>";
+  }
+  return `${label}: the effect is untested for this client`;
+}
+
+function collisionDiagnostic(name: string, collisions: Dict[]): string {
+  const effects: string[] = [];
+  const seen = new Set<string>();
+  for (const collision of collisions) {
+    const effect = collisionEffect(collision);
+    if (seen.has(effect)) continue;
+    seen.add(effect);
+    effects.push(effect);
+  }
+  return (
+    `T3 registration ${pyStrRepr(name)} collides with checkout client registration ` +
+    'evidence; exact equivalence must be proven explicitly. Inside a T3 ' +
+    `session, when both entries are enabled: ${effects.join('; ')}.`
+  );
+}
+
 function resultEntry(service: Dict, environment: string): Dict {
   return new Map<string, unknown>([
     ['service', dictGet(service, 'id')],
@@ -1089,11 +1201,7 @@ function classifyT3Service(
     );
   }
   if (collisions.length) {
-    diagnostics.push(
-      `T3 registration ${pyStrRepr(name)} collides with checkout client registration ` +
-        'evidence; T3 wins same-name resolution inside T3 sessions, so exact ' +
-        'equivalence must be proven explicitly',
-    );
+    diagnostics.push(collisionDiagnostic(name, collisions));
   }
   dictSet(result, 'collision_evidence', collisions);
   const hasAmbiguity = effective.ambiguity.length > 0;

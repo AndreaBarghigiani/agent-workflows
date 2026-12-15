@@ -77,7 +77,7 @@ correctly, not that a given client version honors the entries it
 contains. Operational approval behavior for tracked settings remains
 unverified until a live qualification on an authorized machine — verify
 that the deployed Claude Code version honors the written
-`permissions.allow`/`disabledMcpjsonServers` entries, and record the
+`enabledMcpjsonServers`/`disabledMcpjsonServers` entries, and record the
 client version plus evidence separately, per this issue's live-check
 deferral.
 
@@ -105,21 +105,88 @@ records its evidence and status (`proposed`, `unverified`,
 translating outside-helper clients. Any unverified or rejected external
 proposal refuses `apply`.
 
-Both private machine-local endpoints declared through `local_config_ref`
-(redacted as `<local_config_ref:...>`) and path-bearing or URL-bearing
-stdio commands declared through `command_ref` (redacted as
-`<command_ref:...>`) stay out of plan output; resolved `command_ref`
-commands are always marked machine-local. `apply --machine FILE` resolves
-them only in memory for the write payload; refreshed plans remain redacted.
+OpenCode inspection covers the same four project files as discovery:
+`opencode.json`, `opencode.jsonc`, `.opencode/opencode.json` and
+`.opencode/opencode.jsonc`. Automated writes remain limited to
+`opencode.json`: the helper keeps writing there when it already exists and
+may create it only when no OpenCode project file exists. When only
+alternate OpenCode files exist, a missing service becomes a no-write manual
+paste action naming the exact redacted entry and the highest-precedence
+existing destination file; the helper never rewrites those files or creates a
+competing `opencode.json` beside them. Same-name registrations in two
+project files are conflicts naming both files. Unreadable, malformed,
+symlinked or outside-checkout OpenCode files never count as absent, and
+`apply` re-checks the project-file slots before writing.
+
+Empty or whitespace-only Claude, OpenCode and Antigravity project files count
+as zero registrations, through the same rule as
+[discovery](mcp-discovery.md). `check` and `plan` name each empty file in a
+diagnostic. A confirmed write turns an empty `.mcp.json`, `opencode.json` or
+`.agents/mcp_config.json` into valid JSON, and a file that changed after
+planning is still refused. An empty OpenCode file counts as an existing file:
+an empty `opencode.json` stays the write destination, also beside another
+OpenCode file, and an empty alternate file on its own gets the manual paste
+action. An empty `.claude/settings.local.json` means no recorded approvals.
+A named pipe, directory or broken symbolic link at a client configuration
+path or `.claude/settings.local.json` is reported by `check` and `plan`, and
+`apply` never replaces it. If it appears after the plan was made, `apply` stops
+before writing anything. A symbolic link to a regular file is read as that file.
+
+In a linked Git worktree, `check` and `plan` also read the main checkout's
+`.claude/settings.local.json`, as Claude does. Nothing here writes that file. If
+it rejects a server, can't be read or links outside the main checkout, the
+Claude actions it affects are `unsupported` until you fix it there. `apply`
+reads it again, and stops before writing anything if the problem appeared after
+the plan was made.
+
+In `check` output, inspected remote registration endpoints keep only safe
+facts — scheme, optional port and host classification — with the host rendered
+as `<redacted-host>`. A host may be named only when the exact URL is declared
+in the tracked `.agents/mcp-requirements.json`; endpoint mismatches are still
+reported without printing the private registered host. Unsupported transport
+`type` values are reported as `<redacted>` rather than echoed. Stdio executable
+tokens are named only when they are simple bare executable names;
+whitespace-bearing launch strings, paths, URLs, bare hostnames and IP addresses
+render as `<redacted-command>`.
+
+In plan output, machine-local endpoints declared through `local_config_ref`
+stay redacted as `<local_config_ref:...>`. Owner-selected source registrations
+are references too: a remote endpoint not exactly declared in the manifest, or
+a stdio argv beyond a safe executable plus simple flags, appears as
+`<source_ref:client/registration>`, and the plan records the source client
+file's digest. OpenCode source references also carry the project file they
+were read from, so apply does not silently follow a registration that moved
+between OpenCode files. Hidden remote `source_ref` endpoints are
+machine-local. When such a hidden URL carries userinfo, a query string or a
+fragment, the plan emits a redacted diagnostic naming only those component
+kinds so the owner reviews the source entry before applying. `apply`
+re-reads that source registration from the checkout, resolves the
+placeholder only in memory for the write payload, and refreshes a
+still-redacted plan; a changed source file
+makes the plan stale before any write. A `command_ref` command may remain
+visible only when it is a safe bare executable followed by simple flags.
+Paths, URLs, whitespace-bearing tokens, bare hostnames or IP addresses, host
+arguments, `=`-valued flags and other non-simple arguments redact it as
+`<command_ref:...>`; resolved `command_ref` commands are always marked
+machine-local. `apply --machine FILE` resolves them only in memory for the
+write payload; refreshed plans remain redacted.
 Inside a Git repository, files receiving machine-local values must be
 ignored by a repository `.gitignore` (commit it so fresh checkouts inherit
 the rule) — the portable inputs are the tracked
 `.agents/mcp-requirements.json` and a tracked `.gitignore` rule, not
-committed machine-local values. Tracked destinations, unignored
+committed machine-local values. This boundary covers hidden remote
+`source_ref` endpoints as well as `local_config_ref` endpoints and resolved
+`command_ref` commands. Tracked destinations, unignored
 destinations, `.git/info/exclude`, and destinations ignored only by a global
-Git excludes file are refused before writing. Outside a Git repository
-(`git_status: not-git`), Git tracking and ignore checks are unavailable and
-reported as `not-git`. Unrelated registrations and settings are preserved.
+Git excludes file are refused before writing. Hidden stdio `source_ref`
+commands stay redacted in plan output; when they target a tracked or
+unignored destination the plan warns that the hidden source needs review so
+private arguments are not committed, while harmless stdio commands are not
+blanket-refused. The same repository `.gitignore` boundary is enforced when
+that stdio source-backed service declares `local_config_ref` or
+`command_ref`. Outside a Git repository (`git_status: not-git`), Git
+tracking and ignore checks are unavailable and reported as `not-git`.
+Unrelated registrations and settings are preserved.
 
 Reports keep three states distinct: registration, trust or approval, and
 live project access. Registration or approval evidence never proves a live

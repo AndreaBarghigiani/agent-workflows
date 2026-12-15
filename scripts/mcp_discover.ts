@@ -15,6 +15,7 @@
 import {
   accessSync,
   constants,
+  lstatSync,
   readdirSync,
   realpathSync,
   statSync,
@@ -39,21 +40,24 @@ import {
   type InspectEntry,
 } from './mcp_configure.ts';
 import { parseJsonc, tomlLoads } from './memory_connections.ts';
+import {
+  EMPTY_CLIENT_CONFIG_DIAGNOSTIC,
+  isEmptyClientConfigText,
+} from './lib/empty_config.ts';
+import { OPENCODE_PROJECT_PATHS } from './lib/opencode_config.ts';
 import { pyJson } from './lib/pyjson.ts';
 import { pyJsonLoads } from './lib/pyloads.ts';
 import { readText } from './lib/pyio.ts';
 import { pyUrlsplit } from './lib/pyurl.ts';
+import { claudeProjectRecordRoot } from './lib/claude_worktree.ts';
 
 export const DISCOVERY_REPORT_KIND = 'mcp-discovery';
 export const DISCOVERY_REPORT_VERSION = 1;
 
+/** Simple CLI flags safe to name in redacted diagnostics. */
+export const SIMPLE_CLI_FLAG = /^--?[A-Za-z][A-Za-z0-9-]*$/;
+
 const CLIENT_ORDER = ['claude', 'codex', 'opencode', 'antigravity'] as const;
-const OPENCODE_PROJECT_PATHS = [
-  'opencode.json',
-  'opencode.jsonc',
-  '.opencode/opencode.json',
-  '.opencode/opencode.jsonc',
-] as const;
 const STANDARD_BIN_DIRS = new Set([
   '/bin',
   '/sbin',
@@ -233,6 +237,21 @@ function isFile(path: string): boolean {
   }
 }
 
+/**
+ * Whether a path is cleanly absent, a file, or there but not usable as one
+ * (a directory, a pipe, a broken link, a path that can't be checked).
+ */
+export function mcpPathState(path: string): 'absent' | 'file' | 'unreadable' {
+  try {
+    lstatSync(path);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+      ? 'absent'
+      : 'unreadable';
+  }
+  return isFile(path) ? 'file' : 'unreadable';
+}
+
 function xdgBase(context: Context): { display: string; actual: string } {
   const configured = context.env.XDG_CONFIG_HOME;
   if (nonEmpty(configured)) {
@@ -245,9 +264,8 @@ function projectSpec(
   context: Context,
   client: string,
   path: string,
-): SourceSpec | null {
+): SourceSpec {
   const actual = join(context.root, ...path.split('/'));
-  if (!isFile(actual)) return null;
   return {
     client,
     scope: 'project',
@@ -283,8 +301,7 @@ function fileSpec(
   actualPath: string,
   section: string | null,
   projectKey?: string,
-): SourceSpec | null {
-  if (!isFile(actualPath)) return null;
+): SourceSpec {
   return {
     client,
     scope,
@@ -301,7 +318,7 @@ function claudeSpecs(context: Context): SourceSpec[] {
   const specs: SourceSpec[] = [];
   const seen = new Set<string>();
   const primary = projectSpec(context, 'claude', '.mcp.json');
-  if (primary !== null) addSpec(specs, seen, primary);
+  addSpec(specs, seen, primary);
 
   const userFiles: [string, string][] = [
     ['~/.claude.json', join(context.home, '.claude.json')],
@@ -316,7 +333,7 @@ function claudeSpecs(context: Context): SourceSpec[] {
   const rootKeys = rootKeysFor(context.root);
   for (const [display, actual] of userFiles) {
     const user = fileSpec('claude', 'user', display, actual, null);
-    if (user !== null) addSpec(specs, seen, user);
+    addSpec(specs, seen, user);
     for (const projectKey of rootKeys) {
       const local = fileSpec(
         'claude',
@@ -326,7 +343,7 @@ function claudeSpecs(context: Context): SourceSpec[] {
         'projects[<checkout>]',
         projectKey,
       );
-      if (local !== null) addSpec(specs, seen, local);
+      addSpec(specs, seen, local);
     }
   }
   return specs;
@@ -336,13 +353,13 @@ function codexSpecs(context: Context): SourceSpec[] {
   const specs: SourceSpec[] = [];
   const seen = new Set<string>();
   const project = projectSpec(context, 'codex', '.codex/config.toml');
-  if (project !== null) addSpec(specs, seen, project);
+  addSpec(specs, seen, project);
   const configured = context.env.CODEX_HOME;
   const [display, actual] = nonEmpty(configured)
     ? ['$CODEX_HOME/config.toml', join(resolve(configured), 'config.toml')]
     : ['~/.codex/config.toml', join(context.home, '.codex', 'config.toml')];
   const user = fileSpec('codex', 'user', display, actual, null);
-  if (user !== null) addSpec(specs, seen, user);
+  addSpec(specs, seen, user);
   return specs;
 }
 
@@ -351,7 +368,7 @@ function opencodeSpecs(context: Context): SourceSpec[] {
   const seen = new Set<string>();
   for (const path of OPENCODE_PROJECT_PATHS) {
     const project = projectSpec(context, 'opencode', path);
-    if (project !== null) addSpec(specs, seen, project);
+    addSpec(specs, seen, project);
   }
   const xdg = xdgBase(context);
   for (const suffix of ['opencode/opencode.json', 'opencode/opencode.jsonc']) {
@@ -362,7 +379,7 @@ function opencodeSpecs(context: Context): SourceSpec[] {
       join(xdg.actual, ...suffix.split('/')),
       null,
     );
-    if (user !== null) addSpec(specs, seen, user);
+    addSpec(specs, seen, user);
   }
   const configured = context.env.OPENCODE_CONFIG;
   if (nonEmpty(configured)) {
@@ -373,7 +390,7 @@ function opencodeSpecs(context: Context): SourceSpec[] {
       resolve(configured),
       null,
     );
-    if (user !== null) addSpec(specs, seen, user);
+    addSpec(specs, seen, user);
   }
   return specs;
 }
@@ -427,7 +444,7 @@ function antigravityT3Specs(context: Context): [SourceSpec[], string[]] {
       actual,
       null,
     );
-    if (spec !== null) specs.push(spec);
+    specs.push(spec);
   }
   return [specs, notes];
 }
@@ -436,7 +453,7 @@ function antigravitySpecs(context: Context): [SourceSpec[], string[]] {
   const specs: SourceSpec[] = [];
   const seen = new Set<string>();
   const project = projectSpec(context, 'antigravity', '.agents/mcp_config.json');
-  if (project !== null) addSpec(specs, seen, project);
+  addSpec(specs, seen, project);
   const [t3, notes] = antigravityT3Specs(context);
   for (const spec of t3) addSpec(specs, seen, spec);
   const user = fileSpec(
@@ -446,27 +463,58 @@ function antigravitySpecs(context: Context): [SourceSpec[], string[]] {
     join(context.home, '.gemini', 'antigravity', 'mcp_config.json'),
     null,
   );
-  if (user !== null) addSpec(specs, seen, user);
+  addSpec(specs, seen, user);
   return [specs, notes];
 }
 
 function rootKeysFor(root: string): string[] {
-  const keys = [resolve(root)];
-  try {
-    const real = realpathSync(root);
-    if (!keys.includes(real)) keys.push(real);
-  } catch {
-    // An unresolvable root still probes the lexical absolute path key.
-  }
+  const recordRoot = claudeProjectRecordRoot(root);
+  const keys: string[] = [];
+  const add = (key: string) => {
+    if (!keys.includes(key)) keys.push(key);
+  };
+  // An ordinary checkout keeps the historical lexical-then-real probing.
+  // A linked worktree probes only the main checkout's key.
+  if (recordRoot === canonical(root)) add(resolve(root));
+  add(recordRoot);
   return keys;
 }
 
-function specsForClient(client: string, context: Context): [SourceSpec[], string[]] {
+/** Every location a client's registrations may be read from, present or not. */
+function candidateSpecs(client: string, context: Context): [SourceSpec[], string[]] {
   if (client === 'claude') return [claudeSpecs(context), []];
   if (client === 'codex') return [codexSpecs(context), []];
   if (client === 'opencode') return [opencodeSpecs(context), []];
   if (client === 'antigravity') return antigravitySpecs(context);
   return [[], []];
+}
+
+function specsForClient(client: string, context: Context): [SourceSpec[], string[]] {
+  const [specs, notes] = candidateSpecs(client, context);
+  return [specs.filter((spec) => isFile(spec.actualPath)), notes];
+}
+
+/**
+ * Locations that exist but that the inventory skips because they are not
+ * regular files. `sources` lists files only, so a report that must not call
+ * them absent asks here. Paths are redacted like `sources`.
+ */
+export function uninspectedMcpSources(
+  options: DiscoverOptions = {},
+): Pick<DiscoverySource, 'client' | 'scope' | 'path'>[] {
+  const env = options.env ?? process.env;
+  const home = options.home ??
+    (nonEmpty(env.HOME) ? env.HOME as string : homedir());
+  const context: Context = { root: resolve(options.root ?? '.'), env, home };
+  return CLIENT_ORDER.flatMap((client) =>
+    candidateSpecs(client, context)[0]
+      .filter((spec) => mcpPathState(spec.actualPath) === 'unreadable')
+      .map((spec) => ({
+        client: spec.client,
+        scope: spec.scope,
+        path: spec.displayPath,
+      })),
+  );
 }
 
 function errorText(error: unknown): string {
@@ -479,6 +527,12 @@ function parseDocument(
 ): { doc: unknown; diagnostics: string[] } {
   if (client === 'codex') {
     return { doc: tomlLoads(text), diagnostics: [] };
+  }
+  if (isEmptyClientConfigText(text)) {
+    return {
+      doc: {},
+      diagnostics: [EMPTY_CLIENT_CONFIG_DIAGNOSTIC],
+    };
   }
   let strictError: unknown = null;
   try {
@@ -589,7 +643,35 @@ function hostClass(hostname: string): EndpointReport['host_class'] {
   return 'public';
 }
 
-function endpointReport(url: string | null): EndpointReport | null {
+const DIAGNOSTIC_SCHEMES = new Set([
+  'http',
+  'https',
+  'ws',
+  'wss',
+  'ftp',
+  'ftps',
+  'sse',
+  'grpc',
+  'grpcs',
+]);
+
+/** Safe scheme token for diagnostics; schemeless host:port and unknown schemes redact. */
+export function redactedEndpointScheme(
+  endpoint: string,
+  scheme: string,
+): string {
+  const normalized = scheme.toLowerCase();
+  if (
+    normalized !== '' &&
+    DIAGNOSTIC_SCHEMES.has(normalized) &&
+    endpoint.toLowerCase().startsWith(`${normalized}://`)
+  ) {
+    return `'${normalized}'`;
+  }
+  return '<redacted>';
+}
+
+export function endpointReport(url: string | null): EndpointReport | null {
   if (typeof url !== 'string' || url === '') return null;
   try {
     const parts = pyUrlsplit(url);
@@ -612,6 +694,17 @@ function endpointReport(url: string | null): EndpointReport | null {
   } catch {
     return null;
   }
+}
+
+/** Scheme + redacted or explicitly safe host rendering of an endpoint report. */
+export function redactedEndpointUrl(
+  endpoint: EndpointReport | null,
+): string | null {
+  if (endpoint === null) return null;
+  if (endpoint.scheme === null) return '<redacted-url>';
+  return `${endpoint.scheme}://${endpoint.host ?? '<redacted-host>'}${
+    endpoint.port === null ? '' : `:${endpoint.port}`
+  }`;
 }
 
 function redactExecutablePath(
@@ -646,6 +739,15 @@ function executableAt(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+const SAFE_EXECUTABLE_NAME =
+  /^(?:[A-Za-z_][A-Za-z0-9_+-]*|[0-9]+[A-Za-z_][A-Za-z0-9_+-]*)(?:\.(?:exe|cmd|bat|sh|py|js|mjs|cjs|ts|bin|\d+))?$/i;
+
+/** Redact one command executable token unless it is a simple bare name. */
+export function redactCommandToken(value: unknown): string | null {
+  if (typeof value !== 'string' || !value) return null;
+  return SAFE_EXECUTABLE_NAME.test(value) ? value : '<redacted-command>';
 }
 
 function commandReport(

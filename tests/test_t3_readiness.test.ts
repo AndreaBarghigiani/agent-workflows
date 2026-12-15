@@ -181,7 +181,7 @@ async function makeFixture(
     stubPin?: string[];
   } = {},
 ): Promise<Fixture> {
-  const tmp = mkdtempSync(join(tmpdir(), 't3-readiness-'));
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 't3-readiness-')));
   const root = join(tmp, 'consumer');
   const source = join(tmp, 'library-source');
   mkdirSync(root);
@@ -338,6 +338,40 @@ async function enableGeneratedMemory(
   await readiness.restore_missing(f.root);
   assert.equal(readFileSync(join(memoryDir, 'config.md'), 'utf8'), generated);
   await readiness.assess(f.root);
+  return generated;
+}
+
+/**
+ * Generated memory routing with `memory.routing_source` null. When
+ * `unignore` is true the generated instructions are shareable while the
+ * reviewed input stays ignored, matching a worktree that receives only the
+ * generated routing; when false the normal ignore entry remains so the
+ * ignored-file verdict is exercised.
+ */
+async function enableNullGeneratedMemory(
+  f: Fixture,
+  unignore = true,
+): Promise<string> {
+  const generated = await enableGeneratedMemory(f);
+  dictSet(
+    dictGet(f.config, 'memory') as Dict,
+    'routing_source',
+    null,
+  );
+  save(f);
+  try {
+    unlinkSync(join(f.root, RELOCATED));
+  } catch {
+    // missing_ok=True
+  }
+  if (unignore) {
+    const ignore = join(f.root, '.gitignore');
+    const lines = readFileSync(ignore, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '/.agents/memory/' && line !== '');
+    lines.push('/.agents/memory/config.toml');
+    writeFileSync(ignore, `${lines.join('\n')}\n`);
+  }
   return generated;
 }
 
@@ -1019,7 +1053,8 @@ test('test_python_era_connection_routing_reconciles_after_refresh', async (t) =>
     true,
     ['claude'],
   );
-  // The exact text v0.4.0 through v0.5.0 generated names the Python
+  // The exact text that releases v0.4.0 through v0.5.0 of the earlier
+  // private repository generated names the Python
   // helper; it is stale, never customized (#139).
   const python = generated.replace(
     '`setup_memory_connections`',
@@ -1108,6 +1143,188 @@ test('test_routing_source_check_not_applicable_states_and_mismatch', async (t) =
   dictSet(dictGet(f.config, 'memory') as Dict, 'routing_source', null);
   save(f);
   await rejectsRegex(() => readiness.routing_source_status(f.root), /null/);
+});
+
+test('test_null_routing_source_tracked_current_passes_and_bootstraps', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'share current generated routing');
+
+  const messages = await readiness.routing_source_status(f.root);
+  assert.match(messages[0], /tracked in HEAD, clean and current/);
+  const check = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stdout, /null memory\.routing_source/);
+
+  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'file' };
+  const worktree = join(f.tmp, 'null-routing-worktree');
+  const add = spawnSync(
+    'git',
+    ['-C', f.root, 'worktree', 'add', '-b', 'null-routing', worktree, 'HEAD'],
+    { encoding: 'utf8', env },
+  );
+  assert.equal(statusOf(add), 0, add.stderr);
+  assert.equal(existsSync(join(worktree, '.agents/memory/config.md')), true);
+  assert.equal(existsSync(join(worktree, '.agents/memory/config.toml')), false);
+  const bootstrapped = spawnSync(
+    process.execPath,
+    [join(worktree, BOOTSTRAP_MJS_NAME)],
+    { cwd: worktree, encoding: 'utf8', env },
+  );
+  assert.equal(statusOf(bootstrapped), 0, bootstrapped.stderr);
+  assert.match(
+    bootstrapped.stdout ?? '',
+    /Pinned library prepared the T3 checkout/,
+  );
+});
+
+test('test_null_routing_source_still_fails_when_ignored', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f, false);
+  // Even a tracked copy is not acceptable while an ignore rule matches it:
+  // the ignore state is part of the reviewed propagation contract.
+  runGit(f.root, ['add', '-f', '.agents/memory/config.md']);
+  commit(f.root, 'track ignored generated routing');
+  const result = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /ignored while memory\.routing_source is null/,
+  );
+  assert.match(result.stderr, /unignored, tracked in HEAD and clean/);
+});
+
+test('test_null_routing_source_fails_when_untracked_or_only_staged', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+  let result = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /untracked while memory\.routing_source is null/,
+  );
+  for (const mode of ['--check', '--prepare']) {
+    result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 1, mode);
+    assert.match(
+      result.stderr,
+      /untracked while memory\.routing_source is null/,
+    );
+  }
+  runGit(f.root, ['add', '.agents/memory/config.md']);
+  result = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /staged but not committed in HEAD while memory\.routing_source is null/,
+  );
+});
+
+test('test_null_routing_source_fails_when_missing', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+  unlinkSync(route(f));
+  const result = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /missing and memory\.routing_source is null/,
+  );
+  assert.match(result.stderr, /main checkout/);
+});
+
+test('test_null_routing_source_requires_a_clean_tracked_copy', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'share current generated routing');
+
+  const input = join(f.root, '.agents/memory/config.toml');
+  writeText(
+    input,
+    readFileSync(input, 'utf8') + '\n[connection]\nclients = ["claude"]\n',
+  );
+  const setupMem = await memoryModule(f.library);
+  const [regenerated] = (
+    setupMem.expected_instructions as CallableFunction
+  )(f.root) as [string, string];
+  writeText(route(f), regenerated);
+
+  let result = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /differs from HEAD in the index or working tree/);
+  runGit(f.root, ['add', '.agents/memory/config.md']);
+  result = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /differs from HEAD in the index or working tree/);
+});
+
+test('test_null_routing_source_refuses_hidden_drift_index_flags', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'share current generated routing');
+
+  for (const [flag, label] of [
+    ['skip-worktree', 'skip-worktree'],
+    ['assume-unchanged', 'assume-unchanged'],
+  ] as [string, string][]) {
+    runGit(f.root, ['update-index', `--${flag}`, '.agents/memory/config.md']);
+    const result = runCli(['--project', f.root, '--check-routing-source']);
+    assert.equal(result.status, 1, flag);
+    assert.match(result.stderr, new RegExp(label));
+    assert.match(result.stderr, /hide working-tree drift from git diff/);
+    runGit(f.root, ['update-index', `--no-${flag}`, '.agents/memory/config.md']);
+  }
+});
+
+test('test_null_routing_source_setup_commands_allow_uncommitted_generated_file', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+
+  const configured = runCli(['--project', f.root, '--configure-action']);
+  assert.equal(configured.status, 0, configured.stderr);
+
+  const reviewed = join(f.tmp, 'reviewed-t3.json');
+  writeText(reviewed, readFileSync(join(f.root, CONFIG_NAME), 'utf8'));
+  unlinkSync(join(f.root, CONFIG_NAME));
+  const recorded = runCli([
+    '--project',
+    f.root,
+    '--record-choice',
+    'enabled',
+    '--config-file',
+    reviewed,
+  ]);
+  assert.equal(recorded.status, 0, recorded.stderr);
+});
+
+test('test_null_routing_source_requires_current_generated_routing', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableNullGeneratedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'share current generated routing');
+
+  // The tracked file is clean, but no longer current for the reviewed
+  // routing input: a fresh worktree would inherit pre-opt-in routing.
+  const input = join(f.root, '.agents/memory/config.toml');
+  writeText(
+    input,
+    readFileSync(input, 'utf8') + '\n[connection]\nclients = ["claude"]\n',
+  );
+  const result = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /config\.md is stale/);
+  assert.match(result.stderr, /setup_memory/);
 });
 
 test('test_detection_and_repair_skip_disabled_memory_or_t3', async (t) => {
@@ -1387,6 +1604,477 @@ test('composed readiness action restores a no-auth Antigravity registration in a
     mcpServers: { basic_memory: { serverUrl: endpoint } },
   });
   assert.equal(existsSync(join(f.root, '.agents/mcp_config.json')), false);
+});
+
+// --- Offline T3 action registration evidence (issue #52) ---------------------
+
+function writeEvidence(f: Fixture, content: unknown): string {
+  const path = join(f.tmp, 'captured-t3-actions.json');
+  writeText(
+    path,
+    typeof content === 'string'
+      ? content
+      : `${JSON.stringify(content, null, 2)}\n`,
+  );
+  return path;
+}
+
+test('test_declined_check_prints_only_declined_even_with_evidence', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  dictSet(f.config, 'choice', 'declined');
+  save(f);
+  const evidence = writeEvidence(f, 'not json');
+  const result = runCli([
+    '--project',
+    f.root,
+    '--check',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    'T3 readiness declined; no T3 configuration or connectivity required\n',
+  );
+  assert.equal(result.stderr, '');
+});
+
+test('test_check_without_registration_evidence_warns_unverified_and_passes', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const result = runCli(['--project', f.root, '--check']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /Local readiness: ready/);
+  assert.match(
+    result.stdout,
+    /WARNING: T3 action registration: unverified/,
+  );
+  assert.match(result.stdout, /--registration-evidence <file>/);
+  assert.ok(
+    result.stdout.indexOf('Local readiness: ready') <
+      result.stdout.indexOf('WARNING: T3 action registration: unverified'),
+    result.stdout,
+  );
+});
+
+test('test_registration_evidence_registered_ignores_captured_id', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const evidence = writeEvidence(f, [
+    {
+      id: 't3-derived-import-id',
+      name: dictGet(expected, 'name'),
+      command: dictGet(expected, 'command'),
+      runOnWorktreeCreate: true,
+      capturedValue: 'captured-value-must-not-be-printed',
+    },
+  ]);
+  const result = runCli([
+    '--project',
+    f.root,
+    '--check',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /T3 action registration: registered \(matched by name and command/,
+  );
+  assert.match(result.stdout, /IDs are not compared/);
+  assert.doesNotMatch(
+    result.stdout + result.stderr,
+    /captured-value-must-not-be-printed/,
+  );
+});
+
+test('test_registration_evidence_matches_current_or_composed_command', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const evidence = writeEvidence(f, [
+    {
+      id: 'unrelated-id',
+      name: 'Renamed effective action',
+      command: dictGet(expected, 'command'),
+    },
+  ]);
+  assert.match(
+    readiness.registration_report(f.root, evidence),
+    /registered \(matched by command/,
+  );
+
+  // Name matching follows T3's case-insensitive import-candidate rule.
+  writeEvidence(f, [
+    {
+      name: String(dictGet(expected, 'name')).toLowerCase(),
+      command: dictGet(expected, 'command'),
+    },
+  ]);
+  assert.match(
+    readiness.registration_report(f.root, evidence),
+    /registered \(matched by name and command/,
+  );
+
+  writeEvidence(f, [
+    {
+      name: 'Renamed effective action',
+      command: 'node ./.agent-workflows-t3.mjs',
+    },
+  ]);
+  assert.match(
+    readiness.registration_report(f.root, evidence),
+    /registered \(matched by command/,
+  );
+  writeEvidence(f, [
+    {
+      name: 'Renamed effective action',
+      command: 'node ./.agent-workflows-t3.mjs && node ./extra-setup.mjs',
+    },
+  ]);
+  assert.match(
+    readiness.registration_report(f.root, evidence),
+    /registered \(matched by command/,
+  );
+
+  // A reviewed composed command is the current local command; evidence must
+  // match that composition rather than only the generated launcher prefix.
+  const path = join(f.root, 't3.json');
+  const data = JSON.parse(readFileSync(path, 'utf8')) as {
+    scripts: { command: string }[];
+  };
+  data.scripts[0].command +=
+    ' && node .agent-workflows/bin/agent-workflows.ts' +
+    ' setup_memory_connections --project .';
+  writeText(path, JSON.stringify(data, null, 4) + '\n');
+  writeEvidence(f, [
+    {
+      name: 'Renamed effective action',
+      command: data.scripts[0].command,
+    },
+  ]);
+  const result = runCli([
+    '--project',
+    f.root,
+    '--check',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /registered \(matched by command/);
+});
+
+test('test_registration_evidence_missing_or_stale_names_import_step', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const secretCommand = 'captured-command-must-not-be-printed';
+  const cases: [Record<string, unknown>[], RegExp][] = [
+    [[], /no captured action matches/],
+    [
+      [
+        {
+          id: readiness.ACTION_ID,
+          name: 'Unrelated action',
+          command: secretCommand,
+        },
+      ],
+      /no captured action matches/,
+    ],
+    [
+      [
+        {
+          name: 'Unrelated retired action',
+          command: `python3 ${BOOTSTRAP_PY}`,
+        },
+      ],
+      /retired launcher command/,
+    ],
+    [
+      [
+        {
+          name: dictGet(expected, 'name'),
+          command: `python3 ${BOOTSTRAP_PY}`,
+        },
+      ],
+      /retired launcher command/,
+    ],
+  ];
+  for (const [actions, detail] of cases) {
+    const evidence = writeEvidence(f, actions);
+    const result = runCli([
+      '--project',
+      f.root,
+      '--check',
+      '--registration-evidence',
+      evidence,
+    ]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /T3 action registration: missing/);
+    assert.match(result.stderr, detail);
+    if (actions[0]?.name === dictGet(expected, 'name')) {
+      assert.match(result.stderr, /Remedy: edit the existing action's command/);
+      assert.doesNotMatch(result.stderr, /Import step:/);
+    } else {
+      assert.match(result.stderr, /Import step:/);
+      assert.match(
+        result.stderr,
+        /Actions -> Import scripts -> Import from t3\.json/,
+      );
+    }
+    assert.match(result.stdout, /Local readiness: ready/);
+    assert.doesNotMatch(result.stderr, /captured-command-must-not-be-printed/);
+    assert.doesNotMatch(result.stderr, /\.agent-workflows-t3\.py/);
+  }
+});
+
+test('test_registration_evidence_name_match_unknown_command_warns_and_passes', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const secretCommand = 'captured-unrecognized-command-must-not-be-printed';
+  const evidence = writeEvidence(f, [
+    {
+      name: dictGet(expected, 'name'),
+      command: secretCommand,
+    },
+  ]);
+  const result = runCli([
+    '--project',
+    f.root,
+    '--check',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /T3 action registration: registered \(matched by name; IDs are not compared\)/,
+  );
+  assert.match(
+    result.stdout,
+    /WARNING: the captured command is not recognized as running the readiness launcher/,
+  );
+  assert.match(result.stdout, /review the effective action command/);
+  assert.doesNotMatch(
+    result.stdout + result.stderr,
+    /captured-unrecognized-command-must-not-be-printed/,
+  );
+});
+
+test('test_registration_evidence_stale_same_name_remedy_is_edit_or_remove', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const evidence = writeEvidence(f, [
+    {
+      name: dictGet(expected, 'name'),
+      command: `python3 ${BOOTSTRAP_PY}`,
+    },
+  ]);
+  const result = runCli([
+    '--project',
+    f.root,
+    '--check',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /T3 action registration: missing/);
+  assert.match(result.stderr, /retired launcher command/);
+  assert.match(result.stderr, /edit the existing action's command/);
+  assert.match(result.stderr, /remove that action and then import/);
+  assert.match(result.stderr, /hides an import candidate whose name already exists/);
+  assert.doesNotMatch(result.stderr, /Import step:/);
+  assert.doesNotMatch(result.stderr, /\.agent-workflows-t3\.py/);
+});
+
+test('test_registration_evidence_lookalike_commands_are_not_the_launcher', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  for (const command of [
+    'echo node .agent-workflows-t3.mjs',
+    'true # node .agent-workflows-t3.mjs',
+    'node .agent-workflows-t3.mjs --check',
+    'node .agent-workflows-t3.mjs || true',
+    'node .agent-workflows-t3.mjs ; true',
+    'node ./sub/.agent-workflows-t3.mjs',
+    'node ../other/.agent-workflows-t3.mjs',
+    'node old.agent-workflows-t3.mjs',
+  ]) {
+    const evidence = writeEvidence(f, [{ name: 'Another action', command }]);
+    assert.throws(
+      () => readiness.registration_report(f.root, evidence),
+      /T3 action registration: missing — no captured action matches/,
+      command,
+    );
+  }
+});
+
+test('test_registration_evidence_retired_launcher_spellings_are_stale', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  for (const name of [
+    dictGet(readiness.action(), 'name'),
+    'Another action',
+  ]) {
+    for (const command of [
+      `python3 ${BOOTSTRAP_PY}`,
+      `python3 ./${BOOTSTRAP_PY}`,
+      `python3 ${BOOTSTRAP_PY} && npm ci`,
+    ]) {
+      const evidence = writeEvidence(f, [{ name, command }]);
+      assert.throws(
+        () => readiness.registration_report(f.root, evidence),
+        /T3 action registration: missing — .*retired launcher command/,
+        `${String(name)}: ${command}`,
+      );
+    }
+  }
+});
+
+test('test_registration_evidence_creation_order_warns_only_when_captured', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const expected = readiness.action();
+  const managed = {
+    name: dictGet(expected, 'name'),
+    command: dictGet(expected, 'command'),
+    runOnWorktreeCreate: true,
+  };
+  const earlier = {
+    name: 'Earlier creation action',
+    command: 'captured-earlier-command-must-not-be-printed',
+    runOnWorktreeCreate: true,
+  };
+  let evidence = writeEvidence(f, [earlier, managed]);
+  let report = readiness.registration_report(f.root, evidence);
+  assert.match(report, /registered \(matched by name and command/);
+  assert.match(
+    report,
+    /WARNING: the matched action is not the first captured action with runOnWorktreeCreate set to true/,
+  );
+  assert.doesNotMatch(report, /captured-earlier-command-must-not-be-printed/);
+
+  evidence = writeEvidence(f, [managed, earlier]);
+  report = readiness.registration_report(f.root, evidence);
+  assert.doesNotMatch(report, /new worktrees will not run it/);
+
+  evidence = writeEvidence(f, [
+    {
+      name: dictGet(expected, 'name'),
+      command: dictGet(expected, 'command'),
+    },
+  ]);
+  report = readiness.registration_report(f.root, evidence);
+  assert.doesNotMatch(report, /new worktrees will not run it/);
+
+  // Another action that runs the launcher first still prepares worktrees.
+  evidence = writeEvidence(f, [
+    { ...managed, name: 'Renamed readiness action' },
+    { ...managed, runOnWorktreeCreate: false },
+  ]);
+  report = readiness.registration_report(f.root, evidence);
+  assert.match(report, /registered \(matched by command;/);
+  assert.doesNotMatch(report, /new worktrees will not run it/);
+
+  evidence = writeEvidence(f, [
+    { ...managed, runOnWorktreeCreate: false },
+  ]);
+  report = readiness.registration_report(f.root, evidence);
+  assert.match(report, /new worktrees will not run it/);
+});
+
+test('test_registration_evidence_shape_errors_are_input_errors', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const secretCommand = 'captured-shape-value-must-not-be-printed';
+  const path = join(f.tmp, 'captured-t3-actions.json');
+  const cases: (string | null)[] = [
+    null,
+    '{"actions":',
+    '{}',
+    '[null]',
+    '[{"name":"Only name"}]',
+    JSON.stringify([{ name: '', command: secretCommand }]),
+    JSON.stringify([{ name: 'Name', command: 42 }]),
+  ];
+  for (const content of cases) {
+    if (content === null) {
+      try {
+        unlinkSync(path);
+      } catch {
+        // missing_ok=True
+      }
+    } else {
+      writeText(path, content);
+    }
+    const result = runCli([
+      '--project',
+      f.root,
+      '--check',
+      '--registration-evidence',
+      path,
+    ]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^Invalid registration evidence:/);
+    assert.doesNotMatch(
+      result.stderr,
+      /T3 action registration: (missing|registered)/,
+    );
+    assert.doesNotMatch(result.stderr, /captured-shape-value-must-not-be-printed/);
+  }
+});
+
+test('test_registration_evidence_rejects_nonregular_oversize_and_deep_files', (t) => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 't3-evidence-')));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const fifo = join(tmp, 'evidence-fifo');
+  const fifoResult = spawnSync('mkfifo', [fifo], { encoding: 'utf8' });
+  assert.equal(statusOf(fifoResult), 0, fifoResult.stderr);
+  throwsRegex(
+    () => readiness.read_registration_evidence(fifo),
+    /Invalid registration evidence: expected a regular file/,
+  );
+
+  const oversize = join(tmp, 'oversize.json');
+  writeFileSync(oversize, Buffer.alloc(readiness.REGISTRATION_EVIDENCE_MAX_BYTES + 1, 32));
+  throwsRegex(
+    () => readiness.read_registration_evidence(oversize),
+    /Invalid registration evidence: file exceeds the 1 MiB size limit/,
+  );
+
+  const deep = join(tmp, 'deep.json');
+  writeText(deep, '['.repeat(10000) + '0' + ']'.repeat(10000));
+  throwsRegex(
+    () => readiness.read_registration_evidence(deep),
+    /Invalid registration evidence: malformed JSON: too deeply nested/,
+  );
+
+  const target = join(tmp, 'target.json');
+  const link = join(tmp, 'evidence-link.json');
+  writeText(target, '[]\n');
+  symlinkSync(target, link);
+  assert.deepEqual(readiness.read_registration_evidence(link), []);
+});
+
+test('test_registration_evidence_requires_check_mode', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const evidence = writeEvidence(f, []);
+  const result = runCli([
+    '--project',
+    f.root,
+    '--prepare',
+    '--registration-evidence',
+    evidence,
+  ]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /--registration-evidence requires --check/);
 });
 
 // --- Cross-port migration coverage (issue #117; no Python counterpart) ----

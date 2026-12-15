@@ -19,6 +19,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -34,6 +35,7 @@ import { ValueError } from '../scripts/lib/pyerrors.ts';
 import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
 import { readText } from '../scripts/lib/pyio.ts';
 import * as connections from '../scripts/memory_connections.ts';
+import * as setupMemory from '../scripts/setup_memory.ts';
 
 const CONFIG = `schema_version = 2
 [project]
@@ -164,7 +166,7 @@ class Consumer {
   private env = new EnvPatch();
 
   constructor(cleanup: (fn: () => void) => void) {
-    this.temp = mkdtempSync(join(tmpdir(), 'memory-connections-'));
+    this.temp = realpathSync(mkdtempSync(join(tmpdir(), 'memory-connections-')));
     this.root = join(this.temp, 'consumer');
     mkdirSync(this.root, { recursive: true });
     execFileSync('git', ['init', '-q', this.root]);
@@ -313,17 +315,22 @@ function runConnections(
         ? connections.connectionIgnoreEvidence(root)
         : [];
     if (evidence.length) {
+      const routingRepair = connections.nullRoutingSource(root)
+        ? 'refresh and commit the tracked generated routing' +
+          ' .agents/memory/config.md from the main checkout (null' +
+          ' memory.routing_source) and commit .gitignore before' +
+          ' creating worktrees'
+        : 'reconcile and commit the tracked routing source from the main' +
+          ` checkout (\`${connections.DEFAULT_RECONCILE}\`) and commit` +
+          ' .gitignore before creating worktrees';
       throw new ValueError(
         'This checkout carries the generated connection ignore' +
           ` entries ${evidence.map((line) => `\`${line}\``).join(', ')}` +
           ' but no connection selection is recorded in its routing —' +
-          ' the restored routing predates the opt-in, or the entries' +
-          ' are stale. If the opt-in is current, reconcile and commit' +
-          ' the tracked routing source from the main checkout' +
-          ` (\`${connections.DEFAULT_RECONCILE}\`) and commit .gitignore` +
-          ' before creating worktrees. If connections were deselected' +
-          ' or never selected, remove the entries through a reviewed' +
-          ' edit',
+          ' the restored or tracked routing predates the opt-in, or the' +
+          ` entries are stale. If the opt-in is current, ${routingRepair}.` +
+          ' If connections were deselected or never selected, remove the' +
+          ' entries through a reviewed edit',
       );
     }
     const warnings = [...leftoverWarnings];
@@ -1303,15 +1310,70 @@ test('test_claude_settings_disable_and_enable_all', withConsumer((c) => {
     JSON.stringify({ enableAllProjectMcpServers: true }),
   );
   enable(c, ['claude']);
-  const outcome = runConnections(c, { check: true });
+  let outcome = runConnections(c, { check: true });
+  assert.ok(
+    outcome.warnings.some((warning) =>
+      warning.includes('settings that wait for workspace trust'),
+    ),
+    outcome.warnings.join('\n'),
+  );
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: true },
+    },
+  });
+  outcome = runConnections(c, { check: true });
   assert.ok(
     !outcome.warnings.some((warning) =>
-      warning.includes('not explicitly approved'),
+      warning.includes('settings that wait for workspace trust') ||
+      warning.includes('has no recorded approval')
     ),
+    outcome.warnings.join('\n'),
   );
 }));
 
-test('test_claude_user_settings_approval_and_committed_caveat', withConsumer((c) => {
+test('test_claude_entry_state_applies_local_approval_only_with_trust', withConsumer((c) => {
+  const name = 'basic_memory';
+  const settings = join(c.root, '.claude/settings.local.json');
+  const state = () => connections.claudeEntryState(c.root, name, c.home, true);
+  writeFile(settings, JSON.stringify({ enabledMcpjsonServers: [name] }));
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: false },
+    },
+  });
+  assert.equal(state(), 'committed');
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: true },
+    },
+  });
+  assert.equal(state(), 'approved');
+
+  writeFile(settings, JSON.stringify({ disabledMcpjsonServers: [name] }));
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: false },
+    },
+  });
+  assert.equal(state(), 'disabled');
+
+  unlinkSync(settings);
+  const userSettings = join(c.home, '.claude/settings.json');
+  writeFile(userSettings, JSON.stringify({ enabledMcpjsonServers: [name] }));
+  assert.equal(state(), 'approved');
+  unlinkSync(userSettings);
+  for (const [trusted, expected] of [[false, 'committed'], [true, 'approved']]) {
+    c.claudeHome({
+      projects: {
+        [c.root]: { hasTrustDialogAccepted: trusted, enabledMcpjsonServers: [name] },
+      },
+    });
+    assert.equal(state(), expected);
+  }
+}));
+
+test('test_claude_user_settings_approval_and_committed_rejection', withConsumer((c) => {
   const user = join(c.home, '.claude');
   mkdirSync(user, { recursive: true });
   writeFile(
@@ -1332,11 +1394,18 @@ test('test_claude_user_settings_approval_and_committed_caveat', withConsumer((c)
     JSON.stringify({ disabledMcpjsonServers: ['basic_memory'] }),
   );
   git(c.root, ['add', '.claude/settings.json']);
-  outcome = runConnections(c, { check: true });
-  assert.ok(
-    outcome.warnings.some((warning) =>
-      warning.includes('workspace is trusted'),
-    ),
+  assertError(
+    () => runConnections(c, { check: true }),
+    /disabledMcpjsonServers/,
+  );
+  c.claudeHome({
+    projects: {
+      [c.root]: { hasTrustDialogAccepted: true },
+    },
+  });
+  assertError(
+    () => runConnections(c, { check: true }),
+    /disabledMcpjsonServers/,
   );
 }));
 
@@ -1419,6 +1488,32 @@ test('test_ignores_without_selection_flag_stale_routing_source', withConsumer((c
   );
 }));
 
+test('test_null_routing_source_stale_connection_copy_names_generated_file_repair', withConsumer((c) => {
+  enable(c, ['claude']);
+  writeFile(
+    join(c.root, '.agent-workflows-t3.json'),
+    JSON.stringify({ choice: 'enabled', memory: { routing_source: null } }),
+  );
+  const instructions = join(c.root, '.agents/memory/config.md');
+  writeFile(
+    instructions,
+    readText(instructions).split(
+      '<!-- agent-workflows:memory-connections:',
+    )[0],
+  );
+  unlinkSync(join(c.root, '.agents/memory/config.toml'));
+  unlinkSync(join(c.root, '.agents/memory/connections.json'));
+  assertError(
+    () =>
+      setupMemory.run_connections(c.root, {
+        profile: c.profile,
+        home: c.home,
+      }),
+    /refresh and commit the tracked generated routing \.agents\/memory\/config\.md/,
+    'reconcile-routing-source',
+  );
+}));
+
 test('test_identical_manual_entry_is_not_adopted', withConsumer((c) => {
   c.writeProfile();
   const profile = { endpoint: ENDPOINT, bearer_token_env: ENV_NAME };
@@ -1461,6 +1556,62 @@ test('test_routing_source_requires_committed_setup', withConsumer((c) => {
   assert.ok(
     connections.routingSourceDrift(c.root)?.includes('differs from HEAD'),
   );
+}));
+
+test('test_null_routing_source_drift_tracks_generated_file_state', withConsumer((c) => {
+  const routing = join(c.root, '.agents/memory/config.md');
+  writeFile(routing, 'routing');
+  writeFile(
+    join(c.root, '.agent-workflows-t3.json'),
+    JSON.stringify({ choice: 'enabled', memory: { routing_source: null } }),
+  );
+  assert.ok(
+    connections.routingSourceDrift(c.root)?.includes('not committed in HEAD'),
+  );
+  git(c.root, ['add', '.agents/memory/config.md']);
+  git(c.root, [
+    '-c',
+    'user.email=test@example',
+    '-c',
+    'user.name=test',
+    'commit',
+    '-qm',
+    'track generated routing',
+  ]);
+  assert.equal(connections.routingSourceDrift(c.root), null);
+
+  writeFile(routing, 'changed routing');
+  assert.ok(
+    connections.routingSourceDrift(c.root)?.includes('differs from HEAD'),
+  );
+  writeFile(routing, 'routing');
+  assert.equal(connections.routingSourceDrift(c.root), null);
+
+  for (const flag of ['skip-worktree', 'assume-unchanged']) {
+    git(c.root, ['update-index', `--${flag}`, '.agents/memory/config.md']);
+    const flagged = connections.routingSourceDrift(c.root);
+    assert.ok(flagged?.includes(flag), flagged ?? undefined);
+    assert.ok(
+      flagged?.includes('hide working-tree drift'),
+      flagged ?? undefined,
+    );
+    git(c.root, [
+      'update-index',
+      `--no-${flag}`,
+      '.agents/memory/config.md',
+    ]);
+    assert.equal(connections.routingSourceDrift(c.root), null);
+  }
+
+  writeFile(join(c.root, '.gitignore'), 'existing-ignore\n/.agents/memory/\n');
+  const drift = connections.routingSourceDrift(c.root);
+  assert.ok(drift?.includes('ignored'), drift ?? undefined);
+  const warning = connections.routingSourceWarning(
+    c.root,
+    'example-reconcile-command',
+  );
+  assert.ok(warning?.includes('unignored, committed in HEAD and clean'));
+  assert.ok(warning?.includes('declare a reviewed non-secret memory.routing_source'));
 }));
 
 test('test_nonobject_t3_config_is_diagnostic', withConsumer((c) => {

@@ -11,10 +11,12 @@ referenced environment variables are set — by name only. It is exposed as
 ## Invocation
 
 ```sh
-node bin/agent-workflows.ts mcp_configure discover [--root ROOT] [--format json|summary|machine]
-node scripts/mcp_configure.ts discover [--root ROOT] [--format json|summary|machine]
-node scripts/mcp_discover.ts [--root ROOT] [--format json|summary|machine]
+node .agent-workflows/bin/agent-workflows.ts mcp_configure discover [--root ROOT] [--format json|summary|machine]
 ```
+
+The command uses the default consumer dispatcher path; see [dispatcher
+paths](../README.md#dispatcher-paths) for the library checkout or a custom
+submodule path.
 
 `--root` selects the project checkout and defaults to `.`. `json` is the
 default and prints the versioned inventory, including the harness-detection
@@ -27,8 +29,8 @@ Discovery itself writes nothing. In Bash, the machine descriptor can feed a
 check without creating a file:
 
 ```sh
-node bin/agent-workflows.ts mcp_configure check --root . \
-  --machine <(node bin/agent-workflows.ts mcp_configure discover --root . --format machine)
+node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . \
+  --machine <(node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format machine)
 ```
 
 Library callers use:
@@ -74,6 +76,20 @@ failure. Individual registrations whose shape cannot be classified also use
 `unknown-inspection`. Tolerant JSONC parsing mirrors the existing project
 parsers.
 
+A JSON or JSONC file whose text is empty, or contains only JSON whitespace
+(space, tab, carriage return or line feed), is inspected successfully as zero
+registrations and carries the diagnostic "configuration file is empty;
+treating it as zero registrations". This applies to the Claude, OpenCode and
+Antigravity JSON/JSONC locations in both project and user scope. Empty Codex
+TOML already parses as an empty table. The JSON rule is deliberately narrow: a
+byte-order mark alone is not JSON whitespace, and a JSONC file containing only
+comments still contains comments, so both remain `unknown-inspection` parse
+failures. Files that cannot be opened, decoded or parsed also remain
+`unknown-inspection` and continue to block exact T3 duplicate analysis.
+`check`, `plan` and `apply` use the same empty-file rule for project files.
+Discovery lists regular files only, so a dangling symlink or a directory at a
+configuration path is not a source.
+
 ## Inventory metadata and shadowing
 
 Each registration reports name, client, scope, source, transport, disabled
@@ -100,7 +116,10 @@ command arguments or URL userinfo, paths, query strings or fragments. Remote
 endpoints are reduced to scheme, optional port and host classification.
 JSON uses `null` for the host and the summary shows `<redacted-host>`.
 This also protects private DNS names under public suffixes, which cannot
-be identified reliably from local configuration alone.
+be identified reliably from local configuration alone. `check` renders
+inspected registration endpoints through the same boundary: scheme, optional
+port and host class remain available, while the host is `<redacted-host>`
+unless the exact URL is already declared in the tracked manifest.
 
 Executable paths follow harness detection's redaction: standard OS binary
 directories literally, `<project>/.../<command>` inside the checkout, allowlisted home
@@ -117,7 +136,9 @@ The descriptor has the shape `mcp_configure check --machine` accepts:
 - `executables`: launch commands from inventoried registrations that resolve
   on this machine;
 - `local_config_refs`: each discovered remote registration has a report-local
-  reference with its client, registration name and source identifier.
+  `discovered-endpoint-N` reference with its client, registration name and
+  source identifier. The number is only this report's position for that remote
+  registration; it is not a stable cross-machine service identity.
 - `registrations`: empty, pending explicit service-to-registration bindings.
 
 The generated descriptor supplies the same check inputs as a hand-written
@@ -145,6 +166,59 @@ owner-supplied `--mapping` data.
 The same full inventory is the evidence input to the confirmed
 manifest adoption flow documented in
 [`mcp-requirements.md`](mcp-requirements.md#inventory-comparison-and-manifest-adoption).
+Adoption never copies `discovered-endpoint-N` keys into
+`.agents/mcp-requirements.json`: a machine-local manifest reference is derived
+from the effective service ID as `<service-id>-endpoint` instead. The report-local
+keys remain valid only inside the one inventory that generated them.
+
+## Update-plan advisory
+
+`update plan` reports what this inventory shows as an advisory `mcp` section:
+a summary count near the top, an `MCP findings` section in the text, and the
+same data in JSON. It covers this machine only. It writes nothing, contacts
+no server, never stops the plan and never changes the exit code.
+
+- **Manifest.** When project files or Claude's checkout-specific entries
+  register servers but `.agents/mcp-requirements.json` is missing, the plan
+  says how many and points to `configure-mcp`. Personal user-scope servers
+  don't count. An invalid or unreadable manifest is a finding too.
+- **Unreadable files.** A client file that exists but can't be read or isn't
+  a regular file is named, never treated as absent. Personal user-scope files
+  are included only when the consumer enabled memory.
+- **Basic Memory per harness.** Only for a consumer that enabled memory: each
+  detected harness is looked up by the configured `mcp_server` name,
+  including its underscore/hyphen variant.
+
+| Status | Meaning |
+| --- | --- |
+| `registered` | An enabled entry was found in a file the harness reads. For Claude, it isn't switched off with `/mcp`, and a project entry is approved. For Codex, a project entry is in a trusted checkout. |
+| `unknown` | Everything else, with the reason in the row. |
+
+`registered` doesn't mean the connection works: the address isn't compared,
+nothing is contacted, and other filters such as Claude's `deniedMcpServers`
+aren't checked.
+
+A missing entry is `unknown`, not "not registered", because every harness can
+get the connection from a place this toolkit doesn't read: T3, plugins,
+account connectors or apps, or other configuration layers. Cursor, Grok,
+JetBrains and Zed are always `unknown` because the toolkit reads none of their
+configuration. Devin is too: it may import Claude's files, but the toolkit
+can't verify that it does.
+
+A Claude entry is also `unknown` when `CLAUDE_CONFIG_DIR` is set. In a linked
+Git worktree, the toolkit reads Claude's entries, approvals and `/mcp` choices
+where Claude keeps them: under the main checkout. See
+[the Claude guide](claude.md#review-the-connection-scope).
+
+`finding_count` counts what the owner can act on: a manifest notice, an
+unreadable file, a memory choice or server name that can't be read, or an
+entry that is disabled, unapproved, untrusted or malformed. `unknown_count`
+counts the `unknown` rows, so one harness can appear in both. In JSON, `state`
+is `incomplete` when a client file, the manifest or the memory settings could
+not be read.
+
+A dispatcher at v0.4.0 or older has no `mcp` section, so the first report
+comes from the plan run after adopting the new revision.
 
 ## Non-goals
 

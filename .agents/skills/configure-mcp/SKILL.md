@@ -11,12 +11,16 @@ configuration covers them on this machine, and — only after explicit owner
 confirmation of a reviewed plan — apply the bounded edits that align the
 selected services. Covered clients: Claude (`.mcp.json` plus the
 `.claude/settings.local.json` approval signals), Codex
-(`.codex/config.toml`), OpenCode (`opencode.json`), Antigravity
-(`.agents/mcp_config.json`, opt-in via `--clients`), and T3 Code (agent-led
-environment/project state, selected alone as `--clients t3`). The manifest contract is
-documented in [MCP service requirements](../../../docs/mcp-requirements.md);
+(`.codex/config.toml`), OpenCode (`opencode.json`, `opencode.jsonc`,
+`.opencode/opencode.json` and `.opencode/opencode.jsonc` for inspection),
+Antigravity (`.agents/mcp_config.json`, opt-in via `--clients`), and T3 Code
+(agent-led environment/project state, selected alone as `--clients t3`).
+The manifest contract is documented in [MCP service requirements](../../../docs/mcp-requirements.md);
 all work goes through the deterministic helper
 [`scripts/mcp_configure.ts`](../../../scripts/mcp_configure.ts).
+Commands use the default consumer dispatcher path; see [dispatcher
+paths](../../../README.md#dispatcher-paths) for the library checkout or a
+custom submodule path.
 
 ## Check only (default)
 
@@ -24,7 +28,7 @@ The check path is the default and writes nothing — no configuration,
 installation or authentication changes, ever:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure check --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . \
   --clients claude,codex,opencode,antigravity [--mapping FILE] [--machine FILE]
 ```
 
@@ -36,7 +40,10 @@ executables present on this machine and the resolved `local_config_ref`/
 itself unless `--no-inventory` is passed; `--inventory` supplies a captured
 redacted report instead. All contain names and pointers only — never values.
 Without a mapping, matching registrations surface as unconfirmed candidates.
-When `--machine` is absent, `check` uses the inventory's embedded generated
+OpenCode candidates and matches name the project file they were read from; a
+same-name registration in two OpenCode project files is a conflict naming
+both files even though OpenCode's own precedence would select one. When
+`--machine` is absent, `check` uses the inventory's embedded generated
 machine descriptor.
 
 When no reviewed `--machine` file exists, use the read-only discovery
@@ -46,24 +53,30 @@ descriptor, so Bash process substitution can feed it without creating a
 file:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure check --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . \
   --clients claude,codex,opencode,antigravity [--mapping FILE] \
-  --machine <(node bin/agent-workflows.ts mcp_configure discover --root . --format machine)
+  --machine <(node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format machine)
 ```
 
 Inspect the full inventory separately when registration scope, shadowing or
 parse state matters:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure discover --root . --format json
-node bin/agent-workflows.ts mcp_configure discover --root . --format summary
+node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format json
+node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format summary
 ```
 
-Discovery is read-only and never launches clients or MCP servers. It checks
-referenced environment variables by name only and redacts env/header values,
-URL userinfo/query material and private endpoint hostnames. Machine-local
+Discovery and `check` are read-only and never launch clients or MCP servers.
+They check referenced environment variables by name only and redact env/header
+values, URL userinfo/query material and endpoint hostnames. `check` keeps safe
+endpoint facts (scheme, optional port and host class) and may name a host only
+when the exact URL is declared in the tracked manifest. Machine-local
 `local_config_ref` details that cannot be represented as names or references
 still need an owner-reviewed descriptor file.
+
+An empty or whitespace-only Claude, OpenCode or Antigravity project file is
+readable with zero registrations. `check` and `plan` name it in a diagnostic.
+The exact rule is in [MCP discovery](../../../docs/mcp-discovery.md).
 
 Report each declared service per client with its state:
 
@@ -112,9 +125,10 @@ the result as versioned decision input:
   "version": 1,
   "adopt": [
     {
-      "key": "claude/example",
+      "key": "claude/basic-memory",
+      "id": "project-memory",
       "purpose": "Why this project uses the service.",
-      "url": "https://service.example.test/mcp",
+      "url": "https://memory.example.test/mcp",
       "auth": { "mechanism": "oauth" },
       "required": false,
       "workflows": ["*"],
@@ -127,18 +141,55 @@ the result as versioned decision input:
 }
 ```
 
+`id` is optional. Omit it to use the portable derived service ID: the normalized
+registration name, lowercase with separators folded to `-`, with no client
+prefix, scope suffix or numeric disambiguator. The same registration name in
+Claude, Codex, OpenCode and Antigravity therefore derives the same service ID.
+When supplied, `id` must match `^[a-z][a-z0-9-]*$`; an invalid value is refused
+before preview generation or any write. Every preview candidate carries the
+effective `service_id`. The default purpose is client-free (`MCP service
+registered as <name> in this project.`); override it when the project needs a
+more specific declaration.
+
 A remote entry requires `url` or explicit `machine_local: true`. The diff
-shows the selected connection and conservative defaults. Report conflicting URLs
-for existing services and preserve their approved entries. Never mark an entry adopted merely because its name or
+shows the selected connection and conservative defaults. A machine-local remote
+connection uses `<service-id>-endpoint` as its `local_config_ref`; adoption
+never copies a discovery report's positional `discovered-endpoint-N` key, so the
+manifest means the same thing regardless of registration order or count on a
+machine. Stdio entries keep the machine-local `MCP_COMMAND_<ID>` command
+reference. Report conflicting URLs for existing services and preserve their
+approved entries. Never mark an entry adopted merely because its name or
 redacted endpoint seems similar to a declaration. Unknown or unsupported
 inventory shapes stay pending.
+
+If two adopted registrations resolve to the same service ID — whether derived
+or through explicit `id` values — all colliding entries stay pending and neither
+is written. The pending reason names the owner's choices: adopt one registration
+and map the other client registration to that service through `--mapping`, or
+give the services distinct `id` values. Candidates the owner did not adopt are
+unaffected.
+
+Adoption recognizes services already declared under the derived ID, the raw
+registration name, or the v0.4.0 form `<client>-<derived-id>` for any supported
+client, so rerunning adoption does not append a duplicate and the existing entry
+is preserved. It does not rewrite old manifests automatically. To correct an
+entry v0.4.0 already wrote, make a reviewed consumer edit: remove the `<client>-`
+prefix from `id` and update the service-ID keys in `--mapping` and in each
+machine descriptor's `registrations` to match the new `id`. For a remote
+machine-local entry, replace `discovered-endpoint-N` in `local_config_ref` with
+`<service-id>-endpoint` and rename the matching `local_config_refs` key in each
+machine's descriptor from `discovered-endpoint-N` to `<service-id>-endpoint`.
+For a stdio entry, `command_ref` can stay as it is; if renamed to
+`MCP_COMMAND_<ID>`, rename the matching environment variable or
+machine-descriptor key (`local_config_refs` / `env`) in the same edit.
+Optionally remove the client name from `purpose`.
 
 Before confirmation, run the preview and show the owner the exact
 `manifest.json_diff` and `selections.json_diff` values:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure adopt-manifest --root . \
-  --inventory <(node bin/agent-workflows.ts mcp_configure discover --root . --format json) \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure adopt-manifest --root . \
+  --inventory <(node .agent-workflows/bin/agent-workflows.ts mcp_configure discover --root . --format json) \
   --decisions DECISIONS_JSON
 ```
 
@@ -170,7 +221,7 @@ service recipes. Install and update never use the catalog.
 Read the offer report first; it writes nothing:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure catalog --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure catalog --root . \
   [--machine-selections FILE]
 ```
 
@@ -226,7 +277,7 @@ and malformed overrides refuse.
 Preview the exact activation diff before any write:
 
 ```bash
-node bin/agent-workflows.ts mcp_configure activate-catalog --root . \
+node .agent-workflows/bin/agent-workflows.ts mcp_configure activate-catalog --root . \
   --decisions DECISIONS_JSON [--selections-file FILE]
 ```
 
@@ -257,15 +308,64 @@ recorded sequence:
 3. The owner confirms the selections and mapping; record them in the JSON
    input files.
 4. Build the redacted plan:
-   `node bin/agent-workflows.ts mcp_configure plan --root . --clients ... \
+   `node .agent-workflows/bin/agent-workflows.ts mcp_configure plan --root . --clients ... \
    --mapping FILE [--machine FILE] [--selections FILE] [--external FILE] \
    --out PLAN`.
-   It contains translated entries, approval additions, destination digests,
-   destination inspection, evaluated `--external` proposals and conflicts —
-   names and pointers only. Machine-local `local_config_ref` endpoints stay
-   as `<local_config_ref:...>` placeholders, and path-bearing or URL-bearing
-   stdio `command_ref` commands stay as `<command_ref:...>` placeholders;
-   neither private value appears in plan output.
+   It contains translated entries, scoped server approval additions,
+   destination digests and inspection, evaluated `--external` proposals and
+   conflicts — names and pointers only. Machine-local `local_config_ref` endpoints stay
+   as `<local_config_ref:...>` placeholders. An owner-selected source
+   registration whose endpoint is not exactly declared in the manifest, or
+   whose stdio argv is not a safe executable plus simple flags, stays as a
+   `<source_ref:client/registration>` placeholder with the source client
+   file's digest recorded in the plan. OpenCode source references also carry
+   the project file they were read from, so apply does not silently follow a
+   registration that moved between OpenCode files. Hidden remote `source_ref`
+   endpoints are machine-local; when the hidden URL carries userinfo, a
+   query string or a fragment, the plan emits a redacted diagnostic naming
+   only those URL component kinds. A stdio `command_ref` remains visible
+   only for a safe bare executable plus simple flags; paths, URLs,
+   whitespace-bearing tokens, bare hostnames or IP addresses, host arguments
+   and other non-simple arguments stay as `<command_ref:...>` placeholders.
+   Neither private value appears in plan output. OpenCode inspection reports
+   `files` (per-file presence/readability/symlink/boundary state),
+   `canonical_present`, `write_file`, `paste_file`, result-level
+   `registration_file` and OpenCode-only `candidate_files`, and action-level
+   `manual`. The manual object names `key_path` (`mcp.servers.<name>` for v2,
+   or `mcp.<name>` for a v1-only target), `key_form`, `form_note`, a redacted
+   whole-document `snippet`, merge `instructions`, per-placeholder
+   `placeholders` and `private_value_boundary`; placeholder details say what
+   the value stands for and whether the owner finds it in a machine descriptor
+   key, a command reference, the source client file/registration or the
+   machine-local personal selection, never the private value itself. Merge the
+   snippet's entry at `key_path`; the document shape is context only and must
+   not become a second top-level `mcp` key. A `command_ref` or `source_ref`
+   placeholder in a command expands to the executable followed by each
+   argument as separate array items. Non-private structure such as OpenCode's
+   `type` and environment-variable reference forms stays visible. The
+   project-file inspection order is
+   `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`, then
+   `.opencode/opencode.jsonc` (`opencode.json` before `opencode.jsonc`
+   inside `.opencode/`); this order follows `scripts/memory_connections.ts`
+   and is not confirmed against a live OpenCode client. OpenCode writes remain
+   targeted at `opencode.json`: when that file already exists it stays the
+   destination, and when no OpenCode project file exists the helper may create
+   it. When the project instead has only alternate OpenCode files
+   (`opencode.jsonc` and/or `.opencode/` files), the helper never edits them
+   and never creates `opencode.json` beside them; the action is manual,
+   writes nothing, and shows the exact redacted entry plus the
+   highest-precedence existing file to paste it into. If the entry resolves
+   to private or machine-local values inside a Git worktree, the instructions
+   first require the repository `.gitignore` boundary enforced by `apply`.
+   Unreadable, malformed, non-regular, symlink-looping or outside-checkout
+   OpenCode files never count as absent; a symlink whose regular-file target
+   stays inside the checkout is inspected like the target. An empty or
+   whitespace-only OpenCode file is readable and still counts as an existing
+   file when choosing between the canonical write and an alternate-file manual
+   edit. For an entry in an
+   alternate file, the only working plan resolution is `keep`; changing it
+   requires a manual edit and a new plan because `add`, `replace` and
+   `reenable` make apply refuse everything.
 5. Before asking for confirmation, show every harness's selected service,
    resolved destination, tracked/ignored Git status (`tracked`, `ignored`
    plus source, `untracked` or `not-git`) and a redacted change summary.
@@ -285,15 +385,18 @@ recorded sequence:
 6. The owner reviews the plan: sets `"confirmed": true` and records a
    `resolution` (`keep`, `reenable`, `replace` or `add`) on every
    `conflict-needs-resolution` action.
-7. Apply: `node bin/agent-workflows.ts mcp_configure apply --plan PLAN --confirm \
+7. Apply: `node .agent-workflows/bin/agent-workflows.ts mcp_configure apply --plan PLAN --confirm \
    [--machine FILE]`. `--confirm` is the recorded explicit go-ahead after
    owner review. Supply `--machine FILE` when the plan carries
    `local_config_ref` or redacted `command_ref` placeholders. Use the
    owner-reviewed descriptor from planning because discovery-generated
    descriptors may omit these values. The helper resolves machine-local
    values only into the write payload, never back
-   into the refreshed plan. The helper re-reads every destination and
-   refuses the whole plan — zero writes — on a stale digest, a missing
+   into the refreshed plan. For `source_ref` placeholders it re-reads the
+   named registration from the source client file inside the checkout and
+   resolves that placeholder only into the write payload as well. The helper
+   re-reads every destination and every OpenCode project-file slot needed
+   to detect a new competing file, then refuses the whole plan — zero writes — on a stale digest, a missing
    confirmation, an unresolved conflict, an unresolved or rejected external
    proposal, a malformed plan or a checkout-boundary violation. A successful
    apply refreshes the plan file's digests and applied markers, so
@@ -309,9 +412,11 @@ recorded sequence:
 - Never copy credential or environment values, tokens or session state —
   entries reference credential names only, in each client's native syntax.
 - Introduce no broad grants: approvals stay scoped to the selected
-  registrations (`mcp__<name>`); the helper reports but never creates an
-  `enableAllProjectMcpServers` grant, and explicit disables need a recorded
-  resolution.
+  registrations in `enabledMcpjsonServers`. The helper reports but never
+  creates an `enableAllProjectMcpServers` grant, never adds a
+  `permissions.allow` rule, and explicit disables need a recorded resolution.
+  Claude can still ask before using a newly configured server's tools unless
+  the owner allows them separately.
 - Codex trust stays a separately reported prerequisite; global trust
   settings are not edited. Home-folder client configuration is out of
   scope.
@@ -320,16 +425,22 @@ recorded sequence:
   parent-escaping destinations, symlinked parent directories that escape the
   checkout, existing or dangling symlinks into `$HOME`, and symlink loops
   before any write.
-- Keep private endpoints, private stdio `command_ref` commands/paths and
-  credential values out of tracked files and plan output. Inside a Git
-  repository, generated files carrying machine-local `local_config_ref`
-  endpoints or resolved `command_ref` commands must be ignored by a
-  repository `.gitignore` (commit it so fresh checkouts inherit the rule);
-  tracked, unignored, `.git/info/exclude`-only and global-only-excluded
-  destinations are refused. Outside a Git repository (`git_status: not-git`),
-  Git tracking and ignore checks are unavailable and reported as `not-git`.
-  Preserve unrelated registrations and settings byte-for-byte unless the
-  reviewed plan explicitly changes them.
+- Keep private endpoints, owner-selected source endpoints/commands, private
+  stdio `command_ref` commands/paths, host-like or whitespace-bearing command
+  tokens and credential values out of tracked files and plan output. Inside a
+  Git repository, generated files carrying machine-local `local_config_ref`
+  endpoints, hidden remote `source_ref` endpoints or resolved `command_ref`
+  commands must be ignored by a repository `.gitignore` (commit it so fresh
+  checkouts inherit the rule); tracked, unignored,
+  `.git/info/exclude`-only and global-only-excluded destinations are
+  refused. Hidden stdio `source_ref` commands remain redacted in plan
+  output. They warn when their destination is tracked or unignored so the
+  owner reviews the hidden source before applying, and they enforce the
+  same repository `.gitignore` boundary when the service is backed by
+  `local_config_ref` or `command_ref`. Outside a Git repository
+  (`git_status: not-git`), Git tracking and ignore checks are unavailable
+  and reported as `not-git`. Preserve unrelated registrations and settings
+  byte-for-byte unless the reviewed plan explicitly changes them.
 
 ## Reporting
 
@@ -375,7 +486,7 @@ review inputs offline, and the agent performs any approved writes itself:
    from registration state; a denied, expired or mismatched access result
    stops the flow before writes.
 3. **Check/plan (helper, offline).** Run
-   `node bin/agent-workflows.ts mcp_configure check --root . --clients t3 \
+   `node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . --clients t3 \
    --mapping FILE --machine FILE --t3-state CAPTURE --inventory INVENTORY \
    [--machine-selections FILE] [--t3-scope project|environment]` and the
    matching `plan` command. `t3` must be selected alone — never mixed with
@@ -387,11 +498,15 @@ review inputs offline, and the agent performs any approved writes itself:
    T3-only personal selections produce no checkout-client writes. Output is
    redacted: credential values, opaque stored values, captured endpoint hosts,
    personal endpoints and commands, private machine-local endpoints, command
-   paths and stdio argv never appear. The plan includes the checkout path for
+   paths, host-like or whitespace-bearing command tokens and stdio argv never
+   appear. The plan includes the checkout path for
    target binding and a canonical recursive object-key-normalized digest of both
    scope maps, the verified environment, registered project, checkout, write
    scope, resolution-input digests (including the machine-local selections
-   document) and the ordered actions.
+   document) and the ordered actions. When a checkout source is unreadable or
+   unknown-inspection, the inventory diagnostic names its client and the
+   already-redacted discovery path; malformed supplied inventory values fall
+   back without echoing an untrusted raw path.
 4. **Confirm (owner).** The owner reviews the redacted plan, sets
    `"confirmed": true` and records a resolution object whose only field is
    `"kind"` (`keep`, `reenable`, `replace` or `add`) on every conflicted
@@ -448,12 +563,15 @@ review inputs offline, and the agent performs any approved writes itself:
    a fresh read and a fresh owner-confirmed plan.
 
 Classification and conflict rules match the checkout clients, plus T3-specific
-evidence: T3 silently shadows same-name checkout registrations inside its
-sessions, so exact-name and Codex hyphen/underscore-alias checkout evidence is
-reported as conflict; project-scope enabled overrides and inherited
-environment registrations make exact effective equality unprovable and are
-never guessed. Opaque stored credentials are never equated — exact equality
-must be proven field by field. For a service with no declared credential,
+evidence: exact-name and Codex hyphen/underscore-alias checkout evidence is a
+conflict. When a name is also in the client's project file, T3's entry answers
+in Claude, Codex and Devin, but OpenCode and Antigravity show both entries and
+the plain name is the project file's. See the
+[tested versions, T3's copy names and untested cases](../setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
+Project-scope enabled overrides and inherited environment registrations make
+exact effective equality unprovable and are never guessed. Opaque stored
+credentials are never equated — exact equality must be proven field by field.
+For a service with no declared credential,
 a machine profile that omits `bearer_token_env` produces a remote entry
 without an Authorization header. An invalid bearer reference, unresolved
 credential effects and unparseable captures stay `unknown-inspection`, never

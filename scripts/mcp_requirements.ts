@@ -20,7 +20,7 @@
  * call time. Validation implements the normative JSON Schema in
  * `docs/mcp-requirements.schema.json` without third-party dependencies.
  */
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pyRepr, pyStr, pyTypeName } from './lib/pyrepr.ts';
 import {
@@ -30,6 +30,7 @@ import {
   pyJsonLoads,
 } from './lib/pyloads.ts';
 import { readText } from './lib/pyio.ts';
+import { probeRegularFile } from './lib/regular_file.ts';
 import {
   AttributeError,
   KeyError,
@@ -291,14 +292,6 @@ function pyContains(container: unknown, item: unknown): boolean {
   );
 }
 
-function isFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Read and validate a manifest file; return the parsed manifest.
  *
@@ -346,11 +339,17 @@ export function load(path: string, root?: string): Map<string, unknown> {
  * Return the consumer manifest under `root`, or null when absent.
  *
  * Absence is not an error: the file is optional and callers keep their
- * existing behavior without it.
+ * existing behavior without it. A named pipe, broken link or directory in
+ * its place is an error.
  */
 export function loadManifest(root: string): Map<string, unknown> | null {
   const path = join(root, MANIFEST);
-  if (!isFile(path)) return null;
+  const probe = probeRegularFile(path);
+  if (probe.state === 'absent') return null;
+  if (probe.state !== 'file') {
+    const problem = probe.state === 'unusual' ? `is ${probe.description}` : 'cannot be inspected';
+    throw new ValueError(`${MANIFEST} ${problem}; it was not read`);
+  }
   return load(path, root);
 }
 
