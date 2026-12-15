@@ -3181,3 +3181,157 @@ test('literal %25 paths pass while 4x/5x nested encoded separators refuse', () =
     );
   }
 });
+
+test('space-separated credential labels refuse while benign "First pass:" prose passes', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinel = 'SEEKRET-999';
+
+  for (const [spec, pattern] of [
+    [
+      projectRemoteSpec({ purpose: `Uses API key: ${sentinel}` }),
+      /purpose must not contain/,
+    ],
+    [
+      personalRemoteSpec({ purpose: `Uses Private key: ${sentinel}` }),
+      /purpose must not contain/,
+    ],
+    [
+      projectRemoteSpec({ verification: `Test with API key: ${sentinel}` }),
+      /verification must not contain/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: `Uses API key: ${sentinel}` },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      projectRemoteSpec({ purpose: `Uses MCP_PASS: ${sentinel} locally` }),
+      /purpose must not contain/,
+    ],
+  ] as const) {
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      pattern,
+    );
+    assert.ok(!err.message.includes(sentinel));
+  }
+
+  // Ordinary English verification/purpose prose with "First pass:" stays valid.
+  const ok = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({
+      purpose: 'First pass: summarize repository docs.',
+      verification: 'First pass: list the MCP tools.',
+    }),
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'docs-api');
+});
+
+test('guidance with private IP endpoint refuses on add and redacts in legacy manifest preview', () => {
+  const ipGuide = 'docs/10.0.0.5:8080/guide.md';
+  const ipOnlyGuide = 'docs/192.168.1.10/guide.md';
+  const root = makeRoot({
+    [ipGuide]: 'private ip guide\n',
+    [ipOnlyGuide]: 'private ip only guide\n',
+    'AGENTS.md': 'rules\n',
+  });
+  const selections = emptySelections();
+
+  for (const badGuide of [ipGuide, ipOnlyGuide]) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ guidance: [badGuide] }),
+          selections,
+        }),
+      /guidance\[0\] must be a normalized repo-relative path/,
+    );
+    assert.ok(!err.message.includes('10.0.0.5'));
+    assert.ok(!err.message.includes('192.168.1.10'));
+  }
+
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  writeFileSync(
+    join(root, '.agents', 'mcp-requirements.json'),
+    `${JSON.stringify(
+      {
+        version: 1,
+        services: [
+          {
+            id: 'legacy-ip-guide',
+            purpose: 'Legacy service with private IP guidance.',
+            required: false,
+            workflows: ['*'],
+            guidance: [ipGuide],
+            connection: { type: 'remote', url: 'https://legacy.example.test/mcp' },
+            verification: { description: 'Read one item.', read_only: true },
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const built = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'fresh-service' }),
+    selections,
+  });
+  noLeak(built.preview, ['10.0.0.5', '8080'], 'preview');
+  const writeServices = get(built.writeManifestDocument, 'services') as Array<Record<string, unknown>>;
+  assert.deepEqual(writeServices[0].guidance, [ipGuide]);
+});
+
+test('nested percent-encoded parameter names refuse while literal %25 query values stay valid', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'tool');
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinel = 'SEEKRET-999';
+
+  for (const url of [
+    `https://private.example.test/mcp?%2525252574oken=${sentinel}`,
+    `https://private.example.test/mcp?%252525252574oken=${sentinel}`,
+  ]) {
+    const persErr = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      /literal credentials/,
+    );
+    assert.ok(!persErr.message.includes(sentinel));
+
+    const stdioErr = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'stdio-nested-key',
+            layer: 'personal',
+            connection: { type: 'stdio', command: [exe, url] },
+            clients: ['claude'],
+          },
+          selections,
+        }),
+      /literal credentials/,
+    );
+    assert.ok(!stdioErr.message.includes(sentinel));
+  }
+
+  const ok = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec({
+      connection: { type: 'remote', url: 'https://private.example.test/mcp?discount=100%25' },
+    }),
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'paper-remote');
+});

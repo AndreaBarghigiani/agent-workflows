@@ -155,7 +155,7 @@ function clientOf(value: unknown, where: string): SelectionClient {
  * paste a secret by mistake.
  */
 const CREDENTIAL_PARAM_KEY =
-  /^(?:.*[_-])?(?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|auth|authorization|bearer|secret|client[_-]?secret|pass(?:word|wd)?|pwd|credential|credentials|private[_-]?key|session(?:[_-]?id)?|jwt|pat|key)$/i;
+  /^(?:.*[-_ ])?(?:(?:api|access|secret|private|signing|auth)[-_ ]?key|apikey|token|access[-_ ]?token|refresh[-_ ]?token|auth|authorization|bearer|secret|client[-_ ]?secret|pass(?:word|wd)?|pwd|credential|credentials|session(?:[_-]?id)?|jwt|pat|key)$/i;
 const CAMEL_CREDENTIAL_KEY =
   /(?:^|[a-z0-9])(?:ApiKey|AccessKey|SecretKey|PrivateKey|SigningKey|AuthKey|SessionId|Token|Auth|Authorization|Bearer|Secret|Pass(?:word|wd)?|Pwd|Credential|Credentials|Jwt|Pat)$/;
 const STRICT_CAMEL_CREDENTIAL_KEY =
@@ -340,11 +340,16 @@ function hasPrivateEndpointInPath(url: string): boolean {
 /** Whether one URL parameter name/value pair carries a literal credential. */
 function credentialParam(key: string, value: string): boolean {
   const name = uriDecodedFully(key);
+  const namePlusDecoded = uriDecodedFully(key.replace(/\+/g, ' '));
   const val = uriDecodedFully(value);
   const plusDecoded = uriDecodedFully(value.replace(/\+/g, ' '));
   return (
+    /%[0-9A-Fa-f]{2}/.test(name) ||
+    /%[0-9A-Fa-f]{2}/.test(namePlusDecoded) ||
     /%[0-9A-Fa-f]{2}/.test(val) ||
+    /%[0-9A-Fa-f]{2}/.test(plusDecoded) ||
     CREDENTIAL_PARAM_KEY.test(name) ||
+    CREDENTIAL_PARAM_KEY.test(namePlusDecoded) ||
     CAMEL_CREDENTIAL_KEY.test(name) ||
     STRICT_CAMEL_CREDENTIAL_KEY.test(name) ||
     LITERAL_CREDENTIAL.test(name) ||
@@ -352,8 +357,8 @@ function credentialParam(key: string, value: string): boolean {
     LITERAL_CREDENTIAL.test(val) ||
     EMBEDDED_CREDENTIAL_TOKEN.test(val) ||
     EMBEDDED_CREDENTIAL_TOKEN.test(plusDecoded) ||
-    REF_CREDENTIAL_ASSIGNMENT.test(val) ||
-    REF_CREDENTIAL_ASSIGNMENT.test(plusDecoded)
+    hasCredentialAssignment(val) ||
+    hasCredentialAssignment(plusDecoded)
   );
 }
 
@@ -533,7 +538,18 @@ const HOST_PORT =
 const PRIVATE_HOST =
   /(?:^|[^A-Za-z0-9])(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))(?=$|[^A-Za-z0-9-])/i;
 const REF_CREDENTIAL_ASSIGNMENT =
-  /\b[A-Za-z0-9_-]*(?:api[-_]?key|apikey|token|access[-_]?token|refresh[-_]?token|auth|authorization|bearer|secret|client[-_]?secret|(?<![YyOo])pass(?:word|wd)?|pwd|credential|credentials|private[-_]?key|session[-_]?id|jwt|pat)\b[`"'\])}>]*\s*[=:]\s*\S+/i;
+  /\b[A-Za-z0-9_-]*(?:(?:api|access|secret|private|signing|auth)[-_ ]?key|apikey|token|access[-_ ]?token|refresh[-_ ]?token|auth|authorization|bearer|secret|client[-_ ]?secret|password|passwd|pwd|credential|credentials|session[-_ ]?id|jwt|pat)\b[`"'\])}>]*\s*[=:]\s*\S+/i;
+const REF_PASS_EQ =
+  /(?:^|[^A-Za-z0-9])[A-Za-z0-9_-]*(?<![YyOo])pass\b[`"'\])}>]*\s*=\s*\S+/i;
+const REF_ENV_PASS_COLON = /\b[A-Z][A-Z0-9_-]*_PASS\b[`"'\])}>]*\s*:\s*\S+/;
+
+function hasCredentialAssignment(text: string): boolean {
+  return (
+    REF_CREDENTIAL_ASSIGNMENT.test(text) ||
+    REF_PASS_EQ.test(text) ||
+    REF_ENV_PASS_COLON.test(text)
+  );
+}
 
 function isSafeProjectText(value: unknown): value is string {
   return (
@@ -552,7 +568,7 @@ function isSafeProjectText(value: unknown): value is string {
     !IPV6_LITERAL.test(value) &&
     !HOST_PORT.test(value) &&
     !PRIVATE_HOST.test(value) &&
-    !REF_CREDENTIAL_ASSIGNMENT.test(value) &&
+    !hasCredentialAssignment(value) &&
     !EMBEDDED_CREDENTIAL_TOKEN.test(value)
   );
 }
@@ -574,10 +590,14 @@ function isSafeGuidancePath(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     normalizedRepoPath(value) &&
+    !value.includes('://') &&
+    !IPV4_LITERAL.test(value) &&
+    !IPV6_LITERAL.test(value) &&
+    !HOST_PORT.test(value) &&
+    !PRIVATE_HOST.test(value) &&
     !LITERAL_CREDENTIAL.test(value) &&
     !EMBEDDED_CREDENTIAL_TOKEN.test(value) &&
-    !REF_CREDENTIAL_ASSIGNMENT.test(value) &&
-    !PRIVATE_HOST.test(value)
+    !hasCredentialAssignment(value)
   );
 }
 
@@ -869,7 +889,7 @@ export function parseAddSpec(input: unknown): AddSpec {
     if (
       layer === 'project'
         ? !isSafeProjectText(spec.purpose)
-        : REF_CREDENTIAL_ASSIGNMENT.test(spec.purpose) ||
+        : hasCredentialAssignment(spec.purpose) ||
           EMBEDDED_CREDENTIAL_TOKEN.test(spec.purpose)
     ) {
       throw new ValueError(
@@ -1003,7 +1023,7 @@ function pathSegmentsContainCredential(segments: readonly string[]): boolean {
       if (
         LITERAL_CREDENTIAL.test(part) ||
         EMBEDDED_CREDENTIAL_TOKEN.test(part) ||
-        REF_CREDENTIAL_ASSIGNMENT.test(part)
+        hasCredentialAssignment(part)
       ) {
         return true;
       }
