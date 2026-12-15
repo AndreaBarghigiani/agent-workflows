@@ -1408,7 +1408,8 @@ test('test_v050_connection_routing_is_stale_not_customized', withConsumer((c) =>
   enable(c);
   const instructions = join(c.root, '.agents/memory/config.md');
   const current = readText(instructions);
-  // The exact text v0.4.0 through v0.5.0 generated: the same paragraph
+  // The exact text that releases v0.4.0 through v0.5.0 of the earlier
+  // private repository generated: the same paragraph
   // naming the Python helper (#139).
   const python = current.replace(
     '`setup_memory_connections`',

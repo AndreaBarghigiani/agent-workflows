@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+Reliable Claude approvals, sturdier MCP setup and new update plan checks.
+
 ### Added
 
 - `update plan` now reports Git findings before any stops, in text and JSON: the branch is behind its upstream according to local refs, or the old and new pins have separate histories, so a lower version number isn't a downgrade. The findings never change the exit code. The update procedure now says to run `git submodule update` after a local `git merge`. See [issue #56](https://github.com/AndreaBarghigiani/agent-workflows/issues/56).
