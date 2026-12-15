@@ -100,6 +100,12 @@ apart from a leading `v`, the output reports both and leaves the record
 unchanged. A record that can't be read is reported with the reason, and the
 verdict is `unknown` unless a flag is given. Setup refuses it.
 
+`[server]` is optional: it supplies the release to `memory_preflight` runs that
+omit `--server-release` during `setup-basic-memory` or Basic Memory server and
+skill upgrades. Routine `update-agent-workflows` pin refreshes do not require
+`[server]` to be recorded or `memory_preflight` to pass; an unrecorded
+`[server]` never blocks adopting or landing a pin refresh.
+
 **Other checkouts.** Git ignores `.agents/memory/` by default, so
 `config.toml` reaches another machine or a worktree only when the project
 shares it (`--share-config`). Setup also writes the release and date into the

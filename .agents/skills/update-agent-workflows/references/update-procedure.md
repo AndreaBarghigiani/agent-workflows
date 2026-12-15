@@ -41,7 +41,7 @@ reports:
   owner; do not reset, clean, stash or force past it.
 - `install`: the exact `install` and `install --check` commands with the
   flags that apply to this checkout, and the reason for each decision.
-- `follow_ups`: the `setup_memory`, `t3_readiness` and `memory_preflight`
+- `follow_ups`: the `setup_memory` and `t3_readiness`
   commands that apply, in order, and when each runs.
 - `git`: advisory findings from local Git state: the branch is behind its
   upstream, or the old and new pins have separate histories. They never become
@@ -210,11 +210,17 @@ Follow-up results that still need the owner:
   drift) are for owner reconciliation, not silent repair. The update never
   creates, edits or reads credential values, and no live MCP probe is part
   of these commands.
-- `memory_preflight` reads local files only. Any nonzero exit is a stop to
-  report with the printed reasons: `incompatible` (3), `unknown` (4) or an
-  error (1). Never treat `unknown` as a pass. Without a
-  [recorded release](../../../../docs/memory/configuration.md#recording-the-server-release),
-  ask the owner for `--server-release`. For a memory-enabled consumer, follow
+- `memory_preflight` reads local files only and checks Basic Memory
+  server-release / `skills-lock.json` compatibility. It runs during
+  `setup-basic-memory` or when installing or upgrading Basic Memory's
+  server or upstream skills, using the
+  [recorded release](../../../../docs/memory/configuration.md#recording-the-server-release)
+  or an owner-confirmed `--server-release`, never guessed or read from
+  the MCP handshake. During a routine pin refresh any server-release or
+  `skills-lock.json` notice is strictly advisory only: it never blocks
+  adopting or landing the update, even when no release is recorded. For a
+  memory-enabled consumer crossing library version 0.2.1 or changing
+  Basic Memory's server or upstream skills, follow
   `docs/memory/consumer-update.md` in the library and record the previous
   pin, the installation flags, any server-release record, and the instruction
   state before changing anything; that record is what a rollback needs.

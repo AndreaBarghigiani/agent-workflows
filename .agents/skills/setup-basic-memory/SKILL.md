@@ -44,6 +44,17 @@ unverified. The owner can
 [record the release](../../../docs/memory/configuration.md#recording-the-server-release)
 in `.agents/memory/config.toml`. Never take it from the MCP handshake, which
 announces a different version, and never guess it.
+During setup and during Basic Memory server or upstream-skill upgrades, run the
+local read-only compatibility check:
+
+```sh
+node .agent-workflows/bin/agent-workflows.ts memory_preflight --project .
+```
+
+Pass `--server-release <version>` when no `[server]` release is recorded. It
+classifies the state as `compatible` (exit 0), `incompatible` (exit 3) or
+`unknown` (exit 4): `incompatible` is a stop to report, and `unknown` is
+unverified, never a pass.
 Installing or replacing the skills runs an external installer and writes
 project files, so do it only when the owner asks. Tool names and arguments come
 from the deployed tool schemas and differ between releases; see the
@@ -97,7 +108,8 @@ configuration is inspected and reported, never edited.
 
 For legacy hooks or policy, preserve all state and follow the specific
 [`migration procedure`](../../../docs/memory/migration.md) before setup. Routine
-library refreshes belong to `update-agent-workflows`. Client MCP configuration
+library refreshes belong to `update-agent-workflows` and do not require
+`memory_preflight` to pass or a recorded `[server]` release. Client MCP configuration
 changes happen only under the authorization described above. This skill never
 authenticates, changes service authentication, deploys a server, writes unrelated
 notes, stages, or commits.
