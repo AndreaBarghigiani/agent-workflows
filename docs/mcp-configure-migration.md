@@ -247,16 +247,20 @@ generated-entry ownership record `.agents/memory/connections.json`
 (git-ignored), the confirmed `configure-mcp` plan file the owner keeps for
 review, and the versioned machine-local
 [`mcp-selections.json`](mcp-selections.md) file outside every checkout. The
-selections file records declined undeclared registrations and the future
-personal-service shape; it is not alignment authorization and never lives in a
-checkout.
+selections file records declined undeclared registrations and personal
+services added through `mcp_configure add`; it is not alignment
+authorization and never lives in a checkout.
 
 ## Which tool does what
 
 - **`configure-mcp`** inspects the requirements manifest against `claude`,
   `codex`, `opencode` and opt-in `antigravity` and applies bounded, confirmed edits — it is the general
   alignment tool, including for tracked Basic Memory entries the check
-  reports as unaligned.
+  reports as unaligned. Its `add` command records an arbitrary
+  owner-described service — a portable manifest entry on the project layer,
+  or a machine-local personal selection on the personal layer — through the
+  same previewed, digest-confirmed diff boundary before any client
+  alignment.
 - **`setup-basic-memory`** (and `setup_memory_connections.ts`) is Basic
   Memory's own profile-driven routing flow: it renders generated
   connection files and *validates* consumer-owned ones — it never edits

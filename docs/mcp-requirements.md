@@ -45,10 +45,12 @@ populate, repair or delete it. `configure-mcp` may create or append to a manifes
 its explicit adoption flow: inventory evidence comes from
 checkout-affecting registrations, never from the tools a session happens to
 expose; the owner confirms each entry, reviews the exact JSON diff, and only
-then does the helper write the confirmed entries. Separately, the known-service
-catalog flow in [`mcp-catalog.md`](mcp-catalog.md) may create or amend a
-manifest only for explicitly accepted catalog recipes after the same exact-diff
-review. Entries or recipes the owner declines are recorded in the machine-local
+then does the helper write the confirmed entries. Separately, the generic
+`mcp_configure add` flow may create or amend a manifest for an arbitrary
+service the owner describes in a reviewed `--spec` — portable endpoints and
+references only; private endpoints, credentials and machine paths are
+refused rather than written — after the same exact-diff review. Entries the
+owner declines are recorded in the machine-local
 [`mcp-selections.json`](mcp-selections.md) file outside every checkout rather
 than in the manifest. The owner chooses whether to track the manifest like any
 other consumer file.

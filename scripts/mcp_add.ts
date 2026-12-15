@@ -1,0 +1,1188 @@
+/**
+ * Generic owner-reviewed `mcp_configure add` flow (issue #91).
+ *
+ * One guided flow adds any MCP service without hand-authored JSON: a
+ * project service appends a reviewed entry to `.agents/mcp-requirements.json`
+ * (portable HTTPS endpoint or `local_config_ref`/`command_ref` references
+ * only); a personal service appends a reviewed entry to the machine-local
+ * `mcp-selections.json` outside every checkout. The retired library catalog
+ * carried vendor recipes; this engine carries only the reviewed `--spec`.
+ *
+ * `buildMcpAdd` writes nothing. It validates the spec, refuses duplicates
+ * and cross-layer conflicts with zero writes, resolves ergonomic `guidance`
+ * defaults, performs a read-only executable resolution check for personal
+ * stdio commands, and returns the exact write documents plus a fully
+ * redacted preview. Private endpoints, local paths, command arguments and
+ * credential values never appear in the preview, notes or any thrown error:
+ * URLs are validated before `mcpRequirements.diagnostics` sees them and
+ * every refusal renders endpoints through `redactedEndpointUrl` and command
+ * tokens through `redactCommandToken`.
+ *
+ * `applyMcpAdd` re-verifies both before-digests, enforces append-only
+ * manifest growth plus `mcpRequirements.diagnostics`, and writes each file
+ * atomically. The CLI binds the call to the reviewed preview digest; a
+ * changed spec, file or preview refuses with no writes. Host applications
+ * are never installed and OAuth flows are never signed into.
+ */
+import { createHash } from 'node:crypto';
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import * as mcpRequirements from './mcp_requirements.ts';
+import { jsonDiff } from './mcp_manifest_adoption.ts';
+import {
+  endpointReport,
+  redactedEndpointUrl,
+  redactCommandToken,
+  SIMPLE_CLI_FLAG,
+} from './mcp_discover.ts';
+import {
+  assertOutsideCheckout,
+  readSelections,
+  SELECTION_CLIENTS,
+  validateSelections,
+  withPersonalSelection,
+  writeSelections,
+  type McpSelections,
+  type PersonalClientSelection,
+  type PersonalRemoteAuth,
+  type PersonalServiceSelection,
+  type SelectionClient,
+} from './mcp_selections.ts';
+import { atomicWrite } from './lib/atomic.ts';
+import { ValueError } from './lib/pyerrors.ts';
+import { pyJson } from './lib/pyjson.ts';
+
+export const ADD_KIND = 'mcp-service-add';
+export const ADD_VERSION = 1;
+
+type JsonObject = Record<string, unknown>;
+
+const SERVICE_ID = /^[a-z][a-z0-9-]*$/;
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+const WORKFLOW = /^(?:\*|[a-z][a-z0-9-]*)$/;
+const COMMAND_REF = /^[A-Za-z][A-Za-z0-9_.-]*$/;
+const NO_CONTROLS = /^[^\x00-\x1f]+$/;
+const WINDOWS_DRIVE = /[A-Za-z]:[/\\]/;
+const VISIBLE_TEXT =
+  /[^\t-\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+const MANIFEST_URL =
+  /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)*(?::[0-9]*)?(?:\/[^#?]*)?$/;
+const CHECKOUT_CLIENT_ORDER = ['claude', 'codex', 'opencode', 'antigravity'] as const;
+const CLIENT_GUIDANCE: Record<string, string> = {
+  claude: 'claude.md',
+  codex: 'codex.md',
+  opencode: 'opencode.md',
+  antigravity: 'antigravity.md',
+};
+
+function isObject(value: unknown): value is JsonObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function toPlain(value: unknown): unknown {
+  if (value instanceof Map) {
+    return Object.fromEntries(
+      [...value.entries()].map(([key, member]) => [key, toPlain(member)]),
+    );
+  }
+  if (Array.isArray(value)) return value.map(toPlain);
+  if (isObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, member]) => [key, toPlain(member)]),
+    );
+  }
+  if (typeof value === 'bigint') return Number(value);
+  return value;
+}
+
+/** Refuse keys outside `allowed`; the spec is additionalProperties:false. */
+function onlyKeys(value: JsonObject, allowed: string[], where: string): void {
+  const extra = Object.keys(value).filter((key) => !allowed.includes(key));
+  if (extra.length) {
+    throw new ValueError(`${where}: unexpected field(s) ${extra.join(', ')}`);
+  }
+}
+
+function requireKeys(value: JsonObject, required: string[], where: string): void {
+  for (const key of required) {
+    if (!Object.hasOwn(value, key)) {
+      throw new ValueError(`${where}: missing required field '${key}'`);
+    }
+  }
+}
+
+function clientOf(value: unknown, where: string): SelectionClient {
+  if (
+    typeof value !== 'string' ||
+    !(SELECTION_CLIENTS as readonly string[]).includes(value)
+  ) {
+    throw new ValueError(
+      `${where}: client must be one of ${SELECTION_CLIENTS.join(', ')}`,
+    );
+  }
+  return value as SelectionClient;
+}
+
+function argList(value: unknown, where: string): string[] {
+  if (!Array.isArray(value)) {
+    throw new ValueError(`${where} must be an array of argument strings`);
+  }
+  return value.map((entry, index) => {
+    if (
+      typeof entry !== 'string' ||
+      entry.length === 0 ||
+      !NO_CONTROLS.test(entry)
+    ) {
+      throw new ValueError(
+        `${where}[${index}] must be a non-empty string without control characters`,
+      );
+    }
+    return entry;
+  });
+}
+
+function envNameOf(value: unknown, where: string): string {
+  if (typeof value !== 'string' || !ENV_NAME.test(value)) {
+    throw new ValueError(`${where} must match ^[A-Z][A-Z0-9_]*$ — credential names only, never values`);
+  }
+  return value;
+}
+
+function authOf(value: unknown, where: string): PersonalRemoteAuth {
+  if (!isObject(value)) throw new ValueError(`${where} must be an object`);
+  if (value.mechanism === 'oauth') {
+    onlyKeys(value, ['mechanism'], where);
+    requireKeys(value, ['mechanism'], where);
+    return { mechanism: 'oauth' };
+  }
+  if (value.mechanism === 'api-key') {
+    onlyKeys(value, ['mechanism', 'credential_ref'], where);
+    requireKeys(value, ['mechanism', 'credential_ref'], where);
+    return {
+      mechanism: 'api-key',
+      credential_ref: envNameOf(value.credential_ref, `${where}.credential_ref`),
+    };
+  }
+  throw new ValueError(`${where}.mechanism must be 'oauth' or 'api-key'`);
+}
+
+/**
+ * A descriptive `local_config_ref` pointer: free-form text that must not be
+ * an absolute or machine-specific path. The value is never echoed in errors
+ * because owners sometimes paste a path by mistake.
+ */
+function localConfigRefOf(value: unknown, where: string): string {
+  const invalid =
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    !VISIBLE_TEXT.test(value) ||
+    !NO_CONTROLS.test(value) ||
+    value.startsWith('/') ||
+    value.startsWith('~') ||
+    value.includes('\\') ||
+    WINDOWS_DRIVE.test(value);
+  if (invalid) {
+    throw new ValueError(
+      `${where} must be a non-empty machine-independent pointer, not an ` +
+        'absolute or machine-specific path; describe where the separately ' +
+        'configured local connection details live instead',
+    );
+  }
+  return value;
+}
+
+// PosixPath.parts/as_posix for repo-relative references: collapse empty and
+// '.' segments, keep '..', absolute when leading '/'.
+function purePosixParts(reference: string): string[] {
+  return reference.split('/').filter((part) => part !== '' && part !== '.');
+}
+
+function purePosixAsPosix(reference: string): string {
+  if (reference === '') return '.';
+  const joined = purePosixParts(reference).join('/');
+  if (reference.startsWith('/')) {
+    return reference.startsWith('//') ? `//${joined}` : `/${joined}`;
+  }
+  return joined === '' ? '.' : joined;
+}
+
+function normalizedRepoPath(value: string): boolean {
+  if ([...value].some((c) => (c.codePointAt(0) ?? 0) < 32)) return false;
+  if (value.includes('\\') || WINDOWS_DRIVE.test(value)) return false;
+  return (
+    !value.startsWith('/') &&
+    purePosixParts(value).length !== 0 &&
+    !purePosixParts(value).includes('..') &&
+    purePosixAsPosix(value) === value
+  );
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function executableFile(path: string, platform: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (platform !== 'win32') accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Read-only executable resolution: filesystem metadata checks over an
+ * absolute/relative path or `PATH` directories. Nothing is executed or
+ * installed; the resolved path itself is never emitted.
+ */
+function executableResolves(
+  token: string,
+  options: { env: Record<string, string | undefined>; platform: string },
+): boolean {
+  if (isAbsolute(token) || token.includes('/') || token.includes('\\')) {
+    return executableFile(resolve(token), options.platform);
+  }
+  const directories = (options.env.PATH ?? '')
+    .split(delimiter)
+    .filter((part) => part.length > 0);
+  for (const directory of directories) {
+    const candidate = join(directory, token);
+    if (executableFile(candidate, options.platform)) return true;
+    if (
+      options.platform === 'win32' &&
+      executableFile(`${candidate}.exe`, options.platform)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface AddSpec {
+  id: string;
+  layer: 'project' | 'personal';
+  purpose?: string;
+  connection: JsonObject;
+  clients: SelectionClient[];
+  clientEntries: Partial<Record<SelectionClient, PersonalClientSelection>>;
+  required: boolean;
+  workflows: string[];
+  guidance?: string[];
+  credentialRefs: string[];
+  verification?: { description: string; read_only: true };
+}
+
+function personalClients(
+  spec: JsonObject,
+  where: string,
+): Partial<Record<SelectionClient, PersonalClientSelection>> {
+  const clientsValue = spec.clients;
+  const clientArgs = spec.client_args;
+  if (isObject(clientsValue)) {
+    // Form B: a client -> {"args": [...]} mapping.
+    if (clientArgs !== undefined) {
+      throw new ValueError(
+        `${where}: client_args must not be provided when clients is an object mapping`,
+      );
+    }
+    if (Object.keys(clientsValue).length === 0) {
+      throw new ValueError(`${where}.clients must name at least one client`);
+    }
+    const out: Partial<Record<SelectionClient, PersonalClientSelection>> = {};
+    for (const [name, entry] of Object.entries(clientsValue)) {
+      const client = clientOf(name, `${where}.clients`);
+      const entryWhere = `${where}.clients.${client}`;
+      if (!isObject(entry)) throw new ValueError(`${entryWhere} must be an object`);
+      onlyKeys(entry, ['args'], entryWhere);
+      requireKeys(entry, ['args'], entryWhere);
+      out[client] = { args: argList(entry.args, `${entryWhere}.args`) };
+    }
+    return out;
+  }
+  // Form A: a unique client list plus optional per-client client_args.
+  if (!Array.isArray(clientsValue) || clientsValue.length === 0) {
+    throw new ValueError(`${where}.clients must name at least one client`);
+  }
+  const clients = clientsValue.map((entry, index) =>
+    clientOf(entry, `${where}.clients[${index}]`),
+  );
+  if (new Set(clients).size !== clients.length) {
+    throw new ValueError(`${where}.clients: duplicate client`);
+  }
+  const out: Partial<Record<SelectionClient, PersonalClientSelection>> = {};
+  for (const client of clients) out[client] = { args: [] };
+  if (clientArgs !== undefined) {
+    if (!isObject(clientArgs)) {
+      throw new ValueError(`${where}.client_args must be an object`);
+    }
+    for (const [name, args] of Object.entries(clientArgs)) {
+      const client = clientOf(name, `${where}.client_args`);
+      if (out[client] === undefined) {
+        throw new ValueError(
+          `${where}.client_args names ${client}, which is not a selected client`,
+        );
+      }
+      out[client] = { args: argList(args, `${where}.client_args.${client}`) };
+    }
+  }
+  return out;
+}
+
+function projectClients(spec: JsonObject, where: string): SelectionClient[] {
+  if (spec.client_args !== undefined) {
+    throw new ValueError(
+      `${where}.client_args is valid only for a personal-layer spec`,
+    );
+  }
+  if (spec.clients === undefined) return [];
+  if (!Array.isArray(spec.clients) || spec.clients.length === 0) {
+    throw new ValueError(`${where}.clients must be a non-empty array of clients`);
+  }
+  const clients = spec.clients.map((entry, index) =>
+    clientOf(entry, `${where}.clients[${index}]`),
+  );
+  if (new Set(clients).size !== clients.length) {
+    throw new ValueError(`${where}.clients: duplicate client`);
+  }
+  return clients;
+}
+
+/** Validate the versioned `--spec` input into a normalized AddSpec. */
+export function parseAddSpec(input: unknown): AddSpec {
+  const spec = toPlain(input);
+  const where = 'add spec';
+  if (!isObject(spec)) throw new ValueError(`${where}: root must be an object`);
+  onlyKeys(
+    spec,
+    [
+      'version',
+      'id',
+      'layer',
+      'purpose',
+      'connection',
+      'auth',
+      'clients',
+      'client_args',
+      'required',
+      'workflows',
+      'guidance',
+      'credential_refs',
+      'verification',
+    ],
+    where,
+  );
+  requireKeys(spec, ['version', 'id', 'layer', 'connection'], where);
+  if (spec.version !== ADD_VERSION) {
+    throw new ValueError(
+      `${where}: unsupported version ${JSON.stringify(spec.version)}; this flow accepts version ${ADD_VERSION}`,
+    );
+  }
+  if (typeof spec.id !== 'string' || !SERVICE_ID.test(spec.id)) {
+    throw new ValueError(`${where}.id must match ^[a-z][a-z0-9-]*$`);
+  }
+  const layer = spec.layer;
+  if (layer !== 'project' && layer !== 'personal') {
+    throw new ValueError(`${where}.layer must be 'project' or 'personal'`);
+  }
+  if (!isObject(spec.connection)) {
+    throw new ValueError(`${where}.connection must be an object`);
+  }
+  const connection = spec.connection;
+  const transport = connection.type;
+  if (transport !== 'remote' && transport !== 'stdio') {
+    throw new ValueError(`${where}.connection.type must be 'remote' or 'stdio'`);
+  }
+
+  const hasConnectionAuth =
+    Object.hasOwn(connection, 'auth') && connection.auth !== undefined;
+  const hasSpecAuth = spec.auth !== undefined;
+  if (hasConnectionAuth && hasSpecAuth) {
+    throw new ValueError(
+      `${where}: provide auth either at connection.auth or at the top-level auth field, not both`,
+    );
+  }
+  const authInput = hasConnectionAuth ? connection.auth : spec.auth;
+  if (transport === 'stdio' && authInput !== undefined) {
+    throw new ValueError(`${where}: auth applies only to a remote connection`);
+  }
+  const auth = authInput === undefined ? undefined : authOf(authInput, `${where}.auth`);
+
+  if (layer === 'personal') {
+    for (const field of ['required', 'workflows', 'guidance', 'credential_refs', 'verification']) {
+      if (Object.hasOwn(spec, field)) {
+        throw new ValueError(`${where}.${field} is valid only for a project-layer spec`);
+      }
+    }
+  } else {
+    for (const field of ['required', 'workflows', 'verification']) {
+      if (Object.hasOwn(spec, field) && spec[field] === undefined) {
+        throw new ValueError(`${where}.${field} must be a value when present`);
+      }
+    }
+  }
+
+  const out: AddSpec = {
+    id: spec.id as string,
+    layer,
+    connection,
+    clients: [],
+    clientEntries: {},
+    required: false,
+    workflows: ['*'],
+    credentialRefs: [],
+  };
+
+  if (spec.purpose !== undefined) {
+    if (typeof spec.purpose !== 'string' || !VISIBLE_TEXT.test(spec.purpose)) {
+      throw new ValueError(`${where}.purpose must be non-empty visible text`);
+    }
+    out.purpose = spec.purpose;
+  } else if (layer === 'project') {
+    throw new ValueError(`${where}.purpose is required for a project-layer spec`);
+  }
+
+  if (layer === 'project') {
+    out.clients = projectClients(spec, where);
+    if (spec.required !== undefined) {
+      if (typeof spec.required !== 'boolean') {
+        throw new ValueError(`${where}.required must be a boolean`);
+      }
+      out.required = spec.required;
+    }
+    if (spec.workflows !== undefined) {
+      if (!Array.isArray(spec.workflows) || spec.workflows.length === 0) {
+        throw new ValueError(`${where}.workflows must be a non-empty array`);
+      }
+      out.workflows = spec.workflows.map((entry, index) => {
+        if (typeof entry !== 'string' || !WORKFLOW.test(entry)) {
+          throw new ValueError(
+            `${where}.workflows[${index}] must be '*' or match ^[a-z][a-z0-9-]*$`,
+          );
+        }
+        return entry;
+      });
+    }
+    if (spec.guidance !== undefined) {
+      if (!Array.isArray(spec.guidance) || spec.guidance.length === 0) {
+        throw new ValueError(`${where}.guidance must be a non-empty array`);
+      }
+      out.guidance = spec.guidance.map((entry, index) => {
+        if (typeof entry !== 'string' || !normalizedRepoPath(entry)) {
+          throw new ValueError(
+            `${where}.guidance[${index}] must be a normalized repo-relative path`,
+          );
+        }
+        return entry;
+      });
+    }
+    if (spec.credential_refs !== undefined) {
+      if (!Array.isArray(spec.credential_refs)) {
+        throw new ValueError(`${where}.credential_refs must be an array of environment-variable names`);
+      }
+      out.credentialRefs = spec.credential_refs.map((entry, index) =>
+        envNameOf(entry, `${where}.credential_refs[${index}]`),
+      );
+    }
+    if (spec.verification !== undefined) {
+      const verification = spec.verification;
+      if (typeof verification === 'string') {
+        if (!VISIBLE_TEXT.test(verification)) {
+          throw new ValueError(`${where}.verification must be non-empty visible text`);
+        }
+        out.verification = { description: verification, read_only: true };
+      } else if (isObject(verification)) {
+        onlyKeys(verification, ['description', 'read_only'], `${where}.verification`);
+        requireKeys(verification, ['description'], `${where}.verification`);
+        if (
+          typeof verification.description !== 'string' ||
+          !VISIBLE_TEXT.test(verification.description)
+        ) {
+          throw new ValueError(`${where}.verification.description must be non-empty visible text`);
+        }
+        if (verification.read_only !== true) {
+          throw new ValueError(
+            `${where}.verification.read_only must be literally true; this contract declares bounded read-only checks only`,
+          );
+        }
+        out.verification = { description: verification.description, read_only: true };
+      } else {
+        throw new ValueError(`${where}.verification must be a string or an object`);
+      }
+    }
+  } else {
+    out.clientEntries = personalClients(spec, where);
+    out.clients = Object.keys(out.clientEntries) as SelectionClient[];
+  }
+
+  if (auth !== undefined) {
+    connection.auth = auth;
+  }
+  return out;
+}
+
+/**
+ * Validate one remote URL for a project manifest entry. Runs before any
+ * `mcpRequirements.diagnostics` call so raw URLs — which may carry a pasted
+ * credential or private host — are never echoed. Returns the redacted
+ * endpoint for error messages.
+ */
+function manifestRemoteUrl(value: unknown, where: string): string {
+  const refuse = (reason: string): never => {
+    throw new ValueError(`${where}.connection.url ${reason}`);
+  };
+  if (typeof value !== 'string' || !value.startsWith('https://')) {
+    refuse('must be a bare https URL — scheme https is required');
+  }
+  const url = value as string;
+  const report = endpointReport(url);
+  const redacted = redactedEndpointUrl(report) ?? '<redacted-url>';
+  if (report === null || report.scheme !== 'https') {
+    throw new ValueError(`${where}.connection.url (${redacted}) is not a valid https URL`);
+  }
+  if (report.userinfo_redacted) {
+    refuse(
+      `(${redacted}) must not embed credentials; use 'credential_refs' to name the environment variable instead`,
+    );
+  }
+  if (report.query_redacted || report.fragment_redacted) {
+    refuse(
+      `(${redacted}) must not carry a query string or fragment — parameterized endpoints belong to the machine-local details a 'local_config_ref' points at`,
+    );
+  }
+  if (!MANIFEST_URL.test(url)) {
+    refuse(
+      `(${redacted}) is not a valid shareable manifest URL; the host must be a dot-separated ASCII hostname with an optional numeric port and path`,
+    );
+  }
+  if (report.host_class !== 'public') {
+    refuse(
+      `(${redacted}) does not resolve to a public endpoint; private, loopback and link-local endpoints stay machine-local — use 'local_config_ref' or layer 'personal' instead`,
+    );
+  }
+  return url;
+}
+
+/** A personal remote URL: http(s) only, no embedded credentials. */
+function personalRemoteUrl(value: unknown, where: string, notes: string[]): string {
+  const refuse = (reason: string): never => {
+    throw new ValueError(`${where}.connection.url ${reason}`);
+  };
+  if (typeof value !== 'string') {
+    refuse('must be a string');
+  }
+  const url = value as string;
+  const report = endpointReport(url);
+  const redacted = redactedEndpointUrl(report) ?? '<redacted-url>';
+  if (
+    report === null ||
+    (report.scheme !== 'http' && report.scheme !== 'https')
+  ) {
+    throw new ValueError(`${where}.connection.url (${redacted}) must be an http or https URL`);
+  }
+  if (report.userinfo_redacted) {
+    refuse(
+      `(${redacted}) must not embed credentials; use auth with a credential_ref naming the environment variable instead`,
+    );
+  }
+  if (report.query_redacted || report.fragment_redacted) {
+    const kinds = [
+      report.query_redacted ? 'query string' : null,
+      report.fragment_redacted ? 'fragment' : null,
+    ].filter((kind) => kind !== null);
+    notes.push(
+      `the personal endpoint carries a ${kinds.join(' and ')}; the written selection keeps it machine-local, and it is redacted in this preview`,
+    );
+  }
+  return url;
+}
+
+/** Build the project manifest service entry from a validated spec. */
+function projectServiceEntry(spec: AddSpec, guidance: string[]): JsonObject {
+  const connection = spec.connection;
+  const entryConnection: JsonObject = { type: connection.type };
+  if (connection.type === 'remote') {
+    if (Object.hasOwn(connection, 'url')) entryConnection.url = connection.url;
+    if (Object.hasOwn(connection, 'local_config_ref')) {
+      entryConnection.local_config_ref = connection.local_config_ref;
+    }
+    if (Object.hasOwn(connection, 'auth')) {
+      entryConnection.auth = structuredClone(connection.auth);
+    }
+  } else {
+    entryConnection.command_ref = connection.command_ref;
+    if (Object.hasOwn(connection, 'local_config_ref')) {
+      entryConnection.local_config_ref = connection.local_config_ref;
+    }
+  }
+  const service: JsonObject = {
+    id: spec.id,
+    purpose: spec.purpose,
+    required: spec.required,
+    workflows: [...spec.workflows],
+    guidance: [...guidance],
+    connection: entryConnection,
+  };
+  if (spec.credentialRefs.length) service.credential_refs = [...spec.credentialRefs];
+  service.verification = {
+    description:
+      spec.verification?.description ??
+      `Perform a bounded read-only inspection of the ${spec.id} MCP service through its configured client; do not mutate service or project state.`,
+    read_only: true,
+  };
+  return service;
+}
+
+function defaultCommandRef(id: string): string {
+  return `MCP_COMMAND_${id.toUpperCase().replace(/-/g, '_')}`;
+}
+
+/** Normalize the spec's connection into its layer shape, refusing bad keys. */
+function normalizeConnection(
+  spec: AddSpec,
+  notes: string[],
+  options: { env: Record<string, string | undefined>; platform: string },
+): { manifestConnection?: JsonObject; personalEntry?: PersonalServiceSelection; resolution?: JsonObject } {
+  const where = 'add spec';
+  const connection = spec.connection;
+  if (spec.layer === 'project') {
+    if (connection.type === 'remote') {
+      onlyKeys(connection, ['type', 'url', 'local_config_ref', 'auth'], `${where}.connection`);
+      const hasUrl = Object.hasOwn(connection, 'url');
+      const hasRef = Object.hasOwn(connection, 'local_config_ref');
+      if (hasUrl === hasRef) {
+        throw new ValueError(
+          `${where}.connection: a remote project service declares exactly one of 'url' or 'local_config_ref'`,
+        );
+      }
+      const out: JsonObject = { type: 'remote' };
+      if (hasUrl) out.url = manifestRemoteUrl(connection.url, where);
+      if (hasRef) {
+        out.local_config_ref = localConfigRefOf(
+          connection.local_config_ref,
+          `${where}.connection.local_config_ref`,
+        );
+      }
+      if (Object.hasOwn(connection, 'auth')) {
+        out.auth = structuredClone(connection.auth);
+      }
+      return { manifestConnection: out };
+    }
+    if (Object.hasOwn(connection, 'command')) {
+      throw new ValueError(
+        `${where}.connection: a tracked manifest never carries the literal executable command or path; use 'command_ref' naming an environment variable or machine-local setting, or layer 'personal'`,
+      );
+    }
+    onlyKeys(connection, ['type', 'command_ref', 'local_config_ref'], `${where}.connection`);
+    const out: JsonObject = { type: 'stdio' };
+    if (Object.hasOwn(connection, 'command_ref')) {
+      const ref = connection.command_ref;
+      if (typeof ref !== 'string' || !COMMAND_REF.test(ref)) {
+        throw new ValueError(
+          `${where}.connection.command_ref must match ^[A-Za-z][A-Za-z0-9_.-]*$`,
+        );
+      }
+      out.command_ref = ref;
+    } else {
+      out.command_ref = defaultCommandRef(spec.id);
+    }
+    if (Object.hasOwn(connection, 'local_config_ref')) {
+      out.local_config_ref = localConfigRefOf(
+        connection.local_config_ref,
+        `${where}.connection.local_config_ref`,
+      );
+    }
+    return { manifestConnection: out };
+  }
+
+  if (connection.type === 'remote') {
+    for (const field of ['local_config_ref', 'command', 'command_ref']) {
+      if (Object.hasOwn(connection, field)) {
+        throw new ValueError(
+          `${where}.connection.${field} is valid only for a project-layer spec`,
+        );
+      }
+    }
+    onlyKeys(connection, ['type', 'url', 'auth'], `${where}.connection`);
+    if (!Object.hasOwn(connection, 'url')) {
+      throw new ValueError(`${where}.connection.url is required for a personal remote service`);
+    }
+    const url = personalRemoteUrl(connection.url, where, notes);
+    const entry: PersonalServiceSelection = {
+      type: 'remote',
+      url,
+      clients: spec.clientEntries,
+    };
+    if (Object.hasOwn(connection, 'auth')) {
+      entry.auth = structuredClone(connection.auth) as PersonalRemoteAuth;
+    }
+    return { personalEntry: entry };
+  }
+  for (const field of ['url', 'local_config_ref', 'command_ref', 'auth']) {
+    if (Object.hasOwn(connection, field)) {
+      throw new ValueError(
+        `${where}.connection.${field} is valid only for a ${
+          field === 'auth' ? 'remote' : 'project-layer'
+        } spec`,
+      );
+    }
+  }
+  onlyKeys(connection, ['type', 'command'], `${where}.connection`);
+  if (!Object.hasOwn(connection, 'command')) {
+    throw new ValueError(`${where}.connection.command is required for a personal stdio service`);
+  }
+  const command = argList(connection.command, `${where}.connection.command`);
+  if (command.length === 0) {
+    throw new ValueError(`${where}.connection.command must be a non-empty array`);
+  }
+  const state = executableResolves(command[0], options) ? 'resolved' : 'missing';
+  if (state === 'missing') {
+    notes.push(
+      'missing-executable: the executable does not currently resolve on this machine; install the host application separately before aligning clients — configure-mcp never installs applications',
+    );
+  }
+  const resolution: JsonObject = {
+    command: redactCommandToken(command[0]) ?? '<redacted-command>',
+    state,
+  };
+  const entry: PersonalServiceSelection = {
+    type: 'stdio',
+    command,
+    clients: spec.clientEntries,
+  };
+  return { personalEntry: entry, resolution };
+}
+
+/**
+ * Ergonomic `guidance` resolution for project specs: the first existing
+ * regular file inside `root` in deterministic priority order.
+ */
+export function resolveDefaultGuidance(
+  root: string,
+  serviceId: string,
+  clients: readonly string[] = [],
+): { guidance: string[]; guidance_source: 'explicit' | 'default' } {
+  const candidates: string[] = [
+    `docs/integrations/${serviceId}.md`,
+    `docs/mcp/${serviceId}.md`,
+    'docs/integrations/index.md',
+    'docs/integrations.md',
+    'AGENTS.md',
+    '.agent-workflows/docs/mcp-requirements.md',
+    'docs/mcp-requirements.md',
+  ];
+  const orderedClients = [
+    ...new Set([
+      ...clients.filter((client) => (CHECKOUT_CLIENT_ORDER as readonly string[]).includes(client)),
+      ...CHECKOUT_CLIENT_ORDER,
+    ]),
+  ];
+  for (const client of orderedClients) {
+    const basename = CLIENT_GUIDANCE[client];
+    if (basename === undefined) continue;
+    candidates.push(`.agent-workflows/docs/${basename}`, `docs/${basename}`);
+  }
+  candidates.push('README.md');
+  for (const candidate of candidates) {
+    if (isFile(join(root, ...candidate.split('/')))) {
+      return { guidance: [candidate], guidance_source: 'default' };
+    }
+  }
+  throw new ValueError(
+    `add spec.guidance: no default project documentation resolves in the checkout; ` +
+      `pass an explicit repo-relative guidance path or create a project doc (for example AGENTS.md or docs/integrations/${serviceId}.md)`,
+  );
+}
+
+function resolveGuidance(
+  root: string,
+  spec: AddSpec,
+): { guidance: string[]; guidance_source: 'explicit' | 'default' } {
+  if (spec.guidance !== undefined) {
+    for (const entry of spec.guidance) {
+      if (!isFile(join(root, ...entry.split('/')))) {
+        throw new ValueError(
+          `add spec.guidance ${JSON.stringify(entry)} does not resolve to an existing file in the checkout; create the document or fix the reference`,
+        );
+      }
+    }
+    return { guidance: [...spec.guidance], guidance_source: 'explicit' };
+  }
+  return resolveDefaultGuidance(root, spec.id, spec.clients);
+}
+
+/** Strip `loadManifest`'s internal `_`-prefixed bookkeeping fields. */
+function stripInternal(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripInternal);
+  if (isObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => !key.startsWith('_'))
+        .map(([key, member]) => [key, stripInternal(member)]),
+    );
+  }
+  return value;
+}
+
+function manifestSnapshot(root: string): { path: string; document: JsonObject | null; digest: string | null } {
+  const path = join(root, mcpRequirements.MANIFEST);
+  for (const [target, isDirectory] of [[dirname(path), true], [path, false]] as const) {
+    const stat = lstatSync(target, { throwIfNoEntry: false });
+    if (stat && (isDirectory ? !stat.isDirectory() : !stat.isFile())) {
+      throw new ValueError('mcp_configure add requires a regular checkout manifest and directory');
+    }
+  }
+  const bytes = lstatSync(path, { throwIfNoEntry: false }) ? readFileSync(path) : null;
+  const document =
+    bytes === null
+      ? null
+      : (stripInternal(toPlain(mcpRequirements.loadManifest(root))) as JsonObject);
+  return {
+    path,
+    document,
+    digest: bytes === null ? null : createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function canonicalDigest(value: unknown): string {
+  return `sha256:${createHash('sha256').update(pyJson(value), 'utf8').digest('hex')}`;
+}
+
+function sortedRecord<T>(value: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+}
+
+function sortSelections(selections: McpSelections): McpSelections {
+  const sorted: McpSelections = {
+    version: selections.version,
+    declined: sortedRecord(selections.declined),
+    personal: sortedRecord(selections.personal),
+  };
+  if (selections.catalog !== undefined) {
+    sorted.catalog = sortedRecord(selections.catalog);
+  }
+  return sorted;
+}
+
+function redactArgs(args: readonly string[]): string[] {
+  return args.map((arg) => (SIMPLE_CLI_FLAG.test(arg) ? arg : '<redacted-arg>'));
+}
+
+/** A personal selection with every private value replaced by a redacted token. */
+export function redactPersonalSelection(entry: PersonalServiceSelection): JsonObject {
+  const clients = Object.fromEntries(
+    Object.entries(entry.clients).map(([client, selection]) => [
+      client,
+      { args: redactArgs((selection as PersonalClientSelection).args) },
+    ]),
+  );
+  if (entry.type === 'remote') {
+    const out: JsonObject = {
+      type: 'remote',
+      url: redactedEndpointUrl(endpointReport(entry.url)) ?? '<redacted-url>',
+      clients,
+    };
+    if (entry.auth !== undefined) out.auth = structuredClone(entry.auth);
+    return out;
+  }
+  return {
+    type: 'stdio',
+    command: [
+      redactCommandToken(entry.command[0]) ?? '<redacted-command>',
+      ...redactArgs(entry.command.slice(1)),
+    ],
+    clients,
+  };
+}
+
+/** A selections document safe for preview diffs: personal values redacted. */
+export function redactSelections(selections: McpSelections): JsonObject {
+  const out: JsonObject = {
+    version: selections.version,
+    declined: structuredClone(selections.declined),
+    personal: Object.fromEntries(
+      Object.entries(selections.personal).map(([id, entry]) => [
+        id,
+        redactPersonalSelection(entry),
+      ]),
+    ),
+  };
+  if (selections.catalog !== undefined) {
+    out.catalog = structuredClone(selections.catalog);
+  }
+  return out;
+}
+
+const DISPATCHER = 'node .agent-workflows/bin/agent-workflows.ts mcp_configure';
+
+function nextSteps(clients: readonly string[]): string[] {
+  const steps: string[] = [];
+  const checkout = clients.filter((client) => client !== 't3');
+  if (checkout.length) {
+    steps.push(
+      `${DISPATCHER} check --root . --clients ${checkout.join(',')} --mapping MAPPING_JSON`,
+      `${DISPATCHER} plan --root . --clients ${checkout.join(',')} --mapping MAPPING_JSON --out PLAN_JSON`,
+      `${DISPATCHER} apply --plan PLAN_JSON --confirm`,
+    );
+  }
+  if (clients.includes('t3')) {
+    steps.push(
+      `${DISPATCHER} check --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON`,
+      `${DISPATCHER} plan --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON --out PLAN_JSON`,
+      'apply the confirmed T3 plan through the agent-led workflow: t3-verify the baseline, run each remaining action through T3 tools, and re-verify after every write',
+    );
+  }
+  return steps;
+}
+
+export interface BuiltMcpAdd {
+  preview: JsonObject;
+  payloadDigest: string;
+  writesManifest: boolean;
+  writesSelections: boolean;
+  writeManifestDocument: JsonObject | null;
+  writeSelectionsDocument: McpSelections | null;
+}
+
+/**
+ * Build the exact redacted add preview. This function writes nothing.
+ * `env`/`platform` feed the read-only executable resolution check for
+ * personal stdio specs and default to this machine.
+ */
+export function buildMcpAdd(options: {
+  root: string;
+  spec: unknown;
+  selections: McpSelections;
+  env?: Record<string, string | undefined>;
+  platform?: string;
+}): BuiltMcpAdd {
+  const root = resolve(options.root);
+  const spec = parseAddSpec(options.spec);
+  const selections = validateSelections(structuredClone(options.selections));
+  const resolution = {
+    env: options.env ?? process.env,
+    platform: options.platform ?? process.platform,
+  };
+  const notes: string[] = [];
+
+  const current = manifestSnapshot(root);
+  const existingServices = (current.document?.services ?? []) as JsonObject[];
+  const manifestIds = new Set(
+    existingServices
+      .filter((service) => isObject(service) && typeof service.id === 'string')
+      .map((service) => service.id as string),
+  );
+  if (manifestIds.has(spec.id)) {
+    throw new ValueError(
+      `service id ${JSON.stringify(spec.id)} is already declared in the project manifest; choose a different id — no files written`,
+    );
+  }
+  if (selections.personal[spec.id] !== undefined) {
+    throw new ValueError(
+      `service id ${JSON.stringify(spec.id)} is already present in the machine-local personal selections; choose a different id — no files written`,
+    );
+  }
+
+  const normalized = normalizeConnection(spec, notes, resolution);
+
+  let service: JsonObject;
+  let stepClients: readonly string[];
+  let writeManifestDocument: JsonObject | null = null;
+  let writeSelectionsDocument: McpSelections | null = null;
+  if (spec.layer === 'project') {
+    const { guidance, guidance_source } = resolveGuidance(root, spec);
+    const connection = normalized.manifestConnection as JsonObject;
+    if (
+      connection.type === 'remote' &&
+      typeof connection.url === 'string' &&
+      existingServices.some(
+        (existing) =>
+          isObject(existing.connection) &&
+          (existing.connection as JsonObject).url === connection.url,
+      )
+    ) {
+      notes.push(
+        `the endpoint URL is already declared by another manifest service under a different id; confirm this is a distinct service before confirming`,
+      );
+    }
+    const entry = projectServiceEntry(
+      { ...spec, connection },
+      guidance,
+    );
+    writeManifestDocument = {
+      version: mcpRequirements.SUPPORTED_VERSION,
+      services: [...existingServices, entry],
+    };
+    const manifestDiagnostics = mcpRequirements.diagnostics(writeManifestDocument, root);
+    if (manifestDiagnostics.length) {
+      throw new ValueError(
+        `the generated manifest entry does not satisfy the schema: ${manifestDiagnostics.length} validation error(s); check entry fields and use a bare HTTPS URL with no credentials, query, or fragment`,
+      );
+    }
+    stepClients =
+      spec.clients.length > 0
+        ? spec.clients
+        : CHECKOUT_CLIENT_ORDER.slice(0, 3);
+    service = {
+      id: spec.id,
+      layer: 'project',
+      purpose: spec.purpose,
+      required: spec.required,
+      workflows: spec.workflows,
+      guidance,
+      guidance_source,
+      connection,
+      clients: stepClients,
+    };
+    if (spec.credentialRefs.length) service.credential_refs = [...spec.credentialRefs];
+    service.verification = entry.verification;
+  } else {
+    const entry = normalized.personalEntry as PersonalServiceSelection;
+    writeSelectionsDocument = sortSelections(
+      validateSelections(withPersonalSelection(selections, spec.id, entry)),
+    );
+    stepClients = spec.clients;
+    service = {
+      id: spec.id,
+      layer: 'personal',
+      ...(spec.purpose !== undefined ? { purpose: spec.purpose } : {}),
+      selection: redactPersonalSelection(entry),
+      clients: stepClients,
+    };
+    if (normalized.resolution !== undefined) {
+      service.resolution = normalized.resolution;
+    }
+  }
+
+  const currentSelections = sortSelections(selections);
+  const manifestDiff = writeManifestDocument === null
+    ? []
+    : jsonDiff(current.document, writeManifestDocument);
+  const selectionsDiff = jsonDiff(
+    redactSelections(currentSelections),
+    redactSelections(writeSelectionsDocument ?? currentSelections),
+  );
+  const preview: JsonObject = {
+    kind: ADD_KIND,
+    version: ADD_VERSION,
+    confirmed: false,
+    service,
+    manifest: {
+      path: mcpRequirements.MANIFEST,
+      present: current.document !== null,
+      create: current.document === null && writeManifestDocument !== null,
+      before_digest: current.digest,
+      document: writeManifestDocument ?? current.document,
+      json_diff: manifestDiff,
+    },
+    selections: {
+      before_digest: canonicalDigest(currentSelections),
+      redacted: true,
+      json_diff: selectionsDiff,
+    },
+    next_steps: nextSteps(stepClients),
+    notes: [
+      'preview only: neither the project manifest nor the machine-local selections file is written without the recorded confirmation flag',
+      'missing host applications are reported and are never installed by configure-mcp; OAuth flows are never signed into',
+      ...notes,
+    ],
+  };
+  const payloadDigest = canonicalDigest({
+    manifest: writeManifestDocument,
+    selections: writeSelectionsDocument,
+  });
+  return {
+    preview,
+    payloadDigest,
+    writesManifest: writeManifestDocument !== null,
+    writesSelections: writeSelectionsDocument !== null,
+    writeManifestDocument,
+    writeSelectionsDocument,
+  };
+}
+
+/**
+ * Digest binding the reviewed preview to the checkout root, selections path
+ * and the exact write payload. Mutating any private URL, local path or
+ * argument in `--spec` between preview and confirm invalidates it.
+ */
+export function previewDigestForAdd(
+  root: string,
+  selectionsPath: string,
+  built: BuiltMcpAdd,
+): string {
+  return canonicalDigest([
+    resolve(root),
+    resolve(selectionsPath),
+    built.preview,
+    built.payloadDigest,
+  ]);
+}
+
+/**
+ * Write the reviewed add outcome. The caller must have shown the exact
+ * redacted preview; both before-digests are re-verified before any write
+ * and every file is written atomically.
+ */
+export function applyMcpAdd(
+  built: BuiltMcpAdd,
+  options: { root: string; selectionsPath: string },
+): JsonObject {
+  const preview = built.preview;
+  if (preview.kind !== ADD_KIND || preview.version !== ADD_VERSION) {
+    throw new ValueError('add preview is not a version 1 mcp-service-add document');
+  }
+  const root = resolve(options.root);
+  assertOutsideCheckout(root, options.selectionsPath);
+  const manifest = preview.manifest as JsonObject;
+  const selectionsInfo = preview.selections as JsonObject;
+  const current = manifestSnapshot(root);
+  if (current.digest !== manifest.before_digest) {
+    throw new ValueError('manifest changed since preview; review a fresh diff before applying — no files written');
+  }
+  const currentSelections = sortSelections(readSelections(options.selectionsPath));
+  if (canonicalDigest(currentSelections) !== selectionsInfo.before_digest) {
+    throw new ValueError('machine selections changed since preview; review a fresh diff before applying — no files written');
+  }
+  const written: string[] = [];
+  if (built.writesManifest && built.writeManifestDocument !== null) {
+    const before = (current.document?.services ?? []) as JsonObject[];
+    const after = (built.writeManifestDocument.services ?? []) as JsonObject[];
+    if (
+      pyJson(after.slice(0, before.length)) !== pyJson(before) ||
+      mcpRequirements.diagnostics(built.writeManifestDocument, root).length
+    ) {
+      throw new ValueError('add may only append valid services to the manifest — no files written');
+    }
+    atomicWrite(current.path, `${pyJson(built.writeManifestDocument, 2)}\n`, {
+      createOnly: current.document === null,
+    });
+    written.push(mcpRequirements.MANIFEST);
+  }
+  if (built.writesSelections && built.writeSelectionsDocument !== null) {
+    writeSelections(
+      options.selectionsPath,
+      validateSelections(built.writeSelectionsDocument),
+    );
+    written.push(options.selectionsPath);
+  }
+  return {
+    kind: ADD_KIND,
+    version: ADD_VERSION,
+    applied: true,
+    written,
+    service: preview.service,
+    next_steps: preview.next_steps,
+    preview,
+  };
+}

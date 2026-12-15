@@ -1,0 +1,1222 @@
+// Offline coverage for the generic `mcp_configure add` flow (issue #91):
+// project and personal specs, preview/confirm digest binding, redaction,
+// refusals, legacy v3 selections compat and the check/plan/apply handoff.
+import { afterEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Ajv2020 } from 'ajv/dist/2020.js';
+import * as mc from '../scripts/mcp_configure.ts';
+import {
+  applyMcpAdd,
+  buildMcpAdd,
+  previewDigestForAdd,
+  redactSelections,
+} from '../scripts/mcp_add.ts';
+import {
+  emptySelections,
+  readSelections,
+  writeSelections,
+} from '../scripts/mcp_selections.ts';
+import { ValueError } from '../scripts/lib/pyerrors.ts';
+import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
+
+const TESTS = dirname(fileURLToPath(import.meta.url));
+const REPO = dirname(TESTS);
+const validator = new Ajv2020().compile(
+  JSON.parse(readFileSync(join(REPO, 'docs', 'mcp-selections.schema.json'), 'utf8')),
+);
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  while (tempDirs.length) {
+    rmSync(tempDirs.pop() as string, { recursive: true, force: true });
+  }
+});
+
+function temp(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-add-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function get(node: unknown, key: string): unknown {
+  return node instanceof Map
+    ? node.get(key)
+    : (node as Record<string, unknown> | null)?.[key];
+}
+
+function set(node: unknown, key: string, value: unknown): void {
+  if (node instanceof Map) node.set(key, value);
+  else (node as Record<string, unknown>)[key] = value;
+}
+
+function strings(node: unknown): string[] {
+  if (node instanceof Map) return [...node.values()].flatMap(strings);
+  if (Array.isArray(node)) return node.flatMap(strings);
+  if (node !== null && typeof node === 'object' && !(node instanceof Set)) {
+    return Object.values(node).flatMap(strings);
+  }
+  if (node instanceof Set) return [...node].flatMap(strings);
+  return typeof node === 'string' ? [node] : [];
+}
+
+/** Assert no collected string contains any sentinel. */
+function noLeak(node: unknown, sentinels: string[], label: string): void {
+  const haystack = strings(node).join('\n');
+  for (const sentinel of sentinels) {
+    assert.ok(!haystack.includes(sentinel), `${label} leaked ${sentinel}`);
+  }
+}
+
+function throwsRefusal(fn: () => unknown, pattern?: RegExp): Error {
+  try {
+    fn();
+  } catch (error) {
+    assert.ok(error instanceof ValueError, `expected ValueError, got ${error}`);
+    if (pattern !== undefined) assert.match(error.message, pattern);
+    return error;
+  }
+  assert.fail('expected a ValueError refusal');
+}
+
+/** `redirect_stdout`/`redirect_stderr` around `mc.main`. */
+function runCli(argv: string[]): [number, string, string] {
+  const out: string[] = [];
+  const err: string[] = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  const originalWrite = process.stdout.write;
+  const originalErrWrite = process.stderr.write;
+  console.log = (...args: unknown[]) => out.push(`${args.join(' ')}\n`);
+  console.error = (...args: unknown[]) => err.push(`${args.join(' ')}\n`);
+  process.stdout.write = ((chunk: unknown) => {
+    out.push(String(chunk));
+    return true;
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: unknown) => {
+    err.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    return [mc.main(argv), out.join(''), err.join('')];
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+    process.stdout.write = originalWrite;
+    process.stderr.write = originalErrWrite;
+  }
+}
+
+/** A temp checkout with the listed repo files (defaults to AGENTS.md). */
+function makeRoot(files: Record<string, string> = { 'AGENTS.md': '# rules\n' }): string {
+  const base = temp();
+  const root = join(base, 'project');
+  mkdirSync(root, { recursive: true });
+  for (const [rel, content] of Object.entries(files)) {
+    const path = join(root, ...rel.split('/'));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+  }
+  return realpathSync(root);
+}
+
+function selectionsPathFor(root: string): string {
+  return join(dirname(root), 'mcp-selections.json');
+}
+
+function specFile(root: string, spec: unknown): string {
+  const path = join(dirname(root), `spec-${Math.random().toString(36).slice(2)}.json`);
+  writeFileSync(path, `${JSON.stringify(spec, null, 2)}\n`);
+  return path;
+}
+
+function projectRemoteSpec(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    version: 1,
+    id: 'docs-api',
+    layer: 'project',
+    purpose: 'Internal documentation search.',
+    connection: { type: 'remote', url: 'https://docs.example.test/mcp' },
+    ...overrides,
+  };
+}
+
+function personalRemoteSpec(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    version: 1,
+    id: 'paper-remote',
+    layer: 'personal',
+    connection: { type: 'remote', url: 'https://mcp.paper.design' },
+    clients: ['claude'],
+    ...overrides,
+  };
+}
+
+function makeExecutable(dir: string, name = 'tool-mcp'): string {
+  const path = join(dir, name);
+  writeFileSync(path, '#!/bin/sh\nexit 0\n');
+  chmodSync(path, 0o755);
+  return path;
+}
+
+// --- Project layer: remote ------------------------------------------------
+
+test('project remote spec previews a new manifest with zero writes', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const built = buildMcpAdd({ root, spec: projectRemoteSpec(), selections });
+  assert.equal(get(built.preview, 'kind'), 'mcp-service-add');
+  assert.equal(get(built.preview, 'confirmed'), false);
+  assert.equal(get(get(built.preview, 'manifest'), 'present'), false);
+  assert.equal(get(get(built.preview, 'manifest'), 'create'), true);
+  assert.equal(get(get(built.preview, 'manifest'), 'before_digest'), null);
+  const service = get(built.preview, 'service') as Record<string, unknown>;
+  assert.equal(service.id, 'docs-api');
+  assert.equal(service.layer, 'project');
+  assert.equal(service.guidance_source, 'default');
+  assert.deepEqual(service.guidance, ['AGENTS.md']);
+  assert.deepEqual(service.clients, ['claude', 'codex', 'opencode']);
+  assert.equal(
+    get(get(built.preview, 'selections'), 'redacted'),
+    true,
+  );
+  assert.equal(built.writesManifest, true);
+  assert.equal(built.writesSelections, false);
+  const steps = get(built.preview, 'next_steps') as string[];
+  assert.ok(steps.some((step) => step.includes('check --root . --clients claude,codex,opencode')));
+  assert.ok(steps.some((step) => step.includes('plan --root . --clients claude,codex,opencode')));
+  assert.ok(steps.some((step) => step.includes('apply --plan PLAN_JSON --confirm')));
+  assert.equal(existsSync(join(root, '.agents', 'mcp-requirements.json')), false);
+
+  const document = built.writeManifestDocument as Record<string, unknown>;
+  assert.equal(document.version, 1);
+  const services = document.services as Record<string, unknown>[];
+  assert.equal(services.length, 1);
+  assert.equal(services[0].id, 'docs-api');
+  assert.equal(services[0].required, false);
+  assert.deepEqual(services[0].workflows, ['*']);
+  assert.deepEqual(services[0].guidance, ['AGENTS.md']);
+  assert.deepEqual(services[0].connection, {
+    type: 'remote',
+    url: 'https://docs.example.test/mcp',
+  });
+  assert.equal(get(services[0], 'credential_refs'), undefined);
+  assert.deepEqual(services[0].verification, {
+    description:
+      'Perform a bounded read-only inspection of the docs-api MCP service through its configured client; do not mutate service or project state.',
+    read_only: true,
+  });
+});
+
+test('project remote applies oauth, api-key, credential_refs and top-level auth', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const oauth = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({
+      id: 'oauth-docs',
+      connection: {
+        type: 'remote',
+        url: 'https://oauth.example.test/mcp',
+        auth: { mechanism: 'oauth' },
+      },
+    }),
+    selections,
+  });
+  const oauthServices = get(oauth.writeManifestDocument, 'services') as Record<string, unknown>[];
+  assert.deepEqual(get(oauthServices[0], 'connection'), {
+    type: 'remote',
+    url: 'https://oauth.example.test/mcp',
+    auth: { mechanism: 'oauth' },
+  });
+
+  const keyed = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({
+      id: 'partner-api',
+      auth: { mechanism: 'api-key', credential_ref: 'PARTNER_TOKEN' },
+      credential_refs: ['PARTNER_TOKEN'],
+      connection: { type: 'remote', url: 'https://partner.example.test/mcp' },
+      verification: { description: 'Read one ticket.', read_only: true },
+    }),
+    selections,
+  });
+  const keyedServices = get(keyed.writeManifestDocument, 'services') as Record<string, unknown>[];
+  assert.deepEqual(get(keyedServices[0], 'connection'), {
+    type: 'remote',
+    url: 'https://partner.example.test/mcp',
+    auth: { mechanism: 'api-key', credential_ref: 'PARTNER_TOKEN' },
+  });
+  assert.deepEqual(get(keyedServices[0], 'credential_refs'), ['PARTNER_TOKEN']);
+  assert.deepEqual(get(keyedServices[0], 'verification'), {
+    description: 'Read one ticket.',
+    read_only: true,
+  });
+  assert.ok(
+    JSON.stringify((get(keyed.preview, 'manifest') as Record<string, unknown>).json_diff)
+      .includes('PARTNER_TOKEN'),
+  );
+
+  // `local_config_ref` is the portable machine-local pointer form.
+  const ref = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({
+      id: 'local-memory',
+      connection: {
+        type: 'remote',
+        local_config_ref: 'machine-local memory profile',
+      },
+    }),
+    selections,
+  });
+  const refServices = get(ref.writeManifestDocument, 'services') as Record<string, unknown>[];
+  assert.deepEqual(get(refServices[0], 'connection'), {
+    type: 'remote',
+    local_config_ref: 'machine-local memory profile',
+  });
+});
+
+test('project remote appends to an existing manifest and reports a shared endpoint', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const first = buildMcpAdd({ root, spec: projectRemoteSpec(), selections: emptySelections() });
+  applyMcpAdd(first, { root, selectionsPath });
+  const manifest = pyJsonLoads(readFileSync(join(root, '.agents', 'mcp-requirements.json'), 'utf8'));
+  assert.equal((get(manifest, 'services') as unknown[]).length, 1);
+
+  const second = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'docs-api-eu' }),
+    selections: readSelections(selectionsPath),
+  });
+  const services = get(second.writeManifestDocument, 'services') as Record<string, unknown>[];
+  assert.equal(services.length, 2);
+  assert.equal(services[0].id, 'docs-api');
+  assert.equal(services[1].id, 'docs-api-eu');
+  const notes = (get(second.preview, 'notes') as string[]).join('\n');
+  assert.ok(notes.includes('already declared by another manifest service'));
+  applyMcpAdd(second, { root, selectionsPath });
+  const written = pyJsonLoads(readFileSync(join(root, '.agents', 'mcp-requirements.json'), 'utf8'));
+  assert.equal((get(written, 'services') as unknown[]).length, 2);
+});
+
+// --- Project layer: stdio --------------------------------------------------
+
+test('project stdio uses command_ref, defaulting to MCP_COMMAND_<ID>', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const implicit = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'local-lint',
+      layer: 'project',
+      purpose: 'Local lint checks.',
+      connection: { type: 'stdio' },
+    },
+    selections,
+  });
+  const services = get(implicit.writeManifestDocument, 'services') as Record<string, unknown>[];
+  assert.deepEqual(get(services[0], 'connection'), {
+    type: 'stdio',
+    command_ref: 'MCP_COMMAND_LOCAL_LINT',
+  });
+
+  const explicit = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'local-lint',
+      layer: 'project',
+      purpose: 'Local lint checks.',
+      connection: {
+        type: 'stdio',
+        command_ref: 'LINT_MCP_COMMAND',
+        local_config_ref: 'machine-local lint endpoint',
+      },
+    },
+    selections,
+  });
+  const explicitServices = get(explicit.writeManifestDocument, 'services') as Record<string, unknown>[];
+  assert.deepEqual(get(explicitServices[0], 'connection'), {
+    type: 'stdio',
+    command_ref: 'LINT_MCP_COMMAND',
+    local_config_ref: 'machine-local lint endpoint',
+  });
+});
+
+// --- Guidance resolution ---------------------------------------------------
+
+test('guidance resolves explicit paths, defaults in priority order and refuses gaps', () => {
+  const selections = emptySelections();
+  const specFor = (id = 'docs-api', guidance?: string[]) => {
+    const base = projectRemoteSpec({ id });
+    if (guidance !== undefined) base.guidance = guidance;
+    return base;
+  };
+
+  const explicit = makeRoot({ 'docs/guide.md': 'guide\n', 'AGENTS.md': 'x' });
+  const explicitBuilt = buildMcpAdd({
+    root: explicit,
+    spec: specFor('docs-api', ['docs/guide.md']),
+    selections,
+  });
+  assert.equal(get(get(explicitBuilt.preview, 'service'), 'guidance_source'), 'explicit');
+  assert.deepEqual(get(get(explicitBuilt.preview, 'service'), 'guidance'), ['docs/guide.md']);
+  throwsRefusal(
+    () => buildMcpAdd({ root: explicit, spec: specFor('docs-api', ['docs/missing.md']), selections }),
+    /docs\/missing\.md.*does not resolve to an existing file/,
+  );
+
+  const integration = makeRoot({ 'docs/integrations/docs-api.md': 'doc\n' });
+  const integrationBuilt = buildMcpAdd({ root: integration, spec: specFor(), selections });
+  assert.deepEqual(get(get(integrationBuilt.preview, 'service'), 'guidance'), ['docs/integrations/docs-api.md']);
+  assert.equal(get(get(integrationBuilt.preview, 'service'), 'guidance_source'), 'default');
+
+  const agents = makeRoot({ 'AGENTS.md': 'rules\n', 'docs/integrations.md': 'index\n' });
+  const agentsBuilt = buildMcpAdd({ root: agents, spec: specFor(), selections });
+  assert.deepEqual(get(get(agentsBuilt.preview, 'service'), 'guidance'), ['docs/integrations.md']);
+
+  const toolkit = makeRoot({ '.agent-workflows/docs/mcp-requirements.md': 'toolkit\n' });
+  const toolkitBuilt = buildMcpAdd({ root: toolkit, spec: specFor(), selections });
+  assert.deepEqual(
+    get(get(toolkitBuilt.preview, 'service'), 'guidance'),
+    ['.agent-workflows/docs/mcp-requirements.md'],
+  );
+
+  const clientDoc = makeRoot({ '.agent-workflows/docs/codex.md': 'codex\n' });
+  const clientBuilt = buildMcpAdd({
+    root: clientDoc,
+    spec: specFor('docs-api'),
+    selections,
+  });
+  assert.deepEqual(
+    get(get(clientBuilt.preview, 'service'), 'guidance'),
+    ['.agent-workflows/docs/codex.md'],
+  );
+
+  // Selected checkout clients steer the client-guide fallback first.
+  const selected = makeRoot({
+    '.agent-workflows/docs/codex.md': 'codex\n',
+    '.agent-workflows/docs/claude.md': 'claude\n',
+  });
+  const selectedBuilt = buildMcpAdd({
+    root: selected,
+    spec: specFor('docs-api'),
+    selections,
+  });
+  assert.deepEqual(
+    get(get(selectedBuilt.preview, 'service'), 'guidance'),
+    ['.agent-workflows/docs/claude.md'],
+  );
+  const selectedCodex = buildMcpAdd({
+    root: selected,
+    spec: { ...specFor('docs-api'), clients: ['codex'] },
+    selections,
+  });
+  assert.deepEqual(
+    get(get(selectedCodex.preview, 'service'), 'guidance'),
+    ['.agent-workflows/docs/codex.md'],
+  );
+
+  const readme = makeRoot({ 'README.md': 'readme\n' });
+  const readmeBuilt = buildMcpAdd({ root: readme, spec: specFor(), selections });
+  assert.deepEqual(get(get(readmeBuilt.preview, 'service'), 'guidance'), ['README.md']);
+
+  const empty = makeRoot({});
+  throwsRefusal(
+    () => buildMcpAdd({ root: empty, spec: specFor(), selections }),
+    /no default project documentation resolves.*pass an explicit repo-relative guidance path/,
+  );
+});
+
+// --- Personal layer: remote ------------------------------------------------
+
+test('personal remote accepts public, private and loopback endpoints with redacted preview', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  for (const [id, url] of [
+    ['paper-remote', 'https://mcp.paper.design'],
+    ['private-nas', 'https://nas.tailnet-abc.ts.net:8443/mcp'],
+    ['loop-tool', 'http://127.0.0.1:8765/mcp'],
+  ] as const) {
+    const built = buildMcpAdd({
+      root,
+      spec: personalRemoteSpec({
+        id,
+        connection: { type: 'remote', url },
+        clients: ['claude', 't3'],
+      }),
+      selections,
+    });
+    assert.equal(get(get(built.preview, 'service'), 'id'), id);
+    noLeak(built.preview, ['tailnet-abc', 'nas.tailnet', '127.0.0.1', 'mcp.paper.design'], `${id} preview`);
+    const redacted = get(get(get(built.preview, 'service'), 'selection'), 'url') as string;
+    assert.match(redacted, /^https?:\/\/<redacted-host>/);
+    assert.deepEqual(built.writeSelectionsDocument?.personal[id]?.clients.t3, { args: [] });
+  }
+});
+
+test('personal remote carries optional auth and records query or fragment notes', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const keyed = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec({
+      connection: {
+        type: 'remote',
+        url: 'https://private.example.test/mcp?api_key=SEEKRET#frag',
+        auth: { mechanism: 'api-key', credential_ref: 'PRIVATE_TOKEN' },
+      },
+    }),
+    selections,
+  });
+  const notes = (get(keyed.preview, 'notes') as string[]).join('\n');
+  assert.ok(notes.includes('query string'));
+  assert.ok(notes.includes('fragment'));
+  noLeak(keyed.preview, ['SEEKRET', 'private.example.test', 'api_key'], 'notes');
+  const entry = keyed.writeSelectionsDocument?.personal['paper-remote'];
+  assert.deepEqual(get(entry, 'auth'), {
+    mechanism: 'api-key',
+    credential_ref: 'PRIVATE_TOKEN',
+  });
+});
+
+// --- Personal layer: stdio -------------------------------------------------
+
+test('personal stdio resolves executables and redacts every private token', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'polypane');
+  const secretArg = '--token=SEEKRET-abc123';
+  const root = makeRoot();
+  const selections = emptySelections();
+  const built = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'polypane',
+      layer: 'personal',
+      connection: {
+        type: 'stdio',
+        command: [exe, '--mcp', secretArg, `${dir}/private/config.toml`],
+      },
+      clients: ['claude', 'codex'],
+      client_args: { codex: ['--client=codex-pro'] },
+    },
+    selections,
+  });
+  const service = get(built.preview, 'service') as Record<string, unknown>;
+  const resolution = get(service, 'resolution') as Record<string, unknown>;
+  assert.equal(resolution.state, 'resolved');
+  // The resolution token is the redacted command name, never a resolved path.
+  assert.ok(!JSON.stringify(resolution).includes(dir));
+  const command = get(get(service, 'selection'), 'command') as string[];
+  assert.deepEqual(command, [
+    '<redacted-command>',
+    '--mcp',
+    '<redacted-arg>',
+    '<redacted-arg>',
+  ]);
+  const clients = get(get(service, 'selection'), 'clients') as Record<string, unknown>;
+  assert.deepEqual(get(clients, 'claude'), { args: [] });
+  assert.deepEqual(get(clients, 'codex'), { args: ['<redacted-arg>'] });
+  noLeak(built.preview, [dir, 'SEEKRET-abc123', 'config.toml'], 'preview');
+
+  // The object `clients` form validates the same shape.
+  const objectForm = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'polypane',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--mcp'] },
+      clients: { claude: { args: [] }, codex: { args: ['--client=codex-pro'] } },
+    },
+    selections,
+  });
+  const entry = objectForm.writeSelectionsDocument?.personal['polypane'];
+  assert.deepEqual(get(entry, 'command'), [exe, '--mcp']);
+  assert.deepEqual(get(get(entry, 'clients'), 'codex'), { args: ['--client=codex-pro'] });
+
+  const missing = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'polypane',
+      layer: 'personal',
+      connection: { type: 'stdio', command: ['definitely-not-installed-mcp-xyz'] },
+      clients: ['claude'],
+    },
+    selections,
+  });
+  const missingResolution = get(get(missing.preview, 'service'), 'resolution') as Record<string, unknown>;
+  assert.equal(missingResolution.state, 'missing');
+  assert.equal(missingResolution.command, 'definitely-not-installed-mcp-xyz');
+  const notes = (get(missing.preview, 'notes') as string[]).join('\n');
+  assert.ok(notes.includes('missing-executable'));
+  assert.ok(notes.includes('configure-mcp never installs applications'));
+});
+
+// --- Preview / confirm boundary --------------------------------------------
+
+test('preview writes zero files; confirm binds the exact digest', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specPath = specFile(root, personalRemoteSpec());
+  const before = existsSync(join(root, '.agents', 'mcp-requirements.json'));
+
+  const [previewCode, previewOut] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(previewCode, 0);
+  const preview = pyJsonLoads(previewOut);
+  const digest = get(preview, 'preview_digest') as string;
+  assert.match(digest, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(existsSync(selectionsPath), false);
+  assert.equal(existsSync(join(root, '.agents', 'mcp-requirements.json')), before);
+
+  const [missingCode, , missingErr] = runCli([
+    'add', '--root', root, '--spec', specPath,
+    '--selections-file', selectionsPath, '--confirm',
+  ]);
+  assert.equal(missingCode, 1);
+  assert.match(missingErr, /digest of the reviewed preview/);
+  assert.equal(existsSync(selectionsPath), false);
+
+  const [wrongCode, , wrongErr] = runCli([
+    'add', '--root', root, '--spec', specPath,
+    '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', `sha256:${'0'.repeat(64)}`,
+  ]);
+  assert.equal(wrongCode, 1);
+  assert.match(wrongErr, /digest of the reviewed preview/);
+  assert.equal(existsSync(selectionsPath), false);
+
+  // Mutating any redacted spec value between preview and confirm invalidates.
+  const mutatedPath = specFile(root, personalRemoteSpec({
+    connection: { type: 'remote', url: 'https://other.example.test/mcp' },
+  }));
+  const [mutatedCode, , mutatedErr] = runCli([
+    'add', '--root', root, '--spec', mutatedPath,
+    '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', digest,
+  ]);
+  assert.equal(mutatedCode, 1);
+  assert.match(mutatedErr, /digest of the reviewed preview/);
+
+  const [okCode, okOut] = runCli([
+    'add', '--root', root, '--spec', specPath,
+    '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', digest,
+  ]);
+  assert.equal(okCode, 0, okOut);
+  const outcome = pyJsonLoads(okOut);
+  assert.equal(get(outcome, 'applied'), true);
+  assert.deepEqual(get(outcome, 'written'), [selectionsPath]);
+  const written = readSelections(selectionsPath);
+  assert.equal(get(written.personal['paper-remote'], 'type'), 'remote');
+});
+
+test('concurrent manifest or selections changes refuse the confirm', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+
+  const project = buildMcpAdd({ root, spec: projectRemoteSpec(), selections: emptySelections() });
+  applyMcpAdd(project, { root, selectionsPath });
+  const manifestPath = join(root, '.agents', 'mcp-requirements.json');
+  const first = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'docs-api-two' }),
+    selections: readSelections(selectionsPath),
+  });
+  const digest = previewDigestForAdd(root, selectionsPath, first);
+  void digest;
+  const mutated = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+  (mutated.services as unknown[]).push({
+    id: 'injected',
+    purpose: 'x',
+    required: false,
+    workflows: ['*'],
+    guidance: ['AGENTS.md'],
+    connection: { type: 'remote', url: 'https://other.example.test/mcp' },
+    verification: { description: 'x', read_only: true },
+  });
+  writeFileSync(manifestPath, `${JSON.stringify(mutated)}\n`);
+  throwsRefusal(
+    () => applyMcpAdd(first, { root, selectionsPath }),
+    /manifest changed since preview/,
+  );
+
+  const selections = readSelections(selectionsPath);
+  const personal = buildMcpAdd({ root, spec: personalRemoteSpec(), selections });
+  writeSelections(selectionsPath, {
+    ...selections,
+    personal: { other: { type: 'stdio', command: ['tool'], clients: { claude: { args: [] } } } },
+  });
+  throwsRefusal(
+    () => applyMcpAdd(personal, { root, selectionsPath }),
+    /machine selections changed since preview/,
+  );
+});
+
+test('a selections file inside the checkout is refused before any write', () => {
+  const root = makeRoot();
+  const inside = join(root, '.agents', 'mcp-selections.json');
+  const specPath = specFile(root, personalRemoteSpec());
+  const [code, , err] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', inside,
+  ]);
+  assert.equal(code, 1);
+  assert.match(err, /outside every checkout/);
+  assert.equal(existsSync(inside), false);
+});
+
+// --- Duplicate and cross-layer refusals ------------------------------------
+
+test('duplicate ids and cross-layer conflicts refuse with zero writes', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const project = buildMcpAdd({ root, spec: projectRemoteSpec(), selections: emptySelections() });
+  applyMcpAdd(project, { root, selectionsPath });
+
+  const manifestBefore = readFileSync(join(root, '.agents', 'mcp-requirements.json'), 'utf8');
+  throwsRefusal(
+    () => buildMcpAdd({ root, spec: projectRemoteSpec(), selections: emptySelections() }),
+    /already declared in the project manifest/,
+  );
+  throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: personalRemoteSpec({ id: 'docs-api' }),
+        selections: emptySelections(),
+      }),
+    /already declared in the project manifest/,
+  );
+
+  const personal = buildMcpAdd({ root, spec: personalRemoteSpec(), selections: emptySelections() });
+  applyMcpAdd(personal, { root, selectionsPath });
+  const selectionsBefore = readFileSync(selectionsPath, 'utf8');
+  const existing = readSelections(selectionsPath);
+  throwsRefusal(
+    () => buildMcpAdd({ root, spec: personalRemoteSpec(), selections: existing }),
+    /already present in the machine-local personal selections/,
+  );
+  throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: projectRemoteSpec({ id: 'paper-remote' }),
+        selections: existing,
+      }),
+    /already present in the machine-local personal selections/,
+  );
+  assert.equal(readFileSync(join(root, '.agents', 'mcp-requirements.json'), 'utf8'), manifestBefore);
+  assert.equal(readFileSync(selectionsPath, 'utf8'), selectionsBefore);
+});
+
+// --- Security and schema refusals ------------------------------------------
+
+test('project remote refuses private, loopback, link-local and non-https endpoints without echoing', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const cases: Array<[string, RegExp, string[], boolean]> = [
+    [
+      'http://docs.example.test/mcp',
+      /scheme https is required/,
+      ['http://docs.example.test'],
+      false,
+    ],
+    [
+      'https://nas.tailnet-abc.ts.net:8443/secret/path',
+      /does not resolve to a public endpoint.*local_config_ref.*layer 'personal'/s,
+      ['tailnet-abc', 'nas.tailnet', '/secret/path'],
+      true,
+    ],
+    [
+      'https://127.0.0.1:9000/mcp',
+      /does not resolve to a public endpoint/,
+      ['127.0.0.1'],
+      true,
+    ],
+    [
+      'https://169.254.10.20/mcp',
+      /does not resolve to a public endpoint/,
+      ['169.254.10.20'],
+      true,
+    ],
+    [
+      'https://user:SEEKRET@docs.example.test/mcp',
+      /must not embed credentials/,
+      ['SEEKRET', 'user:'],
+      true,
+    ],
+    [
+      'https://docs.example.test/mcp?key=SEEKRET',
+      /query string or fragment/,
+      ['SEEKRET', 'key='],
+      true,
+    ],
+    [
+      'https://docs.example.test/mcp#section',
+      /query string or fragment/,
+      ['#section'],
+      true,
+    ],
+  ];
+  for (const [url, pattern, sentinels, expectRedacted] of cases) {
+    const error = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      pattern,
+    );
+    noLeak(error.message, sentinels, `refusal for ${url}`);
+    if (expectRedacted) assert.match(error.message, /<redacted-(host|url)>/);
+  }
+});
+
+test('project stdio refuses a literal command without echoing it', () => {
+  const root = makeRoot();
+  const error = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: {
+          version: 1,
+          id: 'local-lint',
+          layer: 'project',
+          purpose: 'x',
+          connection: { type: 'stdio', command: ['/very/private/path/tool', '--flag'] },
+        },
+        selections: emptySelections(),
+      }),
+    /never carries the literal executable command or path/,
+  );
+  noLeak(error.message, ['/very/private/path', '--flag'], 'stdio refusal');
+});
+
+test('personal remote refuses embedded credentials without echoing them', () => {
+  const root = makeRoot();
+  const error = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: personalRemoteSpec({
+          connection: { type: 'remote', url: 'https://owner:SEEKRET@mcp.paper.design' },
+        }),
+        selections: emptySelections(),
+      }),
+    /must not embed credentials/,
+  );
+  noLeak(error.message, ['SEEKRET', 'owner:'], 'userinfo refusal');
+});
+
+test('spec schema, layer and field refusals', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const cases: Array<[unknown, RegExp]> = [
+    [{ ...projectRemoteSpec(), version: 2 }, /unsupported version/],
+    [{ ...projectRemoteSpec(), id: 'Docs-API' }, /id must match/],
+    [{ ...projectRemoteSpec(), layer: 'both' }, /layer must be 'project' or 'personal'/],
+    [{ ...projectRemoteSpec(), extra: true }, /unexpected field\(s\) extra/],
+    [{ ...projectRemoteSpec(), purpose: '   ' }, /purpose must be non-empty visible text/],
+    [{ ...personalRemoteSpec(), purpose: '  ' }, /purpose must be non-empty visible text/],
+    [{ ...personalRemoteSpec(), required: true }, /valid only for a project-layer spec/],
+    [{ ...personalRemoteSpec(), guidance: ['docs/x.md'] }, /valid only for a project-layer spec/],
+    [
+      {
+        ...personalRemoteSpec(),
+        clients: { claude: { args: [] } },
+        client_args: { claude: [] },
+      },
+      /must not be provided when clients is an object mapping/,
+    ],
+    // client_args on the project layer is refused even when clients is absent.
+    [{ ...projectRemoteSpec(), client_args: { claude: [] } }, /valid only for a personal-layer spec/],
+    [{ ...personalRemoteSpec(), clients: [] }, /clients must name at least one client/],
+    [{ ...personalRemoteSpec(), clients: ['claude', 'claude'] }, /duplicate client/],
+    [{ ...personalRemoteSpec(), clients: ['unknown'] }, /client must be one of/],
+    [
+      {
+        ...personalRemoteSpec(),
+        clients: ['claude'],
+        client_args: { codex: ['--x'] },
+      },
+      /not a selected client/,
+    ],
+    [
+      {
+        ...personalRemoteSpec(),
+        clients: ['claude'],
+        client_args: { claude: ['\u0007bell'] },
+      },
+      /without control characters/,
+    ],
+    [
+      {
+        ...personalRemoteSpec(),
+        clients: { claude: { args: [] }, 'x-args': { args: [] } },
+      },
+      /client must be one of/,
+    ],
+    [
+      {
+        ...personalRemoteSpec(),
+        clients: { claude: { args: [], extra: 1 } },
+      },
+      /unexpected field\(s\) extra/,
+    ],
+    [{ ...projectRemoteSpec(), verification: { description: 'x', read_only: false } }, /read_only must be literally true/],
+    [{ ...projectRemoteSpec(), credential_refs: ['lowercase'] }, /credential names only/],
+    [{ ...projectRemoteSpec(), workflows: [] }, /workflows must be a non-empty array/],
+    [
+      {
+        ...projectRemoteSpec(),
+        connection: {
+          type: 'remote',
+          url: 'https://docs.example.test/mcp',
+          auth: { mechanism: 'oauth' },
+        },
+        auth: { mechanism: 'oauth' },
+      },
+      /not both/,
+    ],
+    [
+      {
+        ...projectRemoteSpec(),
+        connection: { type: 'remote', auth: { mechanism: 'oauth' } },
+      },
+      /exactly one of 'url' or 'local_config_ref'/,
+    ],
+    [
+      {
+        ...projectRemoteSpec(),
+        connection: {
+          type: 'remote',
+          url: 'https://docs.example.test/mcp',
+          local_config_ref: 'x',
+        },
+      },
+      /exactly one of 'url' or 'local_config_ref'/,
+    ],
+    [
+      {
+        ...projectRemoteSpec(),
+        connection: { type: 'remote', local_config_ref: '/abs/path' },
+      },
+      /must be a non-empty machine-independent pointer/,
+    ],
+    [
+      {
+        ...projectRemoteSpec(),
+        connection: { type: 'stdio', command_ref: '1bad' },
+      },
+      /command_ref must match/,
+    ],
+    [
+      {
+        ...personalRemoteSpec(),
+        connection: { type: 'remote', url: 'ftp://mcp.paper.design' },
+      },
+      /must be an http or https URL/,
+    ],
+    [
+      {
+        ...personalRemoteSpec(),
+        connection: { type: 'stdio', command: [] },
+        clients: ['claude'],
+      },
+      /non-empty array/,
+    ],
+    [
+      {
+        ...personalRemoteSpec(),
+        connection: { type: 'stdio', command: ['tool'], url: 'https://x.example.test' },
+        clients: ['claude'],
+      },
+      /valid only for a project-layer spec/,
+    ],
+    [
+      {
+        ...personalRemoteSpec(),
+        connection: { type: 'stdio', command: ['tool'], auth: { mechanism: 'oauth' } },
+        clients: ['claude'],
+      },
+      /auth applies only to a remote connection/,
+    ],
+  ];
+  for (const [spec, pattern] of cases) {
+    throwsRefusal(() => buildMcpAdd({ root, spec, selections }), pattern);
+  }
+});
+
+// --- Legacy schema v3 compatibility ----------------------------------------
+
+test('legacy schema v3 selections keep version and catalog through an add', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const legacy = {
+    version: 3,
+    declined: {},
+    personal: {},
+    catalog: { polypane: { disposition: 'declined' } },
+  };
+  writeSelections(selectionsPath, legacy as never);
+  const built = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec(),
+    selections: readSelections(selectionsPath),
+  });
+  const written = built.writeSelectionsDocument;
+  assert.equal(written?.version, 3);
+  assert.deepEqual(written?.catalog, { polypane: { disposition: 'declined' } });
+  assert.equal(
+    validator(JSON.parse(JSON.stringify(written))),
+    true,
+    JSON.stringify(validator.errors, null, 2),
+  );
+  applyMcpAdd(built, { root, selectionsPath });
+  const applied = JSON.parse(readFileSync(selectionsPath, 'utf8')) as Record<string, unknown>;
+  assert.equal(get(applied, 'version'), 3);
+  assert.deepEqual(get(applied, 'catalog'), { polypane: { disposition: 'declined' } });
+  assert.equal(validator(applied), true);
+  // The diff only covers the added personal entry; the applied file above
+  // proves the untouched legacy catalog section is preserved verbatim.
+  const diff = JSON.stringify(get(get(built.preview, 'selections'), 'json_diff'));
+  assert.ok(diff.includes('paper'));
+  noLeak(get(built.preview, 'selections'), ['mcp.paper.design'], 'legacy preview');
+});
+
+// --- End-to-end handoff ----------------------------------------------------
+
+test('end-to-end: project add flows into check, plan and apply for checkout clients', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specPath = specFile(root, projectRemoteSpec({
+    clients: ['claude', 'codex', 'opencode'],
+  }));
+  const [previewCode, previewOut] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(previewCode, 0);
+  const digest = get(pyJsonLoads(previewOut), 'preview_digest') as string;
+  const [code] = runCli([
+    'add', '--root', root, '--spec', specPath,
+    '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', digest,
+  ]);
+  assert.equal(code, 0);
+  assert.equal(existsSync(join(root, '.agents', 'mcp-requirements.json')), true);
+
+  const report = mc.assess(root, { clients: ['claude', 'codex', 'opencode'] });
+  const results = (get(report, 'results') as Iterable<Record<string, unknown>>);
+  const docsResults = [...results].filter((entry) => get(entry, 'service') === 'docs-api');
+  assert.equal(docsResults.length, 3);
+  assert.ok(docsResults.every((entry) => get(entry, 'state') === 'proposed'));
+
+  const plan = mc.buildPlan(
+    root,
+    { 'docs-api': { claude: 'docs-api', codex: 'docs-api', opencode: 'docs-api' } },
+    { 'docs-api': { clients: ['claude', 'codex', 'opencode'] } },
+    {},
+  );
+  const actions = [...(get(plan, 'actions') as Iterable<Record<string, unknown>>)]
+    .filter((entry) => get(entry, 'service') === 'docs-api');
+  assert.equal(actions.length, 3);
+  assert.ok(actions.every((entry) => get(entry, 'action') === 'add'));
+
+  set(plan, 'confirmed', true);
+  const outcome = mc.apply(plan);
+  const written = get(outcome, 'files_written') as string[];
+  assert.ok(written.length > 0);
+  const mcp = pyJsonLoads(readFileSync(join(root, '.mcp.json'), 'utf8'));
+  assert.equal(
+    get(get(get(mcp, 'mcpServers'), 'docs-api'), 'url'),
+    'https://docs.example.test/mcp',
+  );
+});
+
+test('end-to-end: personal add flows into check, plan and apply for checkout clients', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'polypane');
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specPath = specFile(root, {
+    version: 1,
+    id: 'polypane',
+    layer: 'personal',
+    connection: { type: 'stdio', command: [exe, '--mcp'] },
+    clients: ['claude'],
+  });
+  const [previewCode, previewOut] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(previewCode, 0);
+  const digest = get(pyJsonLoads(previewOut), 'preview_digest') as string;
+  const [code] = runCli([
+    'add', '--root', root, '--spec', specPath,
+    '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', digest,
+  ]);
+  assert.equal(code, 0);
+
+  // Personal generated files need the git-ignore boundary.
+  spawnSync('git', ['init', '-q'], { cwd: root });
+  writeFileSync(
+    join(root, '.gitignore'),
+    '/.mcp.json\n/.claude/settings.local.json\n/.agents/mcp-personal.json\n',
+  );
+
+  const machineSelections = readSelections(selectionsPath);
+  const report = mc.assess(root, {
+    clients: ['claude'],
+    machineSelections,
+  });
+  const results = [...(get(report, 'results') as Iterable<Record<string, unknown>>)]
+    .filter((entry) => get(entry, 'service') === 'polypane');
+  assert.equal(results.length, 1);
+  assert.equal(get(results[0], 'state'), 'proposed');
+
+  const plan = mc.buildPlan(
+    root,
+    { polypane: { claude: 'polypane' } },
+    { polypane: { clients: ['claude'] } },
+    { machineSelections },
+  );
+  const actions = [...(get(plan, 'actions') as Iterable<Record<string, unknown>>)]
+    .filter((entry) => get(entry, 'service') === 'polypane');
+  assert.equal(actions.length, 1);
+  assert.equal(get(actions[0], 'action'), 'add');
+  noLeak(actions, [exe], 'personal plan actions');
+
+  set(plan, 'confirmed', true);
+  const outcome = mc.apply(plan, undefined, { machineSelections });
+  const written = get(outcome, 'files_written') as string[];
+  assert.ok(written.includes('.mcp.json'));
+  const mcp = pyJsonLoads(readFileSync(join(root, '.mcp.json'), 'utf8'));
+  const entry = get(get(mcp, 'mcpServers'), 'polypane');
+  assert.deepEqual(get(entry, 'command'), exe);
+  assert.deepEqual(get(entry, 'args'), ['--mcp']);
+});
+
+test('end-to-end: personal t3 add flows into check and plan', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const built = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec({
+      id: 'paper-remote',
+      clients: ['t3'],
+    }),
+    selections: emptySelections(),
+  });
+  applyMcpAdd(built, { root, selectionsPath });
+  const steps = get(built.preview, 'next_steps') as string[];
+  assert.ok(steps.some((step) => step.includes('--clients t3')));
+  assert.ok(!steps.some((step) => step.includes('--clients claude')));
+
+  const machineSelections = readSelections(selectionsPath);
+  const t3State = {
+    kind: 't3-mcp-state',
+    version: 1,
+    identity: {
+      environment_id: 'env-1',
+      environment_name: 'workstation',
+      project_id: 'proj-1',
+      checkout: root,
+      environment_verified: true,
+      project_registered: true,
+    },
+    access: { link: 'full-access', expires: '2099-01-01T00:00:00Z', caller: 'eligible' },
+    scopes: {
+      project: { servers: {} },
+      environment: { servers: {} },
+    },
+  };
+  const machine = { name: 'workstation', env: [], executables: [], local_config_refs: {} };
+  const report = mc.assess(root, {
+    clients: ['t3'],
+    mapping: { 'paper-remote': { t3: 'paper' } },
+    machine: machine as never,
+    machineSelections,
+    t3State,
+    t3Inventory: { registrations: [] },
+  });
+  const results = [...(get(report, 'results') as Iterable<Record<string, unknown>>)]
+    .filter((entry) => get(entry, 'service') === 'paper-remote');
+  assert.equal(results.length, 1);
+
+  const plan = mc.buildPlan(
+    root,
+    { 'paper-remote': { t3: 'paper' } },
+    ['paper-remote'],
+    {
+      clients: ['t3'],
+      machine: machine as never,
+      machineSelections,
+      t3State,
+      t3Inventory: { registrations: [] },
+    },
+  );
+  const actions = [...(get(plan, 'actions') as Iterable<Record<string, unknown>>)]
+    .filter((entry) => get(entry, 'service') === 'paper-remote');
+  assert.ok(actions.length > 0);
+  noLeak(actions, ['mcp.paper.design'], 't3 plan actions');
+});
+
+// --- Retired subcommands ----------------------------------------------------
+
+test('retired catalog and activate-catalog subcommands exit 2 invalid choice', () => {
+  for (const command of ['catalog', 'activate-catalog']) {
+    const [code, , err] = runCli([command, '--root', '.']);
+    assert.equal(code, 2, command);
+    assert.match(err, new RegExp(`invalid choice: '${command}'`));
+    assert.match(err, /choose from check, plan, apply, harnesses, discover, adopt-manifest, add, t3-verify/);
+  }
+});
+
+// --- Redaction helpers ------------------------------------------------------
+
+test('redactSelections keeps declined and catalog entries verbatim', () => {
+  const selections = {
+    version: 3,
+    declined: {
+      'claude/private%20tools': { client: 'claude', name: 'private tools', disposition: 'ignore' },
+    },
+    personal: {
+      tool: {
+        type: 'stdio',
+        command: ['/private/path/tool', '--token=SEEKRET'],
+        clients: { claude: { args: ['--safe-flag', '/private/arg'] } },
+      },
+    },
+    catalog: { polypane: { disposition: 'declined' } },
+  } as never;
+  const redacted = JSON.parse(JSON.stringify(redactSelections(selections)));
+  assert.deepEqual(get(redacted, 'declined'), {
+    'claude/private%20tools': { client: 'claude', name: 'private tools', disposition: 'ignore' },
+  });
+  assert.deepEqual(get(redacted, 'catalog'), { polypane: { disposition: 'declined' } });
+  const personal = get(redacted, 'personal') as Record<string, unknown>;
+  assert.deepEqual(get(get(personal, 'tool'), 'command'), ['<redacted-command>', '<redacted-arg>']);
+  assert.deepEqual(get(get(get(personal, 'tool'), 'clients'), 'claude'), {
+    args: ['--safe-flag', '<redacted-arg>'],
+  });
+});

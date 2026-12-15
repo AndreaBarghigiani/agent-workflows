@@ -13,8 +13,8 @@ import {
   readSelections,
   selectionKey,
   validateSelections,
-  withCatalogSelection,
   withDeclinedSelection,
+  withPersonalSelection,
   writeSelections,
 } from '../scripts/mcp_selections.ts';
 import { ValueError } from '../scripts/lib/pyerrors.ts';
@@ -100,7 +100,43 @@ test('schema v2 accepts remote personal services and t3 as a deferred target', (
   assert.deepEqual(validateSelections(document), document);
 });
 
-test('schema v3 records declined catalog recipes machine-locally', () => {
+test('new selections files are schema v2 without a catalog section', () => {
+  const empty = emptySelections();
+  assert.equal(empty.version, 2);
+  assert.equal(Object.hasOwn(empty, 'catalog'), false);
+  assert.equal(
+    validator(JSON.parse(JSON.stringify(empty))),
+    true,
+    JSON.stringify(validator.errors, null, 2),
+  );
+});
+
+test('withPersonalSelection upgrades schema v1 to v2 only when needed', () => {
+  const v1 = validateSelections({ version: 1, declined: {}, personal: {} });
+  const remote = withPersonalSelection(v1, 'paper-remote', {
+    type: 'remote',
+    url: 'https://paper.example.test/mcp',
+    clients: { claude: { args: [] } },
+  });
+  assert.equal(remote.version, 2);
+  assert.deepEqual(remote.personal['paper-remote'].type, 'remote');
+
+  const t3Stdio = withPersonalSelection(v1, 'polypane', {
+    type: 'stdio',
+    command: ['polypane', '--mcp'],
+    clients: { t3: { args: [] } },
+  });
+  assert.equal(t3Stdio.version, 2);
+
+  const checkoutStdio = withPersonalSelection(v1, 'polypane', {
+    type: 'stdio',
+    command: ['polypane', '--mcp'],
+    clients: { claude: { args: [] } },
+  });
+  assert.equal(checkoutStdio.version, 1);
+});
+
+test('legacy schema v3 files with catalog load, round-trip and keep catalog on personal add', () => {
   const document = {
     version: 3,
     declined: {},
@@ -113,18 +149,27 @@ test('schema v3 records declined catalog recipes machine-locally', () => {
   assert.equal(validator(document), true, JSON.stringify(validator.errors, null, 2));
   assert.deepEqual(validateSelections(document), document);
 
-  const upgraded = withCatalogSelection(
-    {
-      version: 2,
-      declined: {},
-      personal: {},
-    },
-    'polypane',
-    'declined',
+  const base = temp();
+  const path = join(base, 'agent-workflows', 'mcp-selections.json');
+  writeSelections(path, validateSelections(document));
+  const reread = readSelections(path);
+  assert.equal(reread.version, 3);
+  assert.deepEqual(reread.catalog, document.catalog);
+
+  const added = withPersonalSelection(reread, 'paper-remote', {
+    type: 'remote',
+    url: 'https://paper.example.test/mcp',
+    clients: { t3: { args: [] } },
+  });
+  assert.equal(added.version, 3);
+  assert.deepEqual(added.catalog, document.catalog);
+  assert.equal(
+    validator(JSON.parse(JSON.stringify(added))),
+    true,
+    JSON.stringify(validator.errors, null, 2),
   );
-  assert.equal(upgraded.version, 3);
-  assert.deepEqual(upgraded.catalog, { polypane: { disposition: 'declined' } });
-  assert.equal(validator(JSON.parse(JSON.stringify(upgraded))), true);
+  writeSelections(path, added);
+  assert.equal(readSelections(path).version, 3);
 
   for (const invalid of [
     { version: 3, declined: {}, personal: {}, catalog: { polypane: { disposition: 'ignore' } } },

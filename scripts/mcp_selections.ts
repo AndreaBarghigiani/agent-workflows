@@ -18,7 +18,7 @@ import { ValueError } from './lib/pyerrors.ts';
 import { readText } from './lib/pyio.ts';
 import { pyJson } from './lib/pyjson.ts';
 
-export const SELECTIONS_VERSION = 3;
+export const SELECTIONS_VERSION = 2;
 export const SELECTIONS_VERSIONS = [1, 2, 3] as const;
 export const SELECTIONS_BASENAME = 'mcp-selections.json';
 export const SELECTION_CLIENTS = [
@@ -166,7 +166,7 @@ export function defaultSelectionsPath(
 
 /** An empty versioned selections document. */
 export function emptySelections(): McpSelections {
-  return { version: SELECTIONS_VERSION, declined: {}, personal: {}, catalog: {} };
+  return { version: SELECTIONS_VERSION, declined: {}, personal: {} };
 }
 
 function validateDeclined(
@@ -296,7 +296,7 @@ function validatePersonal(
     throw new ValueError(
       version === 1
         ? `${entryWhere}: type must be 'stdio' in schema v1`
-        : `${entryWhere}: type must be 'stdio' or 'remote' in schema v2`,
+        : `${entryWhere}: type must be 'stdio' or 'remote' in schema v2+`,
     );
   }
   return out;
@@ -401,16 +401,26 @@ export function withDeclinedSelection(
   return copy;
 }
 
-/** Return a copy with one catalog recipe choice recorded, upgrading to v3. */
-export function withCatalogSelection(
+/**
+ * Return a copy with one personal service selection recorded.
+ *
+ * Schema v1 files upgrade to v2 when the entry needs a v2 capability (a
+ * remote service or a `t3` client target); v2 files stay v2 and legacy v3
+ * files keep their version and `catalog` section untouched.
+ */
+export function withPersonalSelection(
   selections: McpSelections,
   id: string,
-  disposition: CatalogDisposition,
+  entry: PersonalServiceSelection,
 ): McpSelections {
   const copy = structuredClone(selections) as McpSelections;
-  copy.version = SELECTIONS_VERSION;
-  if (copy.catalog === undefined) copy.catalog = {};
-  copy.catalog[id] = { disposition };
+  if (
+    copy.version === 1 &&
+    (entry.type === 'remote' || entry.clients.t3 !== undefined)
+  ) {
+    copy.version = 2;
+  }
+  copy.personal[id] = structuredClone(entry);
   return copy;
 }
 
