@@ -1492,24 +1492,28 @@ test('a custom selections file carries the redacted --machine-selections flag in
   assert.ok(plainSteps.every((step) => !step.includes('--machine-selections')));
 });
 
-test('a project service using command_ref or local_config_ref marks plan and apply with --machine', () => {
+test('a project service using command_ref or local_config_ref marks check, plan and apply with --machine', () => {
   const root = makeRoot();
   const selections = emptySelections();
-  const stdio = buildMcpAdd({
-    root,
-    spec: {
+  for (const spec of [
+    {
       ...projectRemoteSpec({ id: 'lint-local' }),
       connection: { type: 'stdio' },
     },
-    selections,
-  });
-  const steps = get(stdio.preview, 'next_steps') as string[];
-  const check = steps.find((step) => step.includes(' check ')) as string;
-  const plan = steps.find((step) => step.includes(' plan ')) as string;
-  const apply = steps.find((step) => step.includes(' apply ')) as string;
-  assert.ok(!check.includes('MACHINE_JSON'));
-  assert.ok(plan.includes('[--machine MACHINE_JSON]'));
-  assert.ok(apply.includes('[--machine MACHINE_JSON]'));
+    projectRemoteSpec({
+      id: 'local-endpoint',
+      connection: { type: 'remote', local_config_ref: 'local-mcp-endpoint' },
+    }),
+  ]) {
+    const built = buildMcpAdd({ root, spec, selections });
+    const steps = get(built.preview, 'next_steps') as string[];
+    const check = steps.find((step) => step.includes(' check ')) as string;
+    const plan = steps.find((step) => step.includes(' plan ')) as string;
+    const apply = steps.find((step) => step.includes(' apply ')) as string;
+    assert.ok(check.includes('[--machine MACHINE_JSON]'));
+    assert.ok(plan.includes('[--machine MACHINE_JSON]'));
+    assert.ok(apply.includes('[--machine MACHINE_JSON]'));
+  }
 
   const remote = buildMcpAdd({ root, spec: projectRemoteSpec(), selections });
   const remoteSteps = get(remote.preview, 'next_steps') as string[];
@@ -3876,4 +3880,201 @@ test('structural standalone pass: detection allows general prose prefixes while 
     });
     assert.equal(get(get(ok.preview, 'service'), 'id'), 'docs-api');
   }
+});
+
+test('literal cookie and session headers refuse without echo while benign headers and env-var headers pass', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const selectionsPath = selectionsPathFor(root);
+  const sentinel = 'SEEKRET-999';
+
+  for (const command of [
+    ['mcp-server', '-H', `Cookie: session=${sentinel}`],
+    ['mcp-server', `--header=Cookie: sid=${sentinel}`],
+    ['sh', '-c', `mcp-server --header="Authorization: Bearer ${sentinel}"`],
+    ['sh', '-c', `mcp-server -H "Cookie: session=${sentinel}"`],
+    ['mcp-server', '--header', `X-Session-Token: ${sentinel}`],
+    ['mcp-server', '--cookie', `sid=${sentinel}`],
+    ['mcp-server', `COOKIE=${sentinel}`],
+  ]) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'cookie-secret-mcp',
+            layer: 'personal',
+            connection: { type: 'stdio', command },
+            clients: ['claude'],
+          },
+          selections,
+        }),
+      /literal credentials must not be persisted/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+    assert.ok(!err.message.includes('auth.credential_ref'));
+    assert.equal(existsSync(selectionsPath), false);
+  }
+
+  for (const command of [
+    ['mcp-server', '-H', 'Content-Type: application/json', '-H', 'Accept: text/event-stream', '-H', 'X-Request-Id: req-1'],
+    ['mcp-server', '--header=Cookie: session=$MY_SESSION'],
+    ['sh', '-c', 'exec mcp-server --header="Authorization: Bearer $MY_TOKEN"'],
+    ['sh', '-c', 'exec mcp-server -H "Cookie: session=$MY_SESSION"'],
+    ['sh', '-c', 'exec mcp-server -H "Authorization: Bearer $MY_TOKEN"'],
+  ]) {
+    const ok = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id: 'cookie-ok-mcp',
+        layer: 'personal',
+        connection: { type: 'stdio', command },
+        clients: ['claude'],
+      },
+      selections,
+    });
+    assert.equal(get(get(ok.preview, 'service'), 'id'), 'cookie-ok-mcp');
+  }
+});
+
+test('shell-wrapped stdio accepts env-var references through check and plan while refusing unsafe substitutions', () => {
+  if (process.platform === 'win32') return;
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const sentinel = 'SEEKRET-999';
+
+  for (const command of [
+    ['sh', '-c', `mcp-server --password "\${MCP_PASSWORD:-${sentinel}}"`],
+    ['sh', '-c', `mcp-server --password "$(echo ${sentinel})"`],
+    ['sh', '-c', `mcp-server --password "prefix-\${MCP_PASSWORD}-${sentinel}"`],
+    ['sh', '-c', `mcp-server --password ${sentinel}`],
+  ]) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'bad-env-ref-mcp',
+            layer: 'personal',
+            connection: { type: 'stdio', command },
+            clients: ['claude'],
+          },
+          selections: emptySelections(),
+        }),
+      /literal credentials must not be persisted/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+    assert.ok(!err.message.includes('auth.credential_ref'));
+  }
+
+  for (const [id, command] of [
+    ['sh-pass-space', ['sh', '-c', 'exec mcp-server --password "$MCP_PASSWORD"']],
+    ['sh-pass-eq', ['sh', '-c', 'exec mcp-server --password="$MCP_PASSWORD"']],
+    ['sh-pass-braces', ['sh', '-c', 'exec mcp-server --password "${MCP_PASSWORD}"']],
+    ['sh-env-assign', ['sh', '-c', 'MCP_PASS="$MY_SECRET" exec mcp-server']],
+  ] as const) {
+    const built = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id,
+        layer: 'personal',
+        connection: { type: 'stdio', command },
+        clients: ['claude'],
+      },
+      selections: emptySelections(),
+    });
+    assert.equal(get(get(built.preview, 'service'), 'id'), id);
+  }
+
+  // Confirm one shell-wrapped env-ref stdio service and verify it flows into check + plan.
+  spawnSync('git', ['init', '-q'], { cwd: root });
+  writeFileSync(
+    join(root, '.gitignore'),
+    '/.mcp.json\n/.claude/settings.local.json\n/.agents/mcp-personal.json\n',
+  );
+  const specPath = specFile(root, {
+    version: 1,
+    id: 'sh-pass-handoff',
+    layer: 'personal',
+    connection: {
+      type: 'stdio',
+      command: ['sh', '-c', 'exec mcp-server --password "$MCP_PASSWORD"'],
+    },
+    clients: ['claude'],
+  });
+  const [prevCode, prevOut] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(prevCode, 0);
+  const digest = get(pyJsonLoads(prevOut), 'preview_digest') as string;
+  const [confirmCode] = runCli([
+    'add', '--root', root, '--spec', specPath,
+    '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', digest,
+  ]);
+  assert.equal(confirmCode, 0);
+
+  const machineSelections = readSelections(selectionsPath);
+  const report = mc.assess(root, { clients: ['claude'], machineSelections });
+  const row = [...(get(report, 'results') as Iterable<Record<string, unknown>>)]
+    .find((entry) => get(entry, 'service') === 'sh-pass-handoff');
+  assert.equal(get(row, 'state'), 'proposed');
+
+  const plan = mc.buildPlan(
+    root,
+    { 'sh-pass-handoff': { claude: 'sh-pass-handoff' } },
+    { 'sh-pass-handoff': { clients: ['claude'] } },
+    { machineSelections },
+  );
+  const actions = [...(get(plan, 'actions') as Iterable<Record<string, unknown>>)]
+    .filter((entry) => get(entry, 'service') === 'sh-pass-handoff');
+  assert.equal(actions.length, 1);
+  assert.equal(get(actions[0], 'action'), 'add');
+});
+
+test('retargeting a symlinked --root between preview and confirm refuses CLI digest and applyMcpAdd', () => {
+  if (process.platform === 'win32') return;
+  const repoA = makeRoot();
+  const repoB = makeRoot();
+  const linkDir = temp();
+  const linkRoot = join(linkDir, 'checkout-link');
+  symlinkSync(repoA, linkRoot);
+  const selectionsPath = join(temp(), 'mcp-selections.json');
+  const spec = projectRemoteSpec({ id: 'symlink-target-check' });
+  const specPath = specFile(repoA, spec);
+
+  const built = buildMcpAdd({
+    root: linkRoot,
+    spec,
+    selections: emptySelections(),
+  });
+  const [prevCode, prevOut] = runCli([
+    'add', '--root', linkRoot, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(prevCode, 0);
+  const digest = get(pyJsonLoads(prevOut), 'preview_digest') as string;
+
+  // Repoint the symlink to another identical checkout between preview and confirm.
+  rmSync(linkRoot);
+  symlinkSync(repoB, linkRoot);
+
+  const [confirmCode, , confirmErr] = runCli([
+    'add', '--root', linkRoot, '--spec', specPath, '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', digest,
+  ]);
+  assert.equal(confirmCode, 1);
+  assert.match(confirmErr, /digest of the reviewed preview/);
+  assert.equal(existsSync(join(repoA, '.agents', 'mcp-requirements.json')), false);
+  assert.equal(existsSync(join(repoB, '.agents', 'mcp-requirements.json')), false);
+
+  throwsRefusal(
+    () => applyMcpAdd(built, { root: linkRoot, selectionsPath }),
+    /checkout root changed since preview/,
+  );
+  assert.equal(existsSync(join(repoA, '.agents', 'mcp-requirements.json')), false);
+  assert.equal(existsSync(join(repoB, '.agents', 'mcp-requirements.json')), false);
 });

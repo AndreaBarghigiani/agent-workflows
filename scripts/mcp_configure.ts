@@ -152,6 +152,7 @@ import {
 import {
   applyMcpAdd,
   buildMcpAdd,
+  canonicalRoot,
   executableResolves,
   previewDigestForAdd,
   withAddLocks,
@@ -9553,7 +9554,7 @@ function runMain(argv: string[]): number {
       return 0;
     }
     if (command === 'add') {
-      const root = (values['root'] as string | undefined) ?? '.';
+      const root = canonicalRoot((values['root'] as string | undefined) ?? '.');
       const selectionsPath = assertOutsideCheckout(
         root,
         (values['selections_file'] as string | undefined) ?? defaultSelectionsPath(),
