@@ -105,7 +105,9 @@ function exactKeys(
 ): void {
   const extra = Object.keys(value).filter((key) => !keys.includes(key));
   if (extra.length) {
-    throw new ValueError(`${where}: unexpected field(s) ${extra.join(', ')}`);
+    throw new ValueError(
+      `${where}: unexpected field(s) present; allowed fields are ${keys.join(', ')}`,
+    );
   }
   for (const key of keys) {
     if (!Object.hasOwn(value, key)) {
@@ -151,14 +153,14 @@ function splitSelectionKey(key: string): [string, string] {
   const slash = key.indexOf('/');
   if (slash <= 0 || slash === key.length - 1) {
     throw new ValueError(
-      `declined key ${JSON.stringify(key)} must be '<client>/<url-encoded-registration-name>'`,
+      "declined key must be '<client>/<url-encoded-registration-name>'",
     );
   }
   try {
     return [key.slice(0, slash), decodeURIComponent(key.slice(slash + 1))];
   } catch {
     throw new ValueError(
-      `declined key ${JSON.stringify(key)} contains malformed percent encoding`,
+      'declined key contains malformed percent encoding',
     );
   }
 }
@@ -184,8 +186,8 @@ function validateDeclined(
 ): Record<string, DeclinedSelection> {
   if (!isRecord(value)) throw new ValueError(`${where}: must be an object`);
   const out: Record<string, DeclinedSelection> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    const entryWhere = `${where}.${key}`;
+  for (const [index, [key, entry]] of Object.entries(value).entries()) {
+    const entryWhere = `${where}[${index}]`;
     if (!isRecord(entry)) throw new ValueError(`${entryWhere}: must be an object`);
     exactKeys(entry, ['client', 'name', 'disposition'], entryWhere);
     const [keyClient, keyName] = splitSelectionKey(key);
@@ -219,8 +221,8 @@ function validatePersonalClients(
   }
   const clients: Partial<Record<SelectionClient, PersonalClientSelection>> = {};
   for (const [clientName, clientEntry] of Object.entries(value)) {
-    const clientWhere = `${where}.${clientName}`;
-    const client = clientOf(clientName, clientWhere);
+    const client = clientOf(clientName, where);
+    const clientWhere = `${where}.${client}`;
     if (version === 1 && client === 't3') {
       throw new ValueError(`${clientWhere}: client t3 requires selections schema v2`);
     }
@@ -257,8 +259,8 @@ function validatePersonal(
 ): Record<string, PersonalServiceSelection> {
   if (!isRecord(value)) throw new ValueError(`${where}: must be an object`);
   const out: Record<string, PersonalServiceSelection> = {};
-  for (const [id, entry] of Object.entries(value)) {
-    const entryWhere = `${where}.${id}`;
+  for (const [index, [id, entry]] of Object.entries(value).entries()) {
+    const entryWhere = `${where}[${index}]`;
     if (!SERVICE_ID.test(id)) {
       throw new ValueError(
         `${entryWhere}: personal service ids must match ^[a-z][a-z0-9-]*$`,
@@ -317,8 +319,8 @@ function validateCatalog(
 ): Record<string, CatalogRecipeSelection> {
   if (!isRecord(value)) throw new ValueError(`${where}: must be an object`);
   const out: Record<string, CatalogRecipeSelection> = {};
-  for (const [id, entry] of Object.entries(value)) {
-    const entryWhere = `${where}.${id}`;
+  for (const [index, [id, entry]] of Object.entries(value).entries()) {
+    const entryWhere = `${where}[${index}]`;
     if (!SERVICE_ID.test(id)) {
       throw new ValueError(
         `${entryWhere}: catalog recipe ids must match ^[a-z][a-z0-9-]*$`,
@@ -341,7 +343,7 @@ export function validateSelections(value: unknown): McpSelections {
   }
   if (!SELECTIONS_VERSIONS.includes(value.version as (typeof SELECTIONS_VERSIONS)[number])) {
     throw new ValueError(
-      `MCP selections: unsupported version ${JSON.stringify(value.version)}; supported versions are ${SELECTIONS_VERSIONS.join(', ')}`,
+      `MCP selections: unsupported version; supported versions are ${SELECTIONS_VERSIONS.join(', ')}`,
     );
   }
   const version = value.version as (typeof SELECTIONS_VERSIONS)[number];

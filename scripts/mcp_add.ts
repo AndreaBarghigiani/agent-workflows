@@ -25,6 +25,7 @@
  * are never installed and OAuth flows are never signed into.
  */
 import { createHash } from 'node:crypto';
+import { isIPv6 } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import {
   accessSync,
@@ -331,7 +332,7 @@ function hasPrivateEndpointInPath(url: string): boolean {
     (candidate) =>
       candidate.includes('://') ||
       IPV4_LITERAL.test(candidate) ||
-      IPV6_LITERAL.test(candidate) ||
+      hasIpv6Literal(candidate) ||
       HOST_PORT.test(candidate) ||
       PRIVATE_HOST.test(candidate),
   );
@@ -538,17 +539,31 @@ const HOST_PORT =
 const PRIVATE_HOST =
   /(?:^|[^A-Za-z0-9])(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))(?=$|[^A-Za-z0-9-])/i;
 const REF_CREDENTIAL_ASSIGNMENT =
-  /\b[A-Za-z0-9_-]*(?:(?:api|access|secret|private|signing|auth)[-_ ]?key|apikey|token|access[-_ ]?token|refresh[-_ ]?token|auth|authorization|bearer|secret|client[-_ ]?secret|password|passwd|pwd|credential|credentials|session[-_ ]?id|jwt|pat)\b[`"'\])}>]*\s*[=:]\s*\S+/i;
+  /\b[A-Za-z0-9_-]*(?:(?:api|access|secret|private|signing|auth)[-_ ]?key|apikey|token|access[-_ ]?token|refresh[-_ ]?token|auth|authorization|bearer|secret|client[-_ ]?secret|passphrase|password|passwd|pwd|credential|credentials|session[-_ ]?id|jwt|pat)\b[`"'\])}>]*\s*[=:]\s*\S+/i;
 const REF_PASS_EQ =
-  /(?:^|[^A-Za-z0-9])[A-Za-z0-9_-]*(?<![YyOo])pass\b[`"'\])}>]*\s*=\s*\S+/i;
-const REF_ENV_PASS_COLON = /\b[A-Z][A-Z0-9_-]*_PASS\b[`"'\])}>]*\s*:\s*\S+/;
+  /(?:^|[^A-Za-z0-9])(?!(?:by|com|sur|tres|over|under)pass\b)[A-Za-z0-9_-]*pass\b[`"'\])}>]*\s*=\s*\S+/i;
+const REF_PREFIXED_PASS_COLON =
+  /\b(?!(?:by|com|sur|tres|over|under)pass\b)[A-Za-z0-9_-]+pass\b[`"'\])}>]*\s*:\s*\S+/i;
+const REF_UPPER_PASS_COLON = /\bPASS\b[`"'\])}>]*\s*:\s*\S+/;
 
 function hasCredentialAssignment(text: string): boolean {
   return (
     REF_CREDENTIAL_ASSIGNMENT.test(text) ||
     REF_PASS_EQ.test(text) ||
-    REF_ENV_PASS_COLON.test(text)
+    REF_PREFIXED_PASS_COLON.test(text) ||
+    REF_UPPER_PASS_COLON.test(text)
   );
+}
+
+function hasIpv6Literal(text: string): boolean {
+  if (IPV6_LITERAL.test(text)) return true;
+  if (!text.includes(':')) return false;
+  for (const rawToken of text.split(/[\s/\\[\]()<>"'`,;!?]+/)) {
+    if (!rawToken.includes(':')) continue;
+    const stripped = rawToken.replace(/^[.,]+|[.,]+$/g, '').split('%')[0];
+    if (stripped.includes(':') && isIPv6(stripped)) return true;
+  }
+  return false;
 }
 
 function isSafeProjectText(value: unknown): value is string {
@@ -565,7 +580,7 @@ function isSafeProjectText(value: unknown): value is string {
     !EMBEDDED_HOME_PATH.test(value) &&
     !value.includes('://') &&
     !IPV4_LITERAL.test(value) &&
-    !IPV6_LITERAL.test(value) &&
+    !hasIpv6Literal(value) &&
     !HOST_PORT.test(value) &&
     !PRIVATE_HOST.test(value) &&
     !hasCredentialAssignment(value) &&
@@ -592,7 +607,7 @@ function isSafeGuidancePath(value: unknown): value is string {
     normalizedRepoPath(value) &&
     !value.includes('://') &&
     !IPV4_LITERAL.test(value) &&
-    !IPV6_LITERAL.test(value) &&
+    !hasIpv6Literal(value) &&
     !HOST_PORT.test(value) &&
     !PRIVATE_HOST.test(value) &&
     !LITERAL_CREDENTIAL.test(value) &&
@@ -680,16 +695,16 @@ function executableFile(path: string, platform: string): boolean {
  */
 function executableResolves(
   token: string,
-  options: { env: Record<string, string | undefined>; platform: string },
+  options: { root: string; env: Record<string, string | undefined>; platform: string },
 ): boolean {
   if (isAbsolute(token) || token.includes('/') || token.includes('\\')) {
-    return executableFile(resolve(token), options.platform);
+    return executableFile(resolve(options.root, token), options.platform);
   }
   const directories = (options.env.PATH ?? '')
     .split(delimiter)
     .filter((part) => part.length > 0);
   for (const directory of directories) {
-    const candidate = join(directory, token);
+    const candidate = resolve(options.root, directory, token);
     if (executableFile(candidate, options.platform)) return true;
     if (
       options.platform === 'win32' &&
@@ -1250,7 +1265,7 @@ function defaultCommandRef(id: string): string {
 function normalizeConnection(
   spec: AddSpec,
   notes: string[],
-  options: { env: Record<string, string | undefined>; platform: string },
+  options: { root: string; env: Record<string, string | undefined>; platform: string },
 ): { manifestConnection?: JsonObject; personalEntry?: PersonalServiceSelection; resolution?: JsonObject } {
   const where = 'add spec';
   const connection = spec.connection;
@@ -1727,6 +1742,7 @@ export function buildMcpAdd(options: {
   const spec = parseAddSpec(options.spec);
   const selections = validateSelections(structuredClone(options.selections));
   const resolution = {
+    root,
     env: options.env ?? process.env,
     platform: options.platform ?? process.platform,
   };

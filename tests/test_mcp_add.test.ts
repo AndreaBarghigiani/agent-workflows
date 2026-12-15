@@ -3335,3 +3335,140 @@ test('nested percent-encoded parameter names refuse while literal %25 query valu
   });
   assert.equal(get(get(ok.preview, 'service'), 'id'), 'paper-remote');
 });
+
+test('prefixed and uppercase pass: labels refuse while benign pass prose stays valid', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinel = 'SEEKRET-999';
+
+  for (const [spec, pattern] of [
+    [
+      projectRemoteSpec({ purpose: `mcp_pass: ${sentinel}` }),
+      /purpose must not contain/,
+    ],
+    [
+      projectRemoteSpec({ verification: `MCPPASS: ${sentinel}` }),
+      /verification must not contain/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: `PASS: ${sentinel}` },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      personalRemoteSpec({ purpose: `mcp_pass: ${sentinel}` }),
+      /purpose must not contain/,
+    ],
+  ] as const) {
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      pattern,
+    );
+    assert.ok(!err.message.includes(sentinel));
+  }
+
+  const ok = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({
+      purpose: 'First pass: summarize workspace docs without bypass: false issues.',
+      verification: 'First pass: list the MCP tools.',
+    }),
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'docs-api');
+});
+
+test('unbracketed IPv6 in guidance, prose, and remote path refuses and redacts in preview', () => {
+  const ipv6Guide = 'docs/::1/guide.md';
+  const linkLocalGuide = 'docs/fe80::1/guide.md';
+  const root = makeRoot({
+    [ipv6Guide]: 'ipv6 guide\n',
+    [linkLocalGuide]: 'link-local ipv6 guide\n',
+    'AGENTS.md': 'rules\n',
+  });
+  const selections = emptySelections();
+
+  for (const guide of [ipv6Guide, linkLocalGuide]) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ guidance: [guide] }),
+          selections,
+        }),
+      /guidance\[0\] must be a normalized repo-relative path/,
+    );
+    assert.ok(!err.message.includes('::1'));
+    assert.ok(!err.message.includes('fe80::1'));
+  }
+
+  throwsRefusal(
+    () => buildMcpAdd({ root, spec: projectRemoteSpec({ purpose: 'Connect to ::1.' }), selections }),
+    /purpose must not contain/,
+  );
+  throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: projectRemoteSpec({ connection: { type: 'remote', url: 'https://proxy.example.test/::1/mcp' } }),
+        selections,
+      }),
+    /private endpoints or URLs in its path/,
+  );
+
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  writeFileSync(
+    join(root, '.agents', 'mcp-requirements.json'),
+    `${JSON.stringify(
+      {
+        version: 1,
+        services: [
+          {
+            id: 'legacy-ipv6-guide',
+            purpose: 'Legacy service with IPv6 guidance.',
+            required: false,
+            workflows: ['*'],
+            guidance: [ipv6Guide],
+            connection: { type: 'remote', url: 'https://legacy.example.test/mcp' },
+            verification: { description: 'Read one item.', read_only: true },
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const built = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'fresh-ipv6-check' }),
+    selections,
+  });
+  noLeak(built.preview, ['::1'], 'preview');
+  const writeServices = get(built.writeManifestDocument, 'services') as Array<Record<string, unknown>>;
+  assert.deepEqual(writeServices[0].guidance, [ipv6Guide]);
+});
+
+test('relative personal stdio executable resolves from --root instead of process.cwd()', () => {
+  const root = makeRoot();
+  const binDir = join(root, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  makeExecutable(binDir, 'root-only-tool');
+  const selections = emptySelections();
+  const built = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'rel-tool',
+      layer: 'personal',
+      connection: { type: 'stdio', command: ['./bin/root-only-tool'] },
+      clients: ['claude'],
+    },
+    selections,
+  });
+  const service = get(built.preview, 'service') as Record<string, unknown>;
+  const resolution = get(service, 'resolution') as Record<string, unknown>;
+  assert.equal(resolution.state, 'resolved');
+  const notes = get(built.preview, 'notes') as string[];
+  assert.ok(!notes.some((note) => note.startsWith('missing-executable:')));
+});

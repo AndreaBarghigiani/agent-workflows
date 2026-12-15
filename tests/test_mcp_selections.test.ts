@@ -425,3 +425,69 @@ test('POSIX filenames containing a literal backslash stay flat rather than split
   assert.equal(existsSync(join(outside, 'a')), false);
   assert.deepEqual(readSelections(safePath), emptySelections());
 });
+
+test('selection validation refusals never echo synthetic keys or version values', () => {
+  const outside = join(temp(), 'outside');
+  mkdirSync(outside, { recursive: true });
+  const sentinelRoot = 'SEEKRET_ROOT_KEY';
+  const sentinelEntry = 'SEEKRET_ENTRY_KEY';
+  const sentinelClient = 'SEEKRET_CLIENT_KEY';
+  const sentinelService = 'SEEKRET_SERVICE_ID';
+  const sentinelDeclined = 'SEEKRET_DECLINED_KEY';
+  const sentinelVersion = 'SEEKRET_VERSION_VALUE';
+
+  const badDocs: Array<[unknown, string[]]> = [
+    [{ version: 2, declined: {}, personal: {}, [sentinelRoot]: true }, [sentinelRoot]],
+    [
+      { version: sentinelVersion, declined: {}, personal: {} },
+      [sentinelVersion],
+    ],
+    [
+      {
+        version: 2,
+        declined: { [sentinelDeclined]: { client: 'claude', name: 'x', disposition: 'ignore' } },
+        personal: {},
+      },
+      [sentinelDeclined],
+    ],
+    [
+      {
+        version: 2,
+        declined: { 'claude/x': { client: 'claude', name: 'x', disposition: 'ignore', [sentinelEntry]: 1 } },
+        personal: {},
+      },
+      [sentinelEntry],
+    ],
+    [
+      {
+        version: 2,
+        declined: {},
+        personal: { [sentinelService]: { type: 'stdio', command: ['tool'], clients: { claude: { args: [] } } } },
+      },
+      [sentinelService],
+    ],
+    [
+      {
+        version: 2,
+        declined: {},
+        personal: { docs: { type: 'stdio', command: ['tool'], clients: { [sentinelClient]: { args: [] } } } },
+      },
+      [sentinelClient],
+    ],
+  ];
+
+  for (const [index, [doc, sentinels]] of badDocs.entries()) {
+    assert.throws(
+      () => validateSelections(doc),
+      (err: Error) =>
+        err instanceof ValueError && sentinels.every((s) => !err.message.includes(s)),
+    );
+    const file = join(outside, `bad-${index}.json`);
+    writeFileSync(file, `${JSON.stringify(doc)}\n`);
+    assert.throws(
+      () => readSelections(file),
+      (err: Error) =>
+        err instanceof ValueError && sentinels.every((s) => !err.message.includes(s)),
+    );
+  }
+});
