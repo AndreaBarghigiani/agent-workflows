@@ -798,7 +798,7 @@ export function applyManifestAdoption(previewInput: unknown, options: {
     throw new ValueError('adoption preview is not a version 1 mcp-manifest-adoption document');
   }
   const root = resolve(options.root);
-  assertOutsideCheckout(root, options.selectionsPath);
+  const safeSelectionsPath = assertOutsideCheckout(root, options.selectionsPath);
   const manifest = objectValue(preview.manifest, 'adoption preview.manifest');
   const selectionsDocument = validateSelections(preview.selections !== undefined && isObject(preview.selections)
     ? (preview.selections as JsonObject).document
@@ -823,7 +823,7 @@ export function applyManifestAdoption(previewInput: unknown, options: {
     ? preview.selections.json_diff
     : [];
   if (selectionDiff.length) {
-    writeSelections(options.selectionsPath, selectionsDocument);
+    writeSelections(safeSelectionsPath, selectionsDocument);
     written.push(options.selectionsPath);
   }
   return {

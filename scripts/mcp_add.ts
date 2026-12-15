@@ -145,11 +145,81 @@ function clientOf(value: unknown, where: string): SelectionClient {
   return value as SelectionClient;
 }
 
+/**
+ * Literal-credential shapes refused in personal URLs and persisted
+ * command/client arguments: token-like query keys, credential-bearing
+ * flag assignments, Authorization headers, `ENV=value` credential
+ * assignments and common literal token formats (Bearer, `sk-`, GitHub
+ * `gh*_`, JWT). Nothing matched here is ever echoed — owners sometimes
+ * paste a secret by mistake.
+ */
+const CREDENTIAL_PARAM_KEY =
+  /^(?:.*[_-])?(?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|auth|authorization|bearer|secret|client[_-]?secret|password|passwd|pwd|credential|credentials|private[_-]?key|session(?:[_-]?id)?|jwt|pat|key)$/i;
+const LITERAL_CREDENTIAL =
+  /^(?:bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
+const ARG_CREDENTIAL_INLINE =
+  /^--?[A-Za-z0-9_-]*(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|auth|authorization|bearer|credential|private[-_]?key|pat|jwt)[=:].+/i;
+const ARG_CREDENTIAL_FLAG =
+  /^--?[A-Za-z0-9_-]*(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|authorization|bearer|credential|private[-_]?key|pat|jwt)$/i;
+const HEADER_CREDENTIAL_NAME = /^(?:authorization|x-api-key|api-key)\s*:/i;
+const HEADER_CREDENTIAL_INLINE =
+  /^--header[=:](?:authorization|x-api-key|api-key)\s*:/i;
+const HEADER_CREDENTIAL_VALUE =
+  /^(?:authorization|x-api-key|api-key)\s*:\s*\S+/i;
+const ENV_CREDENTIAL =
+  /^[A-Za-z_][A-Za-z0-9_]*(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD)?|AUTH|CREDENTIAL|PRIVATE_?KEY|PAT|JWT)=.+/i;
+
+function uriDecoded(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/** Whether one URL parameter name/value pair carries a literal credential. */
+function credentialParam(key: string, value: string): boolean {
+  const name = uriDecoded(key);
+  const val = uriDecoded(value);
+  return (
+    CREDENTIAL_PARAM_KEY.test(name) ||
+    LITERAL_CREDENTIAL.test(name) ||
+    LITERAL_CREDENTIAL.test(val)
+  );
+}
+
+/**
+ * Refuse literal credentials in personal-layer command or client args:
+ * tokens, keys, secrets and Authorization headers must never persist in
+ * machine-local selections. Legitimate flags (`--mcp`, `--client=...`,
+ * `--profile=...`, `-y`, package specifiers, local paths) stay valid.
+ */
+function assertNoCredentialArgs(args: readonly string[], where: string): void {
+  for (const [index, arg] of args.entries()) {
+    const next = index + 1 < args.length ? args[index + 1] : undefined;
+    if (
+      ARG_CREDENTIAL_INLINE.test(arg) ||
+      (next !== undefined && ARG_CREDENTIAL_FLAG.test(arg)) ||
+      ((arg === '-H' || arg === '--header') &&
+        next !== undefined &&
+        HEADER_CREDENTIAL_NAME.test(next)) ||
+      HEADER_CREDENTIAL_INLINE.test(arg) ||
+      HEADER_CREDENTIAL_VALUE.test(arg) ||
+      ENV_CREDENTIAL.test(arg) ||
+      LITERAL_CREDENTIAL.test(arg)
+    ) {
+      throw new ValueError(
+        `${where}: literal credentials must not be persisted in machine-local selections; use environment-variable references (auth.credential_ref) or vendor/client auth configuration instead`,
+      );
+    }
+  }
+}
+
 function argList(value: unknown, where: string): string[] {
   if (!Array.isArray(value)) {
     throw new ValueError(`${where} must be an array of argument strings`);
   }
-  return value.map((entry, index) => {
+  const args = value.map((entry, index) => {
     if (
       typeof entry !== 'string' ||
       entry.length === 0 ||
@@ -161,6 +231,8 @@ function argList(value: unknown, where: string): string[] {
     }
     return entry;
   });
+  assertNoCredentialArgs(args, where);
+  return args;
 }
 
 function envNameOf(value: unknown, where: string): string {
@@ -190,18 +262,21 @@ function authOf(value: unknown, where: string): PersonalRemoteAuth {
 
 /**
  * A descriptive `local_config_ref` pointer must not embed machine-specific
- * location data: absolute or home paths anywhere, Windows paths, URL
+ * location data: absolute or home paths anywhere — including inside
+ * backtick, bracket, quote or colon delimiters — Windows paths, URL
  * schemes, IP literals, host:port endpoints or private/local hostnames.
  * Descriptive pointers such as
  * `machine-local profile $XDG_CONFIG_HOME/agent-workflows/...` stay valid.
  * The value is never echoed in errors because owners sometimes paste a
  * path or endpoint by mistake.
  */
-const EMBEDDED_PATH = /(?:^|[\s("'=,:;])(?:\/[^\s/]|~(?:\/|$))/;
+const EMBEDDED_ABS_PATH = /(?:^|[^A-Za-z0-9_%}])\/[^\s/]/;
+const EMBEDDED_HOME_PATH =
+  /(?:^|[^A-Za-z0-9_])~(?:[A-Za-z0-9._-]*\/|$|[\s`"'()[\]{}<>,;:!?])/;
 const IPV4_LITERAL = /(?:^|[^0-9.])(?:\d{1,3}\.){3}\d{1,3}(?:[^0-9.]|$)/;
 const IPV6_LITERAL = /\[[^\]]*:[^\]]*\]/;
 const HOST_PORT =
-  /[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:\d{1,5}(?:\/|[\s)"'`,;]|$)/;
+  /[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:\d{1,5}(?:\/|[^A-Za-z0-9_-]|$)/;
 const PRIVATE_HOST =
   /\b(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))\b/i;
 
@@ -215,7 +290,8 @@ function isSafeLocalConfigRef(value: unknown): value is string {
     !value.startsWith('~') &&
     !value.includes('\\') &&
     !WINDOWS_DRIVE.test(value) &&
-    !EMBEDDED_PATH.test(value) &&
+    !EMBEDDED_ABS_PATH.test(value) &&
+    !EMBEDDED_HOME_PATH.test(value) &&
     !value.includes('://') &&
     !IPV4_LITERAL.test(value) &&
     !IPV6_LITERAL.test(value) &&
@@ -647,6 +723,32 @@ function personalRemoteUrl(value: unknown, where: string, notes: string[]): stri
       `(${redacted}) must not embed credentials; use auth with a credential_ref naming the environment variable instead`,
     );
   }
+  // A literal credential hiding in a query or fragment parameter refuses
+  // outright — never echoed — while ordinary parameters keep their
+  // redacted note below.
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    parsedUrl = null;
+  }
+  if (parsedUrl !== null) {
+    const pairs: Array<[string, string]> = [...parsedUrl.searchParams.entries()];
+    for (const raw of [parsedUrl.search.slice(1), parsedUrl.hash.slice(1)]) {
+      for (const pair of raw.split(/[&#;]/)) {
+        if (pair === '') continue;
+        const eq = pair.indexOf('=');
+        pairs.push(
+          eq < 0 ? [pair, ''] : [pair.slice(0, eq), pair.slice(eq + 1)],
+        );
+      }
+    }
+    if (pairs.some(([key, value]) => credentialParam(key, value))) {
+      refuse(
+        `(${redacted}) must not carry literal credentials in its query string or fragment; use auth with a credential_ref naming an environment variable or OAuth instead`,
+      );
+    }
+  }
   if (report.query_redacted || report.fragment_redacted) {
     const kinds = [
       report.query_redacted ? 'query string' : null,
@@ -897,10 +999,18 @@ function manifestSnapshot(root: string): { path: string; document: JsonObject | 
     }
   }
   const bytes = lstatSync(path, { throwIfNoEntry: false }) ? readFileSync(path) : null;
-  const document =
-    bytes === null
-      ? null
-      : (stripInternal(toPlain(mcpRequirements.loadManifest(root))) as JsonObject);
+  let document: JsonObject | null = null;
+  if (bytes !== null) {
+    let loaded: unknown;
+    try {
+      loaded = mcpRequirements.loadManifest(root);
+    } catch {
+      throw new ValueError(
+        'existing .agents/mcp-requirements.json is invalid or unreadable; fix the project manifest before running mcp_configure add — no files written',
+      );
+    }
+    document = stripInternal(toPlain(loaded)) as JsonObject;
+  }
   return {
     path,
     document,
@@ -1268,9 +1378,10 @@ export function previewDigestForAdd(
   selectionsPath: string,
   built: BuiltMcpAdd,
 ): string {
+  const safeSelectionsPath = assertOutsideCheckout(root, selectionsPath);
   return canonicalDigest([
     resolve(root),
-    resolve(selectionsPath),
+    resolve(safeSelectionsPath),
     built.preview,
     built.payloadDigest,
   ]);
@@ -1306,15 +1417,14 @@ export function withAddLocks<T>(
   selectionsPath: string,
   fn: () => T,
 ): T {
-  assertOutsideCheckout(root, selectionsPath);
-  const resolvedSelections = resolve(selectionsPath);
-  const selectionsDir = dirname(resolvedSelections);
+  const safeSelectionsPath = assertOutsideCheckout(root, selectionsPath);
+  const selectionsDir = dirname(safeSelectionsPath);
   const manifestLock = manifestLockPath(root);
   mkdirSync(selectionsDir, { recursive: true });
   mkdirSync(dirname(manifestLock), { recursive: true });
   const selectionsLock = join(
     realpathSync(selectionsDir),
-    `${basename(resolvedSelections)}.lock`,
+    `${basename(safeSelectionsPath)}.lock`,
   );
   const locks = [selectionsLock, manifestLock];
   const acquired: string[] = [];
@@ -1354,14 +1464,14 @@ export function applyMcpAdd(
     throw new ValueError('add preview is not a version 1 mcp-service-add document');
   }
   const root = resolve(options.root);
-  assertOutsideCheckout(root, options.selectionsPath);
+  const safeSelectionsPath = assertOutsideCheckout(root, options.selectionsPath);
   const manifest = preview.manifest as JsonObject;
   const selectionsInfo = preview.selections as JsonObject;
   const current = manifestSnapshot(root);
   if (current.digest !== manifest.before_digest) {
     throw new ValueError('manifest changed since preview; review a fresh diff before applying — no files written');
   }
-  const currentSelections = sortSelections(readSelections(options.selectionsPath));
+  const currentSelections = sortSelections(readSelections(safeSelectionsPath));
   if (canonicalDigest(currentSelections) !== selectionsInfo.before_digest) {
     throw new ValueError('machine selections changed since preview; review a fresh diff before applying — no files written');
   }
@@ -1397,7 +1507,7 @@ export function applyMcpAdd(
   }
   if (built.writesSelections && built.writeSelectionsDocument !== null) {
     writeSelections(
-      options.selectionsPath,
+      safeSelectionsPath,
       validateSelections(built.writeSelectionsDocument),
     );
     written.push('<machine-selections>');

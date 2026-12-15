@@ -77,10 +77,8 @@ import {
   constants,
   existsSync,
   lstatSync,
-  mkdirSync,
   readlinkSync,
   realpathSync,
-  rmdirSync,
   statSync,
   writeFileSync,
   readFileSync,
@@ -8790,6 +8788,27 @@ function jsonFile(path: string, what: string): unknown {
   }
 }
 
+/**
+ * Load the `add --spec` input without echoing its path or contents — an
+ * owner may point at a file under a private directory or paste a spec
+ * carrying values diagnostics must never repeat.
+ */
+function readAddSpecFile(path: string): unknown {
+  let text: string;
+  try {
+    text = readText(path);
+  } catch {
+    throw new ValueError(
+      'cannot read the add spec file; check that the file exists and is readable',
+    );
+  }
+  try {
+    return jsonLoads(text);
+  } catch {
+    throw new ValueError('the add spec file is not valid JSON');
+  }
+}
+
 const PROG = 'agent-workflows.ts mcp_configure';
 const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover,adopt-manifest,add,t3-verify} ...`;
 const CHECK_USAGE =
@@ -9514,9 +9533,10 @@ function runMain(argv: string[]): number {
         const embedded = dictGetOr(inventory, 'machine', undefined);
         if (isDict(embedded)) machine = embedded;
       }
-      const machineSelectionsPath =
-        (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
-      assertOutsideCheckout(root, machineSelectionsPath);
+      const machineSelectionsPath = assertOutsideCheckout(
+        root,
+        (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath(),
+      );
       const machineSelections = readSelections(machineSelectionsPath);
       const report = assess(
         root,
@@ -9545,13 +9565,14 @@ function runMain(argv: string[]): number {
     }
     if (command === 'add') {
       const root = (values['root'] as string | undefined) ?? '.';
-      const selectionsPath =
-        (values['selections_file'] as string | undefined) ?? defaultSelectionsPath();
-      assertOutsideCheckout(root, selectionsPath);
+      const selectionsPath = assertOutsideCheckout(
+        root,
+        (values['selections_file'] as string | undefined) ?? defaultSelectionsPath(),
+      );
       const selections = readSelections(selectionsPath);
       const built = buildMcpAdd({
         root,
-        spec: jsonFile(values['spec'] as string, 'add spec'),
+        spec: readAddSpecFile(values['spec'] as string),
         selections,
         customSelectionsFile: values['selections_file'] !== undefined,
       });
@@ -9573,10 +9594,10 @@ function runMain(argv: string[]): number {
     }
     if (command === 'adopt-manifest') {
       const root = (values['root'] as string | undefined) ?? '.';
-      const selectionsPath =
-        (values['selections_file'] as string | undefined) ??
-        defaultSelectionsPath();
-      assertOutsideCheckout(root, selectionsPath);
+      const selectionsPath = assertOutsideCheckout(
+        root,
+        (values['selections_file'] as string | undefined) ?? defaultSelectionsPath(),
+      );
       const selections = readSelections(selectionsPath);
       const preview = buildManifestAdoption({
         root,
@@ -9596,32 +9617,31 @@ function runMain(argv: string[]): number {
           'confirmation requires the digest of the reviewed preview; regenerate and review the diff before applying',
         );
       }
-      const apply = () => applyManifestAdoption(preview, { root, selectionsPath });
-      let outcome;
-      if (preview.selections.json_diff.length) {
-        const lock = `${selectionsPath}.lock`;
-        mkdirSync(dirname(lock), { recursive: true });
-        mkdirSync(lock);
-        try {
-          if (jsonDumps(readSelections(selectionsPath)) !== jsonDumps(selections)) {
-            throw new ValueError('machine selections changed since preview; review a fresh diff before applying');
-          }
-          outcome = apply();
-        } finally {
-          rmdirSync(lock);
+      // Both manifest-only and selections-updating adoptions serialize on
+      // the same selections + manifest lock pair as `add --confirm`.
+      const outcome = withAddLocks(root, selectionsPath, () => {
+        if (
+          preview.selections.json_diff.length &&
+          jsonDumps(readSelections(selectionsPath)) !== jsonDumps(selections)
+        ) {
+          throw new ValueError(
+            'machine selections changed since preview; review a fresh diff before applying',
+          );
         }
-      } else {
-        outcome = apply();
-      }
+        return applyManifestAdoption(preview, { root, selectionsPath });
+      });
       process.stdout.write(`${jsonDumps(outcome)}\n`);
       return 0;
     }
     if (command === 't3-verify') {
       const planInput = jsonFile(values['plan_file'] as string, 'plan');
-      const machineSelectionsPath =
+      let machineSelectionsPath =
         (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
       if (isDict(planInput) && typeof dictGet(planInput, 'root') === 'string') {
-        assertOutsideCheckout(dictGet(planInput, 'root') as string, machineSelectionsPath);
+        machineSelectionsPath = assertOutsideCheckout(
+          dictGet(planInput, 'root') as string,
+          machineSelectionsPath,
+        );
       }
       const machineSelections = readSelections(machineSelectionsPath);
       const verdict = verifyT3Recovery(
@@ -9654,9 +9674,10 @@ function runMain(argv: string[]): number {
       if (!clients.includes('t3') && values['inventory'] !== undefined) {
         parserError(usage, prog, 'argument --inventory: only valid for plan when --clients t3');
       }
-      const machineSelectionsPath =
-        (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
-      assertOutsideCheckout(root, machineSelectionsPath);
+      const machineSelectionsPath = assertOutsideCheckout(
+        root,
+        (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath(),
+      );
       const machineSelections = readSelections(machineSelectionsPath);
       let selections: unknown;
       if (values['selections'] !== undefined) {
@@ -9714,7 +9735,7 @@ function runMain(argv: string[]): number {
       return 1;
     }
     const plan = jsonFile(values['plan_file'] as string, 'plan');
-    const machineSelectionsPath =
+    let machineSelectionsPath =
       (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
     const needsMachineSelections =
       isDict(plan) &&
@@ -9725,7 +9746,10 @@ function runMain(argv: string[]): number {
     let machineSelections = emptySelections();
     if (needsMachineSelections) {
       if (isDict(plan) && typeof dictGet(plan, 'root') === 'string') {
-        assertOutsideCheckout(dictGet(plan, 'root') as string, machineSelectionsPath);
+        machineSelectionsPath = assertOutsideCheckout(
+          dictGet(plan, 'root') as string,
+          machineSelectionsPath,
+        );
       }
       machineSelections = readSelections(machineSelectionsPath);
     }

@@ -10,9 +10,18 @@
  * slice. This module validates every read and write; it never creates the
  * file as a side effect of reading.
  */
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { atomicWrite } from './lib/atomic.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { readText } from './lib/pyio.ts';
@@ -351,32 +360,13 @@ export function validateSelections(value: unknown): McpSelections {
   return out;
 }
 
-/**
- * Refuse symlinks and non-regular files at `path` before reading or
- * writing the selections file. A symlink could redirect the atomic write
- * into or out of a checkout.
- */
-function requireRegularSelectionsFile(path: string): void {
-  const stat = lstatSync(resolve(path), { throwIfNoEntry: false });
-  if (stat?.isSymbolicLink()) {
-    throw new ValueError(
-      'MCP selections file must not be a symbolic link; use a regular file outside every checkout',
-    );
-  }
-  if (stat && !stat.isFile()) {
-    throw new ValueError(
-      'MCP selections path must be a regular file outside every checkout',
-    );
-  }
-}
-
 /** Read the selections file; absence is an empty document, never a write. */
 export function readSelections(path: string): McpSelections {
-  requireRegularSelectionsFile(path);
-  if (!existsSync(path)) return emptySelections();
+  const safePath = resolvePhysicalSelectionsPath(path);
+  if (!existsSync(safePath)) return emptySelections();
   let text: string;
   try {
-    text = readText(path);
+    text = readText(safePath);
   } catch {
     throw new ValueError(
       'Unreadable MCP selections file; preserve and review',
@@ -404,9 +394,9 @@ export function readSelections(path: string): McpSelections {
 
 /** Write a validated selections document atomically. */
 export function writeSelections(path: string, selections: McpSelections): void {
-  requireRegularSelectionsFile(path);
+  const safePath = resolvePhysicalSelectionsPath(path);
   const validated = validateSelections(selections);
-  atomicWrite(path, `${pyJson(validated, 2)}\n`);
+  atomicWrite(safePath, `${pyJson(validated, 2)}\n`);
 }
 
 /** Whether this exact client registration already has a declined choice. */
@@ -480,12 +470,117 @@ function isInside(base: string, candidate: string): boolean {
 }
 
 /**
- * Refuse a machine-local output path inside the checkout — lexically,
- * through any intermediate symlink, and through a symlinked parent
- * directory whose entry would be replaced by the atomic rename.
+ * Resolve `rawPath` segment by segment into a physical, symlink-free
+ * absolute path for the machine-local selections file. Intermediate
+ * directory symlinks expand BEFORE any `..` segment collapses, so a link
+ * can never smuggle the walk somewhere its lexical spelling hid (for
+ * example `dir/../evil.json` where `dir` points inside a refused base).
+ * A `next` or resolved component contained by a `refusedBases` entry
+ * refuses — the selections file must stay machine-local outside every
+ * checkout.
  */
-export function assertOutsideCheckout(root: string, path: string): void {
-  const resolvedInput = resolve(path);
+function resolvePhysicalSelectionsPath(
+  rawPath: string,
+  refusedBases: readonly string[] = [],
+): string {
+  if (rawPath.trim() === '') {
+    throw new ValueError(
+      'MCP selections path must name a regular file outside every checkout',
+    );
+  }
+  const insideRefused = (candidate: string): boolean =>
+    refusedBases.some((base) => isInside(base, candidate));
+  const refuseInside = (): never => {
+    throw new ValueError(
+      'MCP selections file is inside the checkout; it must stay machine-local outside every checkout',
+    );
+  };
+  let current: string;
+  let rest: string;
+  if (isAbsolute(rawPath)) {
+    const root = parse(rawPath).root;
+    current = existsSync(root) ? realpathSync(root) : root;
+    rest = rawPath.slice(root.length);
+  } else {
+    current = realpathSync(process.cwd());
+    rest = rawPath;
+  }
+  const parts = rest.split(/[/\\]+/).filter((part) => part !== '');
+  for (const [index, part] of parts.entries()) {
+    if (part === '.') continue;
+    if (part === '..') {
+      const stat = lstatSync(current, { throwIfNoEntry: false });
+      if (stat !== undefined) {
+        try {
+          current = realpathSync(current);
+        } catch {
+          throw new ValueError(
+            'MCP selections path traverses an unusable symbolic link; use a regular file outside every checkout',
+          );
+        }
+      }
+      current = dirname(current);
+      if (insideRefused(current)) refuseInside();
+      continue;
+    }
+    const isLast = index === parts.length - 1;
+    const next = join(current, part);
+    if (insideRefused(next)) refuseInside();
+    const stat = lstatSync(next, { throwIfNoEntry: false });
+    if (stat === undefined) {
+      current = next;
+    } else if (stat.isSymbolicLink()) {
+      if (isLast) {
+        throw new ValueError(
+          'MCP selections file must not be a symbolic link; use a regular file outside every checkout',
+        );
+      }
+      try {
+        current = realpathSync(next);
+      } catch {
+        throw new ValueError(
+          'MCP selections path traverses an unusable symbolic link; use a regular file outside every checkout',
+        );
+      }
+      if (!statSync(current).isDirectory()) {
+        throw new ValueError(
+          'MCP selections path parent must be a directory outside every checkout',
+        );
+      }
+      if (insideRefused(current)) refuseInside();
+    } else if (isLast && !stat.isFile()) {
+      throw new ValueError(
+        'MCP selections path must be a regular file outside every checkout',
+      );
+    } else if (!isLast && !stat.isDirectory()) {
+      throw new ValueError(
+        'MCP selections path parent must be a directory outside every checkout',
+      );
+    } else {
+      current = realpathSync(next);
+    }
+  }
+  if (
+    parts.length === 0 ||
+    /[/\\]$/.test(rawPath) ||
+    /(?:^|[/\\])\.{1,2}$/.test(rawPath) ||
+    lstatSync(current, { throwIfNoEntry: false })?.isDirectory() === true
+  ) {
+    throw new ValueError(
+      'MCP selections path must name a regular file outside every checkout',
+    );
+  }
+  return current;
+}
+
+/**
+ * Refuse a machine-local output path inside the checkout — lexically,
+ * through any intermediate symlink, and through a `..` that collapses
+ * back into it — then return the resolved physical selections path that
+ * every read, write, lock and digest must share so no caller can operate
+ * on a divergent lexical spelling.
+ */
+export function assertOutsideCheckout(root: string, path: string): string {
   const resolvedRoot = resolve(root);
   const canonRoot = canonicalPath(root);
   const refuse = (): never => {
@@ -493,24 +588,20 @@ export function assertOutsideCheckout(root: string, path: string): void {
       'MCP selections file is inside the checkout; it must stay machine-local outside every checkout',
     );
   };
+  const resolvedInput = resolve(path);
   if (isInside(resolvedRoot, resolvedInput) || isInside(canonRoot, resolvedInput)) {
     refuse();
   }
-  const renameDest = join(
-    canonicalPath(dirname(resolvedInput)),
-    basename(resolvedInput),
-  );
-  if (isInside(canonRoot, renameDest)) refuse();
-  if (isInside(canonRoot, canonicalPath(path))) refuse();
-  const stat = lstatSync(resolvedInput, { throwIfNoEntry: false });
-  if (stat?.isSymbolicLink()) {
-    throw new ValueError(
-      'MCP selections file must not be a symbolic link; use a regular file outside every checkout',
-    );
+  const safePath = resolvePhysicalSelectionsPath(path, [
+    resolvedRoot,
+    canonRoot,
+  ]);
+  if (
+    isInside(resolvedRoot, safePath) ||
+    isInside(canonRoot, safePath) ||
+    isInside(canonRoot, canonicalPath(safePath))
+  ) {
+    refuse();
   }
-  if (stat && !stat.isFile()) {
-    throw new ValueError(
-      'MCP selections path must be a regular file outside every checkout',
-    );
-  }
+  return safePath;
 }

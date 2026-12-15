@@ -348,3 +348,40 @@ test('selections boundary errors never echo the raw path', () => {
     assert.ok(!message.includes(root));
   }
 });
+
+test('a directory symlink cannot smuggle .. back inside the checkout', () => {
+  const root = join(temp(), 'project');
+  mkdirSync(join(root, 'subdir'), { recursive: true });
+  const outside = join(temp(), 'outside');
+  mkdirSync(outside, { recursive: true });
+  symlinkSync(join(root, 'subdir'), join(outside, 'dir'), 'dir');
+  // Lexically the path sits outside; physically dir resolves to
+  // project/subdir before .. collapses, landing back inside the checkout.
+  // (path.join would collapse the .. lexically — keep the raw spelling.)
+  const smuggled = `${outside}/dir/../evil.json`;
+  assert.throws(() => assertOutsideCheckout(root, smuggled), /outside every checkout/);
+  assert.throws(
+    () => readSelections(assertOutsideCheckout(root, smuggled)),
+    /outside every checkout/,
+  );
+  assert.throws(
+    () => writeSelections(assertOutsideCheckout(root, smuggled), emptySelections()),
+    /outside every checkout/,
+  );
+  assert.equal(existsSync(join(root, 'evil.json')), false);
+  assert.equal(existsSync(join(outside, 'evil.json')), false);
+});
+
+test('reads and writes follow the physical path, not the lexical .. spelling', () => {
+  const base = temp();
+  const nested = join(base, 'real', 'nested');
+  mkdirSync(nested, { recursive: true });
+  symlinkSync(nested, join(base, 'link'), 'dir');
+  // link -> real/nested, so link/../ lands in real/, not in base/.
+  // (path.join would collapse the .. lexically — keep the raw spelling.)
+  const smuggled = `${base}/link/../mcp-selections.json`;
+  writeSelections(smuggled, emptySelections());
+  assert.equal(existsSync(join(base, 'real', 'mcp-selections.json')), true);
+  assert.equal(existsSync(join(base, 'mcp-selections.json')), false);
+  assert.deepEqual(readSelections(smuggled), emptySelections());
+});
