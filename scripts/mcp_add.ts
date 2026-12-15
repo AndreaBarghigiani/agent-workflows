@@ -155,17 +155,17 @@ function clientOf(value: unknown, where: string): SelectionClient {
  * paste a secret by mistake.
  */
 const CREDENTIAL_PARAM_KEY =
-  /^(?:.*[-_ ])?(?:(?:api|access|secret|private|signing|auth)[-_ ]?key|apikey|token|access[-_ ]?token|refresh[-_ ]?token|auth|authorization|bearer|secret|client[-_ ]?secret|pass(?:word|wd)?|pwd|credential|credentials|session(?:[_-]?id)?|jwt|pat|key)$/i;
+  /^(?:.*[-_ ])?(?:(?:api|access|secret|private|signing|auth)[-_ ]?key|apikey|token|access[-_ ]?token|refresh[-_ ]?token|auth|authorization|bearer|secret|client[-_ ]?secret|pass(?:word|wd|phrase)?|pwd|credential|credentials|session(?:[_-]?id)?|jwt|pat|key)$/i;
 const CAMEL_CREDENTIAL_KEY =
-  /(?:^|[a-z0-9])(?:ApiKey|AccessKey|SecretKey|PrivateKey|SigningKey|AuthKey|SessionId|Token|Auth|Authorization|Bearer|Secret|Pass(?:word|wd)?|Pwd|Credential|Credentials|Jwt|Pat)$/;
+  /(?:^|[a-z0-9])(?:ApiKey|AccessKey|SecretKey|PrivateKey|SigningKey|AuthKey|SessionId|Token|Auth|Authorization|Bearer|Secret|Pass(?:word|wd|phrase)?|Pwd|Credential|Credentials|Jwt|Pat)$/;
 const STRICT_CAMEL_CREDENTIAL_KEY =
   /^(?:api|access|secret|private|signing|auth)Key$|^sessionId$/;
 const CREDENTIAL_FLAG_NAME =
-  /^(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|pass(?:word|wd)?|pwd|auth|authorization|bearer|credential|credentials|private[-_]?key|pat|jwt)$/i;
+  /^(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|pass(?:word|wd|phrase)?|pwd|auth|authorization|bearer|credential|credentials|private[-_]?key|pat|jwt)$/i;
 const COMPOUND_CREDENTIAL_NAME =
-  /^[A-Za-z0-9_-]*(?:token|apikey|secret|password|passwd|authorization|bearer|credential|credentials)$/i;
+  /^[A-Za-z0-9_-]*(?:token|apikey|secret|password|passwd|passphrase|authorization|bearer|credential|credentials)$/i;
 const ENV_CREDENTIAL =
-  /^(?:(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD|WD)?|(?<![Oo])AUTH(?:ORIZATION)?|BEARER|CREDENTIAL|PRIVATE_?KEY|SESSION_?ID)|(?:[A-Za-z_][A-Za-z0-9_]*_)?(?:PAT|JWT|PWD))=.+/i;
+  /^(?:(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD|WD|PHRASE)?|(?<![Oo])AUTH(?:ORIZATION)?|BEARER|CREDENTIAL|PRIVATE_?KEY|SESSION_?ID)|(?:[A-Za-z_][A-Za-z0-9_]*_)?(?:PAT|JWT|PWD))=.+/i;
 const TOKEN_BODY =
   '(?:' +
   'bearer\\s+(?:[`"\']\\s*)?(?!(?:auth(?:entication)?|flow|mode|scheme|support|headers?)(?:[^A-Za-z0-9_-]|$))[^\\s`"\'()\\[\\]{}<>,;]+' +
@@ -404,6 +404,80 @@ function hasUrlCredentials(text: string): boolean {
   return false;
 }
 
+function isEnvCredentialAssignment(text: string): boolean {
+  const eqIndex = text.indexOf('=');
+  if (eqIndex <= 0) return false;
+  const envKey = text.slice(0, eqIndex);
+  const val = text.slice(eqIndex + 1);
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) || val.length === 0) {
+    return false;
+  }
+  return CREDENTIAL_PARAM_KEY.test(envKey) || isCredentialFlagName(envKey);
+}
+
+/**
+ * Split a shell command string (`sh -c`, `bash -lc`, etc.) into tokens,
+ * preserving single/double quote grouping and unescaping quoted values so
+ * embedded flags (`--password SEEKRET`, `--password="my secret"`), env
+ * assignments, headers and URLs inside shell wrappers are validated too.
+ */
+function splitShellTokens(text: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let hasToken = false;
+  let quote: '' | "'" | '"' = '';
+
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (quote === "'") {
+      if (ch === "'") quote = '';
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = '';
+      } else if (
+        ch === '\\' &&
+        index + 1 < text.length &&
+        (text[index + 1] === '"' ||
+          text[index + 1] === '\\' ||
+          text[index + 1] === '$' ||
+          text[index + 1] === '`')
+      ) {
+        current += text[index + 1];
+        index += 1;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '\\' && index + 1 < text.length) {
+      current += text[index + 1];
+      hasToken = true;
+      index += 1;
+      continue;
+    }
+    if (/[\s;|&()`]/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
 /**
  * Refuse literal credentials in personal-layer command or client args:
  * tokens, keys, secrets, URL credentials and Authorization headers must never
@@ -411,7 +485,7 @@ function hasUrlCredentials(text: string): boolean {
  * `--client=...`, `--profile=...`, `-y`, package specifiers, local paths)
  * stay valid.
  */
-function assertNoCredentialArgs(args: readonly string[], where: string): void {
+function assertNoCredentialArgs(args: readonly string[], where: string, depth = 0): void {
   for (const [index, arg] of args.entries()) {
     const next = index + 1 < args.length ? args[index + 1] : undefined;
     const eqIndex = arg.indexOf('=');
@@ -430,17 +504,14 @@ function assertNoCredentialArgs(args: readonly string[], where: string): void {
       if (sepIndex > prefixLen) {
         const flagName = arg.slice(prefixLen, sepIndex);
         const val = arg.slice(sepIndex + 1);
-        credentialInline = val.length > 0 && isCredentialFlagName(flagName);
+        credentialInline =
+          val.length > 0 &&
+          (isCredentialFlagName(flagName) || isEnvCredentialAssignment(val));
       } else {
         credentialFlag = isCredentialFlagName(arg.slice(prefixLen));
       }
     } else if (eqIndex > 0) {
-      const envKey = arg.slice(0, eqIndex);
-      const val = arg.slice(eqIndex + 1);
-      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) && val.length > 0) {
-        credentialEnv =
-          CREDENTIAL_PARAM_KEY.test(envKey) || isCredentialFlagName(envKey);
-      }
+      credentialEnv = isEnvCredentialAssignment(arg);
     }
 
     if (
@@ -460,6 +531,13 @@ function assertNoCredentialArgs(args: readonly string[], where: string): void {
       throw new ValueError(
         `${where}: literal credentials must not be persisted in machine-local selections; use environment-variable references (auth.credential_ref) or vendor/client auth configuration instead`,
       );
+    }
+
+    if (depth < 3 && /[\s;|&()`"']/.test(arg)) {
+      const nested = splitShellTokens(arg);
+      if (nested.length > 1 || (nested.length === 1 && nested[0] !== arg)) {
+        assertNoCredentialArgs(nested, where, depth + 1);
+      }
     }
   }
 }
@@ -543,33 +621,69 @@ const REF_PASS_EQ =
   /(?<!(?:^|[^A-Za-z0-9])(?:by|com|encom|sur|tres|over|under))pass\b[`"'\])}>]*\s*=\s*\S+/i;
 const REF_PREFIXED_PASS_COLON =
   /[A-Za-z0-9_-](?<!(?:^|[^A-Za-z0-9])(?:by|com|encom|sur|tres|over|under))pass\b[`"'\])}>]*\s*:\s*\S+/i;
-const REF_STANDALONE_PASS_COLON =
-  /(?<!\b(?:first|second|third|next|final|initial|quick|one|last|single|dry|read-only|review|check|verify|verification|validation|build|test)\s+)\bpass\b[`"'\])}>]*\s*:\s*\S+/i;
 const REF_UPPER_PASS_COLON = /\bPASS\b[`"'\])}>]*\s*:\s*\S+/;
+const CREDENTIAL_PASS_LEADIN =
+  /^(?:use|using|with|enter|set|send|provide|supply|my|your|our|their|login|logon|signin|sign-in|user|username|account|admin|root|db|database|sql|redis|postgres|mysql|mongo|smtp|imap|mail|email|ssh|ftp|sftp|proxy|vpn|wifi|vault|auth|key|token|secret|basic|master|sudo)$/i;
+const STANDALONE_PASS_COLON = /\bpass([`"'\])}>]*)\s*:\s*/gi;
+const PROSE_FIRST_WORD = /^[A-Za-z][a-z-]*$/;
+const PROSE_SECOND_WORD = /^(?:[A-Za-z][a-z-]*|[A-Z]{2,5}|\d{1,3})$/;
+
+function hasStandalonePassColon(text: string): boolean {
+  STANDALONE_PASS_COLON.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = STANDALONE_PASS_COLON.exec(text)) !== null) {
+    const start = match.index;
+    const closingPunct = match[1];
+    if (start > 0 && /[A-Za-z0-9_-]/.test(text[start - 1])) continue;
+    if (closingPunct.length > 0) return true;
+    const before = text.slice(0, start);
+    const leadMatch = /(?:^|\s)((?:[A-Za-z][A-Za-z-]*|\d+(?:st|nd|rd|th)))\s+$/i.exec(before);
+    if (!leadMatch || CREDENTIAL_PASS_LEADIN.test(leadMatch[1])) return true;
+    const after = text.slice(STANDALONE_PASS_COLON.lastIndex);
+    const clause = after.split(/[\n\r;)\]}]/)[0].trim();
+    const words = clause.split(/\s+/).filter((word) => word.length > 0);
+    if (words.length < 2) return true;
+    const w0 = words[0];
+    const w1 = words[1].replace(/[.,!?]+$/, '');
+    if (!PROSE_FIRST_WORD.test(w0) || !PROSE_SECOND_WORD.test(w1)) return true;
+  }
+  return false;
+}
 
 function hasCredentialAssignment(text: string): boolean {
   return (
     REF_CREDENTIAL_ASSIGNMENT.test(text) ||
     REF_PASS_EQ.test(text) ||
     REF_PREFIXED_PASS_COLON.test(text) ||
-    REF_STANDALONE_PASS_COLON.test(text) ||
+    hasStandalonePassColon(text) ||
     REF_UPPER_PASS_COLON.test(text)
   );
 }
 
 function isIpv6Candidate(value: string): boolean {
-  if (!value.includes(':')) return false;
-  if (isIPv6(value)) return true;
-  const withoutExt = value.replace(/\.[A-Za-z][A-Za-z0-9]*$/, '');
-  return withoutExt !== value && withoutExt.includes(':') && isIPv6(withoutExt);
+  let current = value.replace(/^\.+|\.+$/g, '');
+  if (!current.includes(':')) return false;
+  if (isIPv6(current)) return true;
+  if (current.endsWith(':') && isIpv6Candidate(current.slice(0, -1))) return true;
+  while (current.includes('.')) {
+    const lastDot = current.lastIndexOf('.');
+    if (lastDot <= 0) break;
+    const suffix = current.slice(lastDot + 1);
+    if (!/^[A-Za-z0-9]+$/.test(suffix)) break;
+    current = current.slice(0, lastDot);
+    if (!current.includes(':')) return false;
+    if (isIPv6(current)) return true;
+    if (current.endsWith(':') && isIpv6Candidate(current.slice(0, -1))) return true;
+  }
+  return false;
 }
 
 function hasIpv6Literal(text: string): boolean {
   if (IPV6_LITERAL.test(text)) return true;
   if (!text.includes(':')) return false;
-  for (const rawToken of text.split(/[\s/\\[\]()<>"'`,;!?=&{}|@#$^*+~]+/)) {
+  for (const rawToken of text.split(/[^\p{L}\p{N}.:%]+/u)) {
     if (!rawToken.includes(':')) continue;
-    const base = rawToken.replace(/^[.,]+|[.,]+$/g, '').split('%')[0];
+    const base = rawToken.replace(/^\.+|\.+$/g, '').split('%')[0];
     if (isIpv6Candidate(base)) return true;
     const colon = base.indexOf(':');
     if (colon > 0 && isIpv6Candidate(base.slice(colon + 1))) return true;
@@ -720,12 +834,13 @@ export function executableResolves(
       executableFile(`${candidate}.exe`, options.platform)
     );
   }
-  const rawPath = options.env.PATH ?? '';
-  if (rawPath === '') return false;
+  const rawPath = options.env.PATH;
   const directories =
     options.platform === 'win32'
-      ? rawPath.split(';').filter((part) => part.length > 0)
-      : rawPath.split(':');
+      ? (rawPath ?? '').split(';').filter((part) => part.length > 0)
+      : rawPath === undefined
+        ? ['/usr/bin', '/bin']
+        : rawPath.split(':');
   for (const directory of directories) {
     const candidate = resolve(options.root, directory, token);
     if (executableFile(candidate, options.platform)) return true;
@@ -1335,7 +1450,12 @@ function normalizeConnection(
       out.command_ref = ref;
     } else {
       const candidateRef = defaultCommandRef(spec.id);
-      out.command_ref = isSafeCommandRef(candidateRef) ? candidateRef : 'MCP_SERVICE_COMMAND';
+      if (!isSafeCommandRef(candidateRef)) {
+        throw new ValueError(
+          `${where}.connection.command_ref: the default command_ref derived from this service id is not a safe shareable reference; pass an explicit safe connection.command_ref`,
+        );
+      }
+      out.command_ref = candidateRef;
     }
     if (Object.hasOwn(connection, 'local_config_ref')) {
       out.local_config_ref = localConfigRefOf(

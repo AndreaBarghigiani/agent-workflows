@@ -3562,38 +3562,75 @@ test('resolveDefaultGuidance skips unsafe service-id filenames and keeps default
   const resolved = resolveDefaultGuidance(root, 'localhost', ['claude']);
   assert.deepEqual(resolved, { guidance: ['AGENTS.md'], guidance_source: 'default' });
 
-  for (const connection of [
-    { type: 'remote', url: 'https://public.example.test/mcp' },
-    { type: 'stdio' },
-  ]) {
-    const built = buildMcpAdd({
+  const remoteBuilt = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'localhost',
+      layer: 'project',
+      purpose: 'Public documentation endpoint.',
+      connection: { type: 'remote', url: 'https://public.example.test/mcp' },
+    },
+    selections,
+  });
+  const remoteService = get(remoteBuilt.preview, 'service') as Record<string, unknown>;
+  assert.deepEqual(remoteService.guidance, ['AGENTS.md']);
+  assert.equal(remoteService.guidance_source, 'default');
+  noLeak(remoteBuilt.preview, ['docs/integrations/localhost.md', '<redacted-'], 'preview');
+
+  const manifestDoc = get(remoteBuilt.preview, 'manifest') as Record<string, unknown>;
+  const docServices = get(manifestDoc, 'document') as Record<string, unknown>;
+  const previewServices = get(docServices, 'services') as Array<Record<string, unknown>>;
+  const diskServices = get(remoteBuilt.writeManifestDocument, 'services') as Array<
+    Record<string, unknown>
+  >;
+  assert.deepEqual(previewServices[0], diskServices[0]);
+  assert.deepEqual(diskServices[0].guidance, ['AGENTS.md']);
+
+  for (const unsafeId of ['localhost', 'dev-localhost']) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: unsafeId,
+            layer: 'project',
+            purpose: 'Local helper service.',
+            connection: { type: 'stdio' },
+          },
+          selections,
+        }),
+      /command_ref: the default command_ref derived from this service id is not a safe shareable reference/,
+    );
+    assert.ok(!err.message.includes('MCP_COMMAND_'));
+  }
+
+  for (const [id, commandRef] of [
+    ['localhost', 'LOCAL_MCP_CMD'],
+    ['dev-localhost', 'DEV_LOCAL_MCP_CMD'],
+  ] as const) {
+    const stdioBuilt = buildMcpAdd({
       root,
       spec: {
         version: 1,
-        id: 'localhost',
+        id,
         layer: 'project',
-        purpose: 'Public documentation endpoint.',
-        connection,
+        purpose: 'Public stdio documentation runner.',
+        connection: { type: 'stdio', command_ref: commandRef },
       },
       selections,
     });
-    const service = get(built.preview, 'service') as Record<string, unknown>;
-    assert.deepEqual(service.guidance, ['AGENTS.md']);
-    assert.equal(service.guidance_source, 'default');
-    noLeak(built.preview, ['docs/integrations/localhost.md', '<redacted-'], 'preview');
-
-    const manifestDoc = get(built.preview, 'manifest') as Record<string, unknown>;
-    const docServices = get(manifestDoc, 'document') as Record<string, unknown>;
-    const previewServices = get(docServices, 'services') as Array<Record<string, unknown>>;
-    const diskServices = get(built.writeManifestDocument, 'services') as Array<
+    const stdioDisk = get(stdioBuilt.writeManifestDocument, 'services') as Array<
       Record<string, unknown>
     >;
-    assert.deepEqual(previewServices[0], diskServices[0]);
-    assert.deepEqual(diskServices[0].guidance, ['AGENTS.md']);
+    assert.deepEqual(stdioDisk[0].guidance, ['AGENTS.md']);
+    assert.equal(get(stdioDisk[0].connection, 'command_ref'), commandRef);
+    noLeak(stdioBuilt.preview, ['docs/integrations/localhost.md', '<redacted-'], 'stdio preview');
   }
 });
 
-test('add and check agree on leading/empty PATH entries and empty PATH', () => {
+test('add and check agree across leading empty PATH, empty PATH, non-matching PATH, and unset PATH', () => {
   if (process.platform === 'win32') return;
   const root = makeRoot();
   makeExecutable(root, 'root-cwd-mcp');
@@ -3637,7 +3674,7 @@ test('add and check agree on leading/empty PATH entries and empty PATH', () => {
       .find((entry) => get(entry, 'service') === 'root-cwd-mcp');
     assert.equal(get(resolvedRow, 'state'), 'proposed');
 
-    // 2. Empty PATH (`""`) reports missing in both buildMcpAdd and check.
+    // 2. Empty PATH (`""`) searches root on POSIX just like Node spawnSync(cmd, [], { cwd: root, env: { PATH: "" } }).
     const emptyBuilt = buildMcpAdd({
       root,
       spec: {
@@ -3653,16 +3690,190 @@ test('add and check agree on leading/empty PATH entries and empty PATH', () => {
     });
     assert.equal(
       get(get(get(emptyBuilt.preview, 'service'), 'resolution'), 'state'),
-      'missing',
+      'resolved',
     );
 
     process.env.PATH = '';
-    const missingReport = mc.assess(root, { clients: ['claude'], machineSelections });
-    const missingRow = [...(get(missingReport, 'results') as Iterable<Record<string, unknown>>)]
+    const emptyPathReport = mc.assess(root, { clients: ['claude'], machineSelections });
+    const emptyPathRow = [...(get(emptyPathReport, 'results') as Iterable<Record<string, unknown>>)]
       .find((entry) => get(entry, 'service') === 'root-cwd-mcp');
-    assert.equal(get(missingRow, 'state'), 'missing-executable');
+    assert.equal(get(emptyPathRow, 'state'), 'proposed');
+
+    // 3. Non-matching PATH (`/empty`) and unset PATH both report missing in add and check for root-cwd-mcp.
+    for (const envCase of [{ PATH: emptyDir }, {}] as const) {
+      const missingBuilt = buildMcpAdd({
+        root,
+        spec: {
+          version: 1,
+          id: 'missing-path-mcp',
+          layer: 'personal',
+          connection: { type: 'stdio', command: ['root-cwd-mcp'] },
+          clients: ['claude'],
+        },
+        selections: emptySelections(),
+        env: envCase,
+        platform: 'linux',
+      });
+      assert.equal(
+        get(get(get(missingBuilt.preview, 'service'), 'resolution'), 'state'),
+        'missing',
+      );
+    }
+
+    process.env.PATH = emptyDir;
+    const nonMatchingReport = mc.assess(root, { clients: ['claude'], machineSelections });
+    const nonMatchingRow = [...(get(nonMatchingReport, 'results') as Iterable<Record<string, unknown>>)]
+      .find((entry) => get(entry, 'service') === 'root-cwd-mcp');
+    assert.equal(get(nonMatchingRow, 'state'), 'missing-executable');
+
+    delete process.env.PATH;
+    const unsetReport = mc.assess(root, { clients: ['claude'], machineSelections });
+    const unsetRow = [...(get(unsetReport, 'results') as Iterable<Record<string, unknown>>)]
+      .find((entry) => get(entry, 'service') === 'root-cwd-mcp');
+    assert.equal(get(unsetRow, 'state'), 'missing-executable');
+
+    if (existsSync('/bin/echo')) {
+      const echoBuilt = buildMcpAdd({
+        root,
+        spec: {
+          version: 1,
+          id: 'unset-echo-mcp',
+          layer: 'personal',
+          connection: { type: 'stdio', command: ['echo'] },
+          clients: ['claude'],
+        },
+        selections: emptySelections(),
+        env: {},
+        platform: 'linux',
+      });
+      assert.equal(
+        get(get(get(echoBuilt.preview, 'service'), 'resolution'), 'state'),
+        'resolved',
+      );
+    }
   } finally {
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
+  }
+});
+
+test('personal stdio shell wrappers refuse literal credentials without echo', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const selectionsPath = selectionsPathFor(root);
+  const sentinel = 'SEEKRET-999';
+
+  for (const command of [
+    ['sh', '-c', `mcp-server --password ${sentinel}`],
+    ['sh', '-c', `mcp-server --password="${sentinel} secret"`],
+    ['bash', '-lc', `API_TOKEN=${sentinel} exec mcp`],
+    ['sh', '-c', `export MCP_PASS=${sentinel}; exec mcp`],
+    ['sh', '-c', `sh -c "mcp --passphrase ${sentinel}"`],
+    ['mcp-server', `--env=API_KEY=${sentinel}`],
+  ]) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'shell-secret-mcp',
+            layer: 'personal',
+            connection: { type: 'stdio', command },
+            clients: ['claude'],
+          },
+          selections,
+        }),
+      /literal credentials must not be persisted/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+  }
+
+  const ok = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'shell-ok-mcp',
+      layer: 'personal',
+      connection: {
+        type: 'stdio',
+        command: ['sh', '-c', 'exec mcp-server --mcp --oauth --profile dev'],
+      },
+      clients: ['claude'],
+    },
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'shell-ok-mcp');
+});
+
+test('unicode punctuation and chained dot suffixes around IPv6 refuse or redact', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+
+  for (const text of [
+    'Reach \u201cfe80::1\u201d',
+    'Loopback \u2018::1\u2019',
+    'Host \u00ab2001:db8::1\u00bb',
+    'endpoint=::1.guide.md',
+    'Archive fe80::1.tar.gz',
+    'Address ::1: local',
+  ]) {
+    const projErr = throwsRefusal(
+      () => buildMcpAdd({ root, spec: projectRemoteSpec({ purpose: text }), selections }),
+      /purpose must not contain/,
+    );
+    assert.ok(!projErr.message.includes('::1'));
+    assert.ok(!projErr.message.includes('fe80::1'));
+
+    const personal = buildMcpAdd({
+      root,
+      spec: personalRemoteSpec({ purpose: text }),
+      selections,
+    });
+    assert.equal(get(get(personal.preview, 'service'), 'purpose'), '<redacted-purpose>');
+    noLeak(personal.preview, ['::1', 'fe80::1', '2001:db8::1'], 'personal preview');
+  }
+
+  for (const benign of ['See foo::bar.baz.md docs.', 'Inspect std::vector.v2.hpp docs.']) {
+    const ok = buildMcpAdd({
+      root,
+      spec: projectRemoteSpec({ purpose: benign }),
+      selections,
+    });
+    assert.equal(get(get(ok.preview, 'service'), 'id'), 'docs-api');
+  }
+});
+
+test('structural standalone pass: detection allows general prose prefixes while refusing credential labels', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinel = 'SEEKRET-999';
+
+  for (const label of [
+    `First pass: ${sentinel}`,
+    'First "pass": list tools.',
+    'Login pass: list tools.',
+    `First pass: list tools; Pass: ${sentinel}`,
+  ]) {
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec: projectRemoteSpec({ purpose: label }), selections }),
+      /purpose must not contain/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+  }
+
+  for (const prose of [
+    'Fourth pass: list tools.',
+    'Preflight pass: list tools.',
+    '4th pass: check status.',
+    'First pass: read 1 item.',
+  ]) {
+    const ok = buildMcpAdd({
+      root,
+      spec: projectRemoteSpec({ verification: prose }),
+      selections,
+    });
+    assert.equal(get(get(ok.preview, 'service'), 'id'), 'docs-api');
   }
 });
