@@ -215,38 +215,80 @@ function isSimpleCredentialName(name: string): boolean {
   );
 }
 
-const DOTTED_SEGMENT_RE = /^[A-Za-z0-9_-]+(?:\[[A-Za-z0-9_-]+\])*$/;
 const LOGGING_LEVEL_KEY_RE = /^logging\.level\./i;
 const LOGGING_LEVEL_VALUE_RE = /^(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|OFF|ALL)$/i;
 
-function isDottedPropertyKey(name: string): boolean {
-  if (!name.includes('.')) return false;
-  let nonEmpty = 0;
-  for (const part of name.split('.')) {
-    if (part.length === 0) continue;
-    if (!DOTTED_SEGMENT_RE.test(part)) return false;
-    nonEmpty += 1;
+function parseStructuredPropertyKey(
+  name: string,
+): { outsideParts: string[]; bracketKeys: string[] } | null {
+  if (!name.includes('.') && !name.includes('[')) return null;
+  if (/[\s;|&()`"'=:]/.test(name)) return null;
+  let outside = '';
+  const bracketKeys: string[] = [];
+  let bracketDepth = 0;
+  let currentBracket = '';
+  for (let i = 0; i < name.length; i += 1) {
+    const ch = name[i];
+    if (ch === '[') {
+      if (bracketDepth > 0) currentBracket += ch;
+      bracketDepth += 1;
+    } else if (ch === ']') {
+      if (bracketDepth === 0) return null;
+      bracketDepth -= 1;
+      if (bracketDepth === 0) {
+        bracketKeys.push(currentBracket);
+        currentBracket = '';
+      } else {
+        currentBracket += ch;
+      }
+    } else if (bracketDepth > 0) {
+      currentBracket += ch;
+    } else {
+      outside += ch;
+    }
   }
-  return nonEmpty >= 1;
+  if (bracketDepth !== 0) return null;
+  if (!/^[A-Za-z0-9_.-]+$/.test(outside)) return null;
+  const outsideParts = outside.split('.').filter((part) => part.length > 0);
+  if (outsideParts.length === 0) return null;
+  return { outsideParts, bracketKeys };
+}
+
+function isDottedPropertyKey(name: string): boolean {
+  return parseStructuredPropertyKey(name) !== null;
 }
 
 function isSafeLoggingLevelAssignment(key: string, val: string): boolean {
   return LOGGING_LEVEL_KEY_RE.test(key) && LOGGING_LEVEL_VALUE_RE.test(val);
 }
 
-function isCredentialFlagName(name: string): boolean {
+function isCredentialFlagName(name: string, allowBrackets = true): boolean {
   if (isSimpleCredentialName(name)) return true;
-  if (!isDottedPropertyKey(name)) return false;
-  const parts = name
-    .split('.')
-    .filter((part) => part.length > 0)
-    .map((part) => part.replace(/\[[A-Za-z0-9_-]+\]/g, ''));
-  const last = parts[parts.length - 1];
+  const parsed = parseStructuredPropertyKey(name);
+  if (parsed === null) return false;
+  const { outsideParts, bracketKeys } = parsed;
+  const last = outsideParts[outsideParts.length - 1];
   if (isSimpleCredentialName(last)) return true;
-  return (
-    parts.length >= 2 &&
-    isSimpleCredentialName(`${parts[parts.length - 2]}-${last}`)
-  );
+  if (
+    outsideParts.length >= 2 &&
+    isSimpleCredentialName(`${outsideParts[outsideParts.length - 2]}-${last}`)
+  ) {
+    return true;
+  }
+  if (!allowBrackets) return false;
+  for (const rawKey of bracketKeys) {
+    const cleaned = rawKey.replace(/^\/+|\/+$/g, '');
+    if (cleaned.length === 0) continue;
+    if (isCredentialFlagName(cleaned, false)) return true;
+    const slashParts = cleaned.split('/').filter((part) => part.length > 0);
+    if (
+      slashParts.length > 1 &&
+      isCredentialFlagName(slashParts[slashParts.length - 1], false)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function decodeOneNestedPass(text: string): string | null {
@@ -458,8 +500,9 @@ const SAFE_URL_TOKEN_PREFIX =
 const SHELL_SUBST_URL_USERINFO_RE =
   /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#\r\n]*(?:`[^`\r\n]*`|\$\([^)\r\n]*\))[^/?#\r\n]*@/i;
 const SPACED_URL_USERINFO_RE =
-  /[A-Za-z][A-Za-z0-9+.-]*:\/\/([^\s/?#]*):[^/?#\r\n]*\s[^/?#\r\n]*@[^\s/?#]+/g;
-const SAFE_MULTI_HOST_RE = /^[A-Za-z0-9._:[\]-]+(?:,[A-Za-z0-9._:[\]-]+)*$/;
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#\r\n]+)@[^\s/?#]+/g;
+const SAFE_HOST_ENTRY = '(?:\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9._-]+)(?::\\d{1,5})?';
+const SAFE_MULTI_HOST_RE = new RegExp(`^${SAFE_HOST_ENTRY}(?:,${SAFE_HOST_ENTRY})*$`);
 const HOST_PORT_BEFORE_SPACE_RE =
   /^(?:localhost|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}):\d{1,5}$/;
 
@@ -474,10 +517,17 @@ function inspectUrlCredentials(
     SPACED_URL_USERINFO_RE.lastIndex = 0;
     let spacedMatch: RegExpExecArray | null;
     while ((spacedMatch = SPACED_URL_USERINFO_RE.exec(text)) !== null) {
-      const beforeFirstSpace = spacedMatch[0].split(/\s/, 1)[0];
-      const schemeEnd = beforeFirstSpace.indexOf('://');
-      const hostOrUser = beforeFirstSpace.slice(schemeEnd + 3);
-      if (!HOST_PORT_BEFORE_SPACE_RE.test(hostOrUser)) {
+      const userinfo = spacedMatch[1];
+      if (!/\s/.test(userinfo) || !userinfo.includes(':')) continue;
+      const firstSpace = userinfo.search(/\s/);
+      const beforeFirstSpace = userinfo.slice(0, firstSpace);
+      const afterFirstSpace = userinfo.slice(firstSpace);
+      if (
+        !(
+          HOST_PORT_BEFORE_SPACE_RE.test(beforeFirstSpace) &&
+          !afterFirstSpace.includes(':')
+        )
+      ) {
         return 'refuse';
       }
     }

@@ -4842,3 +4842,91 @@ test('nested URLs, trailing comma/path smuggling, sslpassword, spaced/subst user
     assert.equal(get(get(built.preview, 'service'), 'id'), id);
   }
 });
+
+test('Spring bracket map keys and whitespace in URL usernames validate cleanly', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specDir = temp();
+  const sentinel = 'SEEKRET999';
+
+  const smugglingCommands: string[][] = [
+    ['java', '-jar', 'mcp.jar', `--app.clients[a.b].password=${sentinel}`],
+    ['java', '-jar', 'mcp.jar', `--app.clients[/key1].password=${sentinel}`],
+    ['java', '-jar', 'mcp.jar', `-Dapp.clients[a.b].client-secret=${sentinel}`],
+    ['java', '-jar', 'mcp.jar', `--spring.datasource.hikari.data-source-properties[ssl.password]=${sentinel}`],
+    ['env', `app.clients[a.b].password=${sentinel}`, 'mcp'],
+    ['sh', '-c', `exec java -jar mcp.jar --app.clients[a.b].password=${sentinel}`],
+    ['java', '-jar', 'mcp.jar', `--app.clients[*].password=${sentinel}`],
+    ['mcp', `props[password]=${sentinel}`],
+    ['mcp', `postgresql://u x:${sentinel}@h/db`],
+    ['mcp', `https://u x:${sentinel}@h/db`],
+    ['mcp', `postgresql:// :${sentinel}@h/db`],
+    ['sh', '-c', `exec mcp "postgresql://u x:${sentinel}@h/db"`],
+    ['mcp', `https://api.example.com:8443 u:${sentinel}@h/db`],
+  ];
+
+  smugglingCommands.forEach((command, idx) => {
+    const spec = {
+      version: 1,
+      id: `r19-smuggle-${idx}`,
+      layer: 'personal',
+      connection: { type: 'stdio', command },
+      clients: ['claude'],
+    };
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections: emptySelections() }),
+      /literal credentials/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+
+    const specPath = join(specDir, `r19-spec-${idx}.json`);
+    writeFileSync(specPath, `${JSON.stringify(spec, null, 2)}\n`);
+    const [cliCode, cliOut, cliErr] = runCli([
+      'add',
+      '--root',
+      root,
+      '--spec',
+      specPath,
+      '--selections-file',
+      selectionsPath,
+    ]);
+    assert.notEqual(cliCode, 0);
+    assert.match(cliErr, /literal credentials/);
+    assert.ok(!cliOut.includes(sentinel));
+    assert.ok(!cliErr.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+    assert.deepEqual(readdirSync(root), ['AGENTS.md']);
+  });
+
+  for (const [id, command] of [
+    [
+      'benign-spring-bracket-env-refs',
+      ['sh', '-c', 'exec java -jar mcp.jar --app.clients[a.b].password="$DB_PASS" --spring.datasource.hikari.data-source-properties[ssl.password]="$SSL_PASS"'],
+    ],
+    [
+      'benign-spring-bracket-non-secret',
+      ['java', '-jar', 'mcp.jar', '--app.clients[a.b].name=primary', '--app.clients[/key1].host=localhost', 'props[host]=localhost'],
+    ],
+    [
+      'benign-host-port-plus-email',
+      ['mcp', 'https://api.example.com:8443 user@example.com'],
+    ],
+    [
+      'benign-ipv6-pg-env-ref',
+      ['sh', '-c', 'exec mcp "postgresql://u:$PGPASSWORD@[::1]:5432/mydb"'],
+    ],
+  ] as const) {
+    const built = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id,
+        layer: 'personal',
+        connection: { type: 'stdio', command },
+        clients: ['claude'],
+      },
+      selections: emptySelections(),
+    });
+    assert.equal(get(get(built.preview, 'service'), 'id'), id);
+  }
+});
