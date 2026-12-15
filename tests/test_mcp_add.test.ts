@@ -4737,3 +4737,108 @@ test('scheme-agnostic URL/DSN credentials and dotted credential keys refuse whil
     assert.equal(get(get(built.preview, 'service'), 'id'), id);
   }
 });
+
+test('nested URLs, trailing comma/path smuggling, sslpassword, spaced/subst userinfo, indexed dotted keys, and logging levels validate cleanly', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specDir = temp();
+  const sentinel = 'SEEKRET999';
+
+  const smugglingCommands: string[][] = [
+    ['sh', '-c', `exec mcp "postgresql://u:$PGPASSWORD@h/db,https://u:${sentinel}@x.example.com/"`],
+    ['sh', '-c', `exec mcp "postgresql://u:$PGPASSWORD@h/db,API_KEY=${sentinel}"`],
+    ['sh', '-c', `exec mcp "postgresql://u:$PGPASSWORD@h/db,--token=${sentinel}"`],
+    ['sh', '-c', 'exec mcp "postgresql://u:$PGPASSWORD@h/db,--token"'],
+    ['sh', '-c', `exec mcp "postgresql://u:$PGPASSWORD@h/db,redis://:${sentinel}@h/0"`],
+    ['sh', '-c', `exec mcp --dsn="postgresql://u:$PGPASSWORD@h/db,mysql://root:${sentinel}@h/db"`],
+    ['sh', '-c', `exec mcp "postgresql://u:$PGPASSWORD@h/redis://:${sentinel}@h/0"`],
+    ['sh', '-c', `exec mcp "postgresql://u:$PGPASSWORD@h/db?fb=redis://:${sentinel}@h/0"`],
+    ['sh', '-c', `exec mcp "postgresql://u:$PGPASSWORD@h/db/API_KEY=${sentinel}"`],
+    ['mcp', `s3://bucket/redis://:${sentinel}@h/0`],
+    ['mcp', `https://example.com/redis://:${sentinel}@h/0`],
+    ['mcp', `https://example.com,https://u:${sentinel}@b.example.com/`],
+    ['mcp', `postgresql://u@h/db/API_KEY=${sentinel}`],
+    ['mcp', `postgresql://u@h/db?sslpassword=${sentinel}`],
+    ['mcp', `https://example.com/mcp?sslpassword=${sentinel}`],
+    ['sh', '-c', `exec mcp "postgresql://u:\`echo ${sentinel}\`@h/db"`],
+    ['sh', '-c', `exec mcp "https://u:\`echo ${sentinel}\`@h/db"`],
+    ['sh', '-c', `exec mcp "postgresql://u:$(echo ${sentinel})@h/db"`],
+    ['sh', '-c', `exec mcp "postgresql://u:my ${sentinel}@h/db"`],
+    ['java', '-jar', 'mcp.jar', `--app.clients[0].client-secret=${sentinel}`],
+    ['java', '-jar', 'mcp.jar', `-Dapp.clients[0].password=${sentinel}`],
+    ['mcp', `--.password=${sentinel}`],
+    ['java', '-jar', 'mcp.jar', `-Dlogging.level.org.apache.http.auth=${sentinel}`],
+  ];
+
+  smugglingCommands.forEach((command, idx) => {
+    const spec = {
+      version: 1,
+      id: `r18-smuggle-${idx}`,
+      layer: 'personal',
+      connection: { type: 'stdio', command },
+      clients: ['claude'],
+    };
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections: emptySelections() }),
+      /literal credentials/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+
+    const specPath = join(specDir, `r18-spec-${idx}.json`);
+    writeFileSync(specPath, `${JSON.stringify(spec, null, 2)}\n`);
+    const [cliCode, cliOut, cliErr] = runCli([
+      'add',
+      '--root',
+      root,
+      '--spec',
+      specPath,
+      '--selections-file',
+      selectionsPath,
+    ]);
+    assert.notEqual(cliCode, 0);
+    assert.match(cliErr, /literal credentials/);
+    assert.ok(!cliOut.includes(sentinel));
+    assert.ok(!cliErr.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+    assert.deepEqual(readdirSync(root), ['AGENTS.md']);
+  });
+
+  for (const [id, command] of [
+    [
+      'benign-mongodb-multihost-env-ref',
+      ['sh', '-c', 'exec mcp "mongodb://u:$MONGO_PASS@host1:27017,host2:27017/mydb"'],
+    ],
+    [
+      'benign-nested-query-url',
+      ['mcp', 'https://example.com/v1?next=https://other.example/ok&fields=id,name'],
+    ],
+    [
+      'benign-logging-level-and-indexed-client',
+      [
+        'java',
+        '-jar',
+        'mcp.jar',
+        '-Dlogging.level.org.apache.http.auth=DEBUG',
+        '--logging.level.org.apache.http.auth=INFO',
+        '--app.clients[0].name=primary',
+      ],
+    ],
+    [
+      'benign-indexed-client-secret-env-ref',
+      ['sh', '-c', 'exec java -jar mcp.jar --app.clients[0].client-secret="$CLIENT_SECRET"'],
+    ],
+  ] as const) {
+    const built = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id,
+        layer: 'personal',
+        connection: { type: 'stdio', command },
+        clients: ['claude'],
+      },
+      selections: emptySelections(),
+    });
+    assert.equal(get(get(built.preview, 'service'), 'id'), id);
+  }
+});

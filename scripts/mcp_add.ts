@@ -215,14 +215,38 @@ function isSimpleCredentialName(name: string): boolean {
   );
 }
 
+const DOTTED_SEGMENT_RE = /^[A-Za-z0-9_-]+(?:\[[A-Za-z0-9_-]+\])*$/;
+const LOGGING_LEVEL_KEY_RE = /^logging\.level\./i;
+const LOGGING_LEVEL_VALUE_RE = /^(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|OFF|ALL)$/i;
+
+function isDottedPropertyKey(name: string): boolean {
+  if (!name.includes('.')) return false;
+  let nonEmpty = 0;
+  for (const part of name.split('.')) {
+    if (part.length === 0) continue;
+    if (!DOTTED_SEGMENT_RE.test(part)) return false;
+    nonEmpty += 1;
+  }
+  return nonEmpty >= 1;
+}
+
+function isSafeLoggingLevelAssignment(key: string, val: string): boolean {
+  return LOGGING_LEVEL_KEY_RE.test(key) && LOGGING_LEVEL_VALUE_RE.test(val);
+}
+
 function isCredentialFlagName(name: string): boolean {
   if (isSimpleCredentialName(name)) return true;
-  if (!name.includes('.') || !/^[A-Za-z0-9_.-]+$/.test(name)) return false;
-  const parts = name.split('.').filter((part) => part.length > 0);
-  if (parts.length < 2) return false;
+  if (!isDottedPropertyKey(name)) return false;
+  const parts = name
+    .split('.')
+    .filter((part) => part.length > 0)
+    .map((part) => part.replace(/\[[A-Za-z0-9_-]+\]/g, ''));
   const last = parts[parts.length - 1];
   if (isSimpleCredentialName(last)) return true;
-  return isSimpleCredentialName(`${parts[parts.length - 2]}-${last}`);
+  return (
+    parts.length >= 2 &&
+    isSimpleCredentialName(`${parts[parts.length - 2]}-${last}`)
+  );
 }
 
 function decodeOneNestedPass(text: string): string | null {
@@ -368,6 +392,8 @@ function credentialParam(key: string, value: string): boolean {
     /%[0-9A-Fa-f]{2}/.test(plusDecoded) ||
     CREDENTIAL_PARAM_KEY.test(name) ||
     CREDENTIAL_PARAM_KEY.test(namePlusDecoded) ||
+    COMPOUND_CREDENTIAL_NAME.test(name) ||
+    COMPOUND_CREDENTIAL_NAME.test(namePlusDecoded) ||
     CAMEL_CREDENTIAL_KEY.test(name) ||
     STRICT_CAMEL_CREDENTIAL_KEY.test(name) ||
     LITERAL_CREDENTIAL.test(name) ||
@@ -428,13 +454,35 @@ function isExpandableTokenSlice(
 }
 
 const SAFE_URL_TOKEN_PREFIX =
-  /^(?:--?[A-Za-z0-9_.-]+[=:](?:[A-Za-z][A-Za-z0-9+.-]*:)?|[A-Za-z_][A-Za-z0-9_.-]*=(?:[A-Za-z][A-Za-z0-9+.-]*:)?|[A-Za-z][A-Za-z0-9+.-]*:)?$/;
+  /^(?:--?[A-Za-z0-9_.\[\]-]+[=:](?:[A-Za-z][A-Za-z0-9+.-]*:)?|[A-Za-z_][A-Za-z0-9_.\[\]-]*=(?:[A-Za-z][A-Za-z0-9+.-]*:)?|[A-Za-z][A-Za-z0-9+.-]*:)?$/;
+const SHELL_SUBST_URL_USERINFO_RE =
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#\r\n]*(?:`[^`\r\n]*`|\$\([^)\r\n]*\))[^/?#\r\n]*@/i;
+const SPACED_URL_USERINFO_RE =
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/([^\s/?#]*):[^/?#\r\n]*\s[^/?#\r\n]*@[^\s/?#]+/g;
+const SAFE_MULTI_HOST_RE = /^[A-Za-z0-9._:[\]-]+(?:,[A-Za-z0-9._:[\]-]+)*$/;
+const HOST_PORT_BEFORE_SPACE_RE =
+  /^(?:localhost|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}):\d{1,5}$/;
 
 function inspectUrlCredentials(
   text: string,
   allowEnvRefs = false,
   token?: ShellToken,
+  urlDepth = 0,
 ): 'refuse' | 'safe-env-ref' | 'none' {
+  if (SHELL_SUBST_URL_USERINFO_RE.test(text)) return 'refuse';
+  if (token !== undefined) {
+    SPACED_URL_USERINFO_RE.lastIndex = 0;
+    let spacedMatch: RegExpExecArray | null;
+    while ((spacedMatch = SPACED_URL_USERINFO_RE.exec(text)) !== null) {
+      const beforeFirstSpace = spacedMatch[0].split(/\s/, 1)[0];
+      const schemeEnd = beforeFirstSpace.indexOf('://');
+      const hostOrUser = beforeFirstSpace.slice(schemeEnd + 3);
+      if (!HOST_PORT_BEFORE_SPACE_RE.test(hostOrUser)) {
+        return 'refuse';
+      }
+    }
+  }
+
   const urlRe = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'`<>]+/g;
   let match: RegExpExecArray | null;
   let sawSafeEnvRef = false;
@@ -447,6 +495,25 @@ function inspectUrlCredentials(
     const matchIndex = match.index;
     const schemeEnd = candidate.indexOf('://');
     const scheme = candidate.slice(0, schemeEnd).toLowerCase();
+    const afterScheme = candidate.slice(schemeEnd + 3);
+    const decodedAfterScheme = uriDecodedFully(afterScheme);
+
+    if (afterScheme.includes('://')) {
+      if (
+        urlDepth >= 3 ||
+        inspectUrlCredentials(afterScheme, false, undefined, urlDepth + 1) === 'refuse'
+      ) {
+        return 'refuse';
+      }
+    }
+    if (decodedAfterScheme !== afterScheme && decodedAfterScheme.includes('://')) {
+      if (
+        urlDepth >= 3 ||
+        inspectUrlCredentials(decodedAfterScheme, false, undefined, urlDepth + 1) === 'refuse'
+      ) {
+        return 'refuse';
+      }
+    }
 
     if (
       scheme === 'http' ||
@@ -466,11 +533,22 @@ function inspectUrlCredentials(
     if (hasCredentialUrlHost(candidate)) return 'refuse';
     if (hasCredentialUrlParams(candidate)) return 'refuse';
 
-    const afterScheme = candidate.slice(schemeEnd + 3);
     const authorityEnd = afterScheme.search(/[/?#]/);
     const authority =
       authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd);
+    const rest = authorityEnd < 0 ? '' : afterScheme.slice(authorityEnd);
+    if (rest.length > 0 && (hasCredentialAssignment(rest) || hasCredentialAssignment(uriDecodedFully(rest)))) {
+      return 'refuse';
+    }
+
     const atIndex = authority.lastIndexOf('@');
+    const hostPart = atIndex < 0 ? authority : authority.slice(atIndex + 1);
+    if (
+      hostPart.length > 0 &&
+      (hasCredentialAssignment(hostPart) || hasCredentialAssignment(uriDecodedFully(hostPart)))
+    ) {
+      return 'refuse';
+    }
     if (atIndex < 0) continue;
 
     const userinfo = authority.slice(0, atIndex);
@@ -511,7 +589,11 @@ function inspectUrlCredentials(
           if (
             matchIndex + candidate.length === text.length &&
             SAFE_URL_TOKEN_PREFIX.test(text.slice(0, matchIndex)) &&
-            !/[\s;|()`"'<>]/.test(text)
+            !/[\s;|()`"'<>]/.test(text) &&
+            !rest.includes(',') &&
+            SAFE_MULTI_HOST_RE.test(hostPart) &&
+            !afterScheme.includes('://') &&
+            !decodedAfterScheme.includes('://')
           ) {
             singleSafeUrlSpan = true;
           }
@@ -627,11 +709,13 @@ function isEnvCredentialAssignment(text: string, allowEnvRefs: boolean): boolean
   const val = text.slice(eqIndex + 1);
   if (val.length === 0) return false;
   const isPlainEnvKey = /^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey);
-  const isDottedKey =
-    !isPlainEnvKey && /^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+$/.test(envKey);
+  const isDottedKey = !isPlainEnvKey && isDottedPropertyKey(envKey);
   if (!isPlainEnvKey && !isDottedKey) return false;
   if (allowEnvRefs && isEnvVarReference(val)) return false;
-  if (isDottedKey) return isCredentialFlagName(envKey);
+  if (isDottedKey) {
+    if (isSafeLoggingLevelAssignment(envKey, val)) return false;
+    return isCredentialFlagName(envKey);
+  }
   return (
     ENV_CREDENTIAL.test(text) ||
     CREDENTIAL_PARAM_KEY.test(envKey) ||
@@ -1103,25 +1187,31 @@ function validateCommandTokens(
           ? singleExpandableValue(token, sepIndex + 1)
           : null;
         const canAllowEnv = singleVal !== null && singleVal === val;
+        const isSafeLogLevel =
+          isSafeLoggingLevelAssignment(flagName, val) ||
+          (prefixLen === 1 &&
+            arg[1] === 'D' &&
+            isSafeLoggingLevelAssignment(arg.slice(2, sepIndex), val));
+        const flagIsCred = isCredentialFlagName(flagName) && !isSafeLogLevel;
         const safeCredentialFlagValue =
-          isCredentialFlagName(flagName) &&
-          canAllowEnv &&
-          isEnvRefFlagValue(flagName, val);
+          flagIsCred && canAllowEnv && isEnvRefFlagValue(flagName, val);
         const gluedShortEnv =
           prefixLen === 1 &&
           arg[sepIndex] === '=' &&
           arg.length > 2 &&
           isEnvCredentialAssignment(arg.slice(2), canAllowEnv);
+        const gluedShortKey = arg.slice(2, sepIndex);
         const gluedShortSafeEnvRef =
           prefixLen === 1 &&
           arg[sepIndex] === '=' &&
           /^[A-Za-z]$/.test(arg[1]) &&
-          /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(arg.slice(2, sepIndex)) &&
+          (/^[A-Za-z_][A-Za-z0-9_]*$/.test(gluedShortKey) ||
+            isDottedPropertyKey(gluedShortKey)) &&
           canAllowEnv &&
           isEnvVarReference(val);
         credentialInline =
           val.length > 0 &&
-          ((isCredentialFlagName(flagName) && !safeCredentialFlagValue) ||
+          ((flagIsCred && !safeCredentialFlagValue) ||
             (!safeCredentialFlagValue && isEnvCredentialAssignment(val, canAllowEnv)) ||
             gluedShortEnv);
         const valEq = val.indexOf('=');
@@ -1134,8 +1224,8 @@ function validateCommandTokens(
           !credentialInline &&
           canAllowEnv &&
           val.length > 0 &&
-          /^[A-Za-z0-9_.-]+$/.test(flagName) &&
-          (isCredentialFlagName(flagName) || verifiedSafeEnvAssign || gluedShortSafeEnvRef)
+          (/^[A-Za-z0-9_-]+$/.test(flagName) || isDottedPropertyKey(flagName)) &&
+          (flagIsCred || verifiedSafeEnvAssign || gluedShortSafeEnvRef)
         ) {
           verifiedSafeEnvRefToken = true;
         }
@@ -1162,7 +1252,7 @@ function validateCommandTokens(
       if (
         !credentialEnv &&
         canAllowEnv &&
-        /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(envKey) &&
+        (/^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) || isDottedPropertyKey(envKey)) &&
         isEnvVarReference(val)
       ) {
         verifiedSafeEnvRefToken = true;
