@@ -4166,27 +4166,11 @@ describe('DispatcherTests', () => {
   });
 
   test('test_malformed_or_mismatched_skills_lock_never_blocks_the_pin_plan', () => {
-    // Issue #92: the plan never inspects skills-lock.json, so a lock the
-    // preflight would refuse or a recorded release mismatch stays
-    // advisory and the pin refresh still plans ready.
-    for (const lock of [
-      '{broken',
-      JSON.stringify({
-        version: 2,
-        skills: {
-          'memory-notes': {
-            source: 'basicmachines-co/basic-memory',
-            sourceType: 'github',
-            ref: 'v1.0.0',
-          },
-        },
-      }) + '\n',
-    ]) {
-      rmSync(ctx.tmp, { recursive: true, force: true });
-      buildFixture({ dispatcher: true });
-      enableMemory();
-      writeText(join(ctx.project, 'skills-lock.json'), lock);
-      const dispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    // Issue #92: the plan never inspects skills-lock.json, so both a
+    // malformed lock (direct preflight exit 1) and an incompatible
+    // recorded server release vs. installed upstream skills (direct
+    // preflight exit 3) stay advisory and the pin refresh plans ready.
+    const assertPlanReady = (dispatcher: string) => {
       const json = runDispatcher(
         dispatcher,
         ['update', 'plan', '--project', '.', '--json'],
@@ -4205,7 +4189,64 @@ describe('DispatcherTests', () => {
         ),
         document.notes.join('\n'),
       );
+    };
+
+    // Case 1: malformed skills-lock.json -> preflight exits 1, update plan exits 0.
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    writeText(join(ctx.project, 'skills-lock.json'), '{broken');
+    const brokenDispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const brokenPreflight = runDispatcher(
+      brokenDispatcher,
+      ['memory_preflight', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(brokenPreflight.status, 1, brokenPreflight.stderr);
+    assert.match(brokenPreflight.stderr, /Unreadable skills-lock\.json/);
+    assertPlanReady(brokenDispatcher);
+
+    // Case 2: recorded 0.23.2 server release + four v1.0.0 skills -> preflight
+    // exits 3 (incompatible), while update plan still exits 0 and plans ready.
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const mismatchDispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const toml =
+      ROUTING_TOML +
+      '[server]\nrelease = "0.23.2"\nconfirmed_on = 2026-11-16\n';
+    writeText(join(ctx.project, '.agents/memory/config.toml'), toml);
+    writeText(
+      join(ctx.project, '.agents/memory/config.md'),
+      generatedRouting(toml),
+    );
+    const skills: Record<string, Record<string, string>> = {};
+    for (const name of install.RETIRED_MEMORY_SKILLS) {
+      writeText(
+        join(ctx.project, '.agents/skills', name, 'SKILL.md'),
+        `# ${name}\n`,
+      );
+      skills[name] = {
+        source: 'basicmachines-co/basic-memory',
+        sourceType: 'github',
+        ref: 'v1.0.0',
+      };
     }
+    writeText(
+      join(ctx.project, 'skills-lock.json'),
+      JSON.stringify({ version: 2, skills }) + '\n',
+    );
+    const mismatchPreflight = runDispatcher(
+      mismatchDispatcher,
+      ['memory_preflight', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(mismatchPreflight.status, 3, mismatchPreflight.stderr);
+    assert.equal(
+      (JSON.parse(mismatchPreflight.stdout) as { verdict: string }).verdict,
+      'incompatible',
+    );
+    assertPlanReady(mismatchDispatcher);
   });
 
   test('test_pinned_dispatcher_self_referential_link_exits_3', () => {

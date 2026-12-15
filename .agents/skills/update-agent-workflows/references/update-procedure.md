@@ -216,9 +216,11 @@ Follow-up results that still need the owner:
   server or upstream skills, using the
   [recorded release](../../../../docs/memory/configuration.md#recording-the-server-release)
   or an owner-confirmed `--server-release`, never guessed or read from
-  the MCP handshake. During a routine pin refresh any server-release or
-  `skills-lock.json` notice is strictly advisory only: it never blocks
-  adopting or landing the update, even when no release is recorded. For a
+  the MCP handshake. During a routine pin refresh, the `memory_preflight`
+  compatibility notice is strictly advisory: it never blocks adopting or
+  landing the update when `[server]` is absent or `skills-lock.json` is
+  unverified (an invalid or incomplete `[server]` table in `config.toml`
+  still stops routing validation). For a
   memory-enabled consumer crossing library version 0.2.1 or changing
   Basic Memory's server or upstream skills, follow
   `docs/memory/consumer-update.md` in the library and record the previous

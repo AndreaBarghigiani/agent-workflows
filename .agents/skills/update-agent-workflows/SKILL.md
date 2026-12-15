@@ -40,14 +40,16 @@ Git findings and [MCP findings](../../../docs/mcp-discovery.md#update-plan-advis
 even when there are none; they never block the update or authorize a repair.
 The existing `install`, `setup_memory` and `t3_readiness` commands remain
 the writes; run the ones the plan names only after the owner has accepted
-the plan. Any Basic Memory server-release or `skills-lock.json` notice in
-the plan is strictly advisory: routine pin updates never require
-`memory_preflight` to pass or a `[server]` release to be recorded, and
-never block on it. `memory_preflight` is run only during
-`setup-basic-memory` or Basic Memory server/upstream-skill installs and
-upgrades, using the server release recorded in the project's routing or an
-owner-confirmed `--server-release`. Never take the release from the MCP
-handshake and never guess it.
+the plan. The plan's Basic Memory compatibility notice is strictly
+advisory: routine pin updates never require `memory_preflight` to pass or a
+`[server]` table to be recorded, and never block on an absent `[server]`
+table or unverified `skills-lock.json` state (if a `[server]` table is
+present in `config.toml`, `setup_memory` still validates its schema).
+`memory_preflight` is run only during `setup-basic-memory` or Basic Memory
+server/upstream-skill installs and upgrades, using the server release
+recorded in the project's routing or an owner-confirmed
+`--server-release`. Never take the release from the MCP handshake and never
+guess it.
 
 What stays with you and the owner, never the command: choosing the target
 (an agreed reviewed revision, a tag resolved to its SHA, or an explicit
