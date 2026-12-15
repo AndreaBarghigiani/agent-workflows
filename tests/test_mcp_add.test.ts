@@ -2727,3 +2727,234 @@ test('read-only selections directory refuses --confirm lock and writes without e
     chmodSync(roDir, 0o755);
   }
 });
+
+test('MCP_PASS and MCPAUTH env assignments refuse while NODE_ENV and COMPAT stay allowed', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'tool');
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const selections = emptySelections();
+  const sentinels = ['SEEKRET-PASS', 'SEEKRET-AUTH'];
+
+  for (const spec of [
+    {
+      version: 1,
+      id: 'tool-mcp-pass',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, 'MCP_PASS=SEEKRET-PASS'] },
+      clients: ['claude'],
+    },
+    {
+      version: 1,
+      id: 'tool-mcpauth',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--mcp'] },
+      clients: ['claude'],
+      client_args: { claude: ['MCPAUTH=SEEKRET-AUTH'] },
+    },
+  ]) {
+    const error = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      /literal credentials/,
+    );
+    for (const s of sentinels) assert.ok(!error.message.includes(s));
+  }
+  assert.equal(existsSync(selectionsPath), false);
+
+  const ok = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'tool-safe-env',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, 'NODE_ENV=production'] },
+      clients: ['claude'],
+      client_args: { claude: ['COMPAT=1'] },
+    },
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'tool-safe-env');
+});
+
+test('credential ids, workflows, host labels, private path URLs and private command_refs refuse', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinels = ['sk-secret123456', 'fixture.internal'];
+
+  const badSpecs: Array<[Record<string, unknown>, RegExp]> = [
+    [projectRemoteSpec({ id: 'sk-secret123456' }), /id must match/],
+    [personalRemoteSpec({ id: 'sk-secret123456' }), /id must match/],
+    [projectRemoteSpec({ workflows: ['sk-secret123456'] }), /workflows\[0\]/],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', url: 'https://sk-secret123456.example.test/mcp' },
+      }),
+      /hostname/,
+    ],
+    [
+      personalRemoteSpec({
+        connection: { type: 'remote', url: 'https://sk-secret123456.example.test/mcp' },
+      }),
+      /hostname/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', url: 'https://proxy.example.test/http://fixture.internal/mcp' },
+      }),
+      /private endpoints or URLs in its path/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', url: 'https://proxy.example.test/fixture.internal/mcp' },
+      }),
+      /private endpoints or URLs in its path/,
+    ],
+    [
+      projectRemoteSpec({
+        id: 'local-cmd',
+        connection: { type: 'stdio', command_ref: 'MCP_HOST_fixture.internal' },
+      }),
+      /command_ref/,
+    ],
+  ];
+
+  for (const [spec, pattern] of badSpecs) {
+    const error = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      pattern,
+    );
+    for (const s of sentinels) assert.ok(!error.message.includes(s));
+  }
+});
+
+test('mixed malformed percent-encoding and post-decode traversal segments refuse', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const dir = temp();
+  const exe = makeExecutable(dir, 'tool');
+
+  for (const url of [
+    'https://api.example.test/mcp/%FF/%5C/x',
+    'https://api.example.test/mcp/%2e%2e%2fx',
+  ]) {
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      /canonical path without/,
+    );
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      /canonical path without/,
+    );
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'stdio-bad-url',
+            layer: 'personal',
+            connection: { type: 'stdio', command: [exe, url] },
+            clients: ['claude'],
+          },
+          selections,
+        }),
+      /literal credentials/,
+    );
+  }
+});
+
+test('manifest lock ignores TMPDIR across processes and stays outside checkout when TMPDIR points inside', () => {
+  const root = makeRoot();
+  const specPath = specFile(root, projectRemoteSpec());
+  const selA = join(temp(), 'sel-a.json');
+  const selB = join(temp(), 'sel-b.json');
+  const customTmpB = temp();
+  const insideTmp = join(root, '.tmp-lock-probe');
+  mkdirSync(insideTmp, { recursive: true });
+
+  const [prevCode, prevOut, prevErr] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selB,
+  ]);
+  assert.equal(prevCode, 0, prevErr);
+  const digestB = get(pyJsonLoads(prevOut), 'preview_digest') as string;
+
+  const lock = manifestLockPath(root);
+  mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
+  mkdirSync(lock);
+  try {
+    const cliScript = join(REPO, 'scripts', 'mcp_configure.ts');
+    const heldResult = spawnSync(
+      process.execPath,
+      [
+        cliScript,
+        'add',
+        '--root',
+        root,
+        '--spec',
+        specPath,
+        '--selections-file',
+        selB,
+        '--confirm',
+        '--preview-digest',
+        digestB,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, TMPDIR: customTmpB },
+      },
+    );
+    assert.equal(heldResult.status, 1);
+    assert.match(heldResult.stderr, /in progress/);
+    assert.equal(existsSync(lock), true);
+  } finally {
+    rmdirSync(lock);
+  }
+
+  // Pointing TMPDIR inside checkout must not place any lock file inside root, and
+  // the preview using selA still confirms cleanly.
+  const [prevACode, prevAOut, prevAErr] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selA,
+  ]);
+  assert.equal(prevACode, 0, prevAErr);
+  const digestA = get(pyJsonLoads(prevAOut), 'preview_digest') as string;
+  const cliScript = join(REPO, 'scripts', 'mcp_configure.ts');
+  const insideResult = spawnSync(
+    process.execPath,
+    [
+      cliScript,
+      'add',
+      '--root',
+      root,
+      '--spec',
+      specPath,
+      '--selections-file',
+      selA,
+      '--confirm',
+      '--preview-digest',
+      digestA,
+    ],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, TMPDIR: insideTmp },
+    },
+  );
+  assert.equal(insideResult.status, 0, insideResult.stderr);
+  assert.deepEqual(
+    existsSync(join(insideTmp, 'agent-workflows-mcp-locks')),
+    false,
+  );
+  assert.equal(
+    lstatSync(join(root, '.agents', 'mcp-requirements.json')).isFile(),
+    true,
+  );
+});

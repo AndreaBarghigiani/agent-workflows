@@ -25,7 +25,7 @@
  * are never installed and OAuth flows are never signed into.
  */
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import {
   accessSync,
   constants,
@@ -155,15 +155,17 @@ function clientOf(value: unknown, where: string): SelectionClient {
  * paste a secret by mistake.
  */
 const CREDENTIAL_PARAM_KEY =
-  /^(?:.*[_-])?(?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|auth|authorization|bearer|secret|client[_-]?secret|password|passwd|pwd|credential|credentials|private[_-]?key|session(?:[_-]?id)?|jwt|pat|key)$/i;
+  /^(?:.*[_-])?(?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|auth|authorization|bearer|secret|client[_-]?secret|pass(?:word|wd)?|pwd|credential|credentials|private[_-]?key|session(?:[_-]?id)?|jwt|pat|key)$/i;
 const CAMEL_CREDENTIAL_KEY =
-  /(?:^|[a-z0-9])(?:ApiKey|AccessKey|SecretKey|PrivateKey|SigningKey|AuthKey|SessionId|Token|Auth|Authorization|Bearer|Secret|Password|Passwd|Pwd|Credential|Credentials|Jwt|Pat)$/;
+  /(?:^|[a-z0-9])(?:ApiKey|AccessKey|SecretKey|PrivateKey|SigningKey|AuthKey|SessionId|Token|Auth|Authorization|Bearer|Secret|Pass(?:word|wd)?|Pwd|Credential|Credentials|Jwt|Pat)$/;
 const STRICT_CAMEL_CREDENTIAL_KEY =
   /^(?:api|access|secret|private|signing|auth)Key$|^sessionId$/;
 const CREDENTIAL_FLAG_NAME =
-  /^(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|auth|authorization|bearer|credential|credentials|private[-_]?key|pat|jwt)$/i;
+  /^(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|pass(?:word|wd)?|pwd|auth|authorization|bearer|credential|credentials|private[-_]?key|pat|jwt)$/i;
 const COMPOUND_CREDENTIAL_NAME =
   /^[A-Za-z0-9_-]*(?:token|apikey|secret|password|passwd|authorization|bearer|credential|credentials)$/i;
+const ENV_CREDENTIAL =
+  /^(?:(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD|WD)?|(?<![Oo])AUTH(?:ORIZATION)?|BEARER|CREDENTIAL|PRIVATE_?KEY|SESSION_?ID)|(?:[A-Za-z_][A-Za-z0-9_]*_)?(?:PAT|JWT|PWD))=.+/i;
 const TOKEN_BODY =
   '(?:' +
   'bearer\\s+(?:[`"\']\\s*)?(?!(?:auth(?:entication)?|flow|mode|scheme|support|headers?)(?:[^A-Za-z0-9_-]|$))[^\\s`"\'()\\[\\]{}<>,;]+' +
@@ -178,7 +180,7 @@ const TOKEN_BODY =
   ')';
 const LITERAL_CREDENTIAL = new RegExp(`^${TOKEN_BODY}$`, 'i');
 const EMBEDDED_CREDENTIAL_TOKEN = new RegExp(
-  `(?:^|[^A-Za-z0-9_])${TOKEN_BODY}(?=$|[^A-Za-z0-9_])`,
+  `(?:^|[^A-Za-z0-9])${TOKEN_BODY}(?=$|[^A-Za-z0-9_])`,
   'i',
 );
 const HEADER_CREDENTIAL_NAME =
@@ -205,6 +207,21 @@ function isCredentialFlagName(name: string): boolean {
   );
 }
 
+function decodePercentStrict(text: string): string | null {
+  let current = text;
+  for (let pass = 0; pass < 3; pass += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return null;
+    }
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 function uriDecodedFully(text: string): string {
   let current = text;
   for (let pass = 0; pass < 3; pass += 1) {
@@ -212,7 +229,13 @@ function uriDecodedFully(text: string): string {
     try {
       next = decodeURIComponent(current);
     } catch {
-      break;
+      next = current.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+        try {
+          return decodeURIComponent(run);
+        } catch {
+          return run;
+        }
+      });
     }
     if (next === current) break;
     current = next;
@@ -229,15 +252,76 @@ function rawUrlParts(url: string): { path: string; query: string; fragment: stri
   }
 }
 
-/** Whether a URL raw pathname contains `.`, `..`, or backslash segments (including encoded `%5c`). */
+/**
+ * Whether a URL raw pathname has malformed percent-encoding, encoded
+ * separators (`/`, `\`), or `.` / `..` / `\` segments after decoding.
+ */
 function hasDotPathSegments(url: string): boolean {
   const raw = rawUrlParts(url);
+  if (raw === null || raw.path.includes('\\')) return true;
+  const decodedPath = decodePercentStrict(raw.path);
+  if (decodedPath === null || decodedPath.includes('\\')) return true;
+  for (const rawSegment of raw.path.split('/')) {
+    if (rawSegment === '.' || rawSegment === '..') return true;
+    const decoded = decodePercentStrict(rawSegment);
+    if (
+      decoded === null ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      decoded === '.' ||
+      decoded === '..'
+    ) {
+      return true;
+    }
+  }
+  return decodedPath
+    .split(/[/\\]/)
+    .some((segment) => segment === '.' || segment === '..');
+}
+
+function hasCredentialUrlHost(url: string): boolean {
+  const hostnames: string[] = [];
+  try {
+    const h = pyUrlsplit(url).hostname;
+    if (h) hostnames.push(h);
+  } catch {
+    // Fall through to WHATWG URL host scan.
+  }
+  try {
+    const h = new URL(url).hostname;
+    if (h) hostnames.push(h);
+  } catch {
+    // Keep scanning whichever hostnames parsed.
+  }
+  return hostnames.some((host) =>
+    host
+      .replace(/^\[|\]$/g, '')
+      .split('.')
+      .some(
+        (label) =>
+          LITERAL_CREDENTIAL.test(label) ||
+          EMBEDDED_CREDENTIAL_TOKEN.test(label),
+      ),
+  );
+}
+
+function hasPrivateEndpointInPath(url: string): boolean {
+  const raw = rawUrlParts(url);
   if (raw === null) return true;
-  if (raw.path.includes('\\') || uriDecodedFully(raw.path).includes('\\')) return true;
-  return raw.path.split('/').some((segment) => {
-    const decoded = uriDecodedFully(segment);
-    return segment === '.' || segment === '..' || decoded === '.' || decoded === '..';
-  });
+  const decodedFull = uriDecodedFully(raw.path);
+  const candidates = [
+    raw.path,
+    decodedFull,
+    ...decodedFull.split('/').filter((segment) => segment.length > 0),
+  ];
+  return candidates.some(
+    (candidate) =>
+      candidate.includes('://') ||
+      IPV4_LITERAL.test(candidate) ||
+      IPV6_LITERAL.test(candidate) ||
+      HOST_PORT.test(candidate) ||
+      PRIVATE_HOST.test(candidate),
+  );
 }
 
 /** Whether one URL parameter name/value pair carries a literal credential. */
@@ -293,6 +377,7 @@ function hasUrlCredentials(text: string): boolean {
   for (const candidate of matches) {
     const report = endpointReport(candidate);
     if (report?.userinfo_redacted) return true;
+    if (hasCredentialUrlHost(candidate)) return true;
     if (hasCredentialUrlPath(candidate)) return true;
     if (hasCredentialUrlParams(candidate)) return true;
     if (hasDotPathSegments(candidate)) return true;
@@ -347,6 +432,7 @@ function assertNoCredentialArgs(args: readonly string[], where: string): void {
         HEADER_CREDENTIAL_NAME.test(next)) ||
       HEADER_CREDENTIAL_INLINE.test(arg) ||
       HEADER_CREDENTIAL_VALUE.test(arg) ||
+      ENV_CREDENTIAL.test(arg) ||
       credentialEnv ||
       LITERAL_CREDENTIAL.test(arg) ||
       EMBEDDED_CREDENTIAL_TOKEN.test(arg) ||
@@ -431,7 +517,7 @@ const IPV6_LITERAL = /\[[^\]]*:[^\]]*\]/;
 const HOST_PORT =
   /[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:\d{1,5}(?:\/|[^A-Za-z0-9_-]|$)/;
 const PRIVATE_HOST =
-  /\b(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))\b/i;
+  /(?:^|[^A-Za-z0-9])(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))(?=$|[^A-Za-z0-9-])/i;
 const REF_CREDENTIAL_ASSIGNMENT =
   /\b[A-Za-z0-9_-]*(?:api[-_]?key|apikey|token|access[-_]?token|refresh[-_]?token|auth|authorization|bearer|secret|client[-_]?secret|password|passwd|pwd|credential|credentials|private[-_]?key|session[-_]?id|jwt|pat)\b[`"'\])}>]*\s*[=:]\s*\S+/i;
 
@@ -689,8 +775,15 @@ export function parseAddSpec(input: unknown): AddSpec {
       `${where}: unsupported version; this flow accepts version ${ADD_VERSION}`,
     );
   }
-  if (typeof spec.id !== 'string' || !SERVICE_ID.test(spec.id)) {
-    throw new ValueError(`${where}.id must match ^[a-z][a-z0-9-]*$`);
+  if (
+    typeof spec.id !== 'string' ||
+    !SERVICE_ID.test(spec.id) ||
+    LITERAL_CREDENTIAL.test(spec.id) ||
+    EMBEDDED_CREDENTIAL_TOKEN.test(spec.id)
+  ) {
+    throw new ValueError(
+      `${where}.id must match ^[a-z][a-z0-9-]*$ and must not carry a literal credential`,
+    );
   }
   const layer = spec.layer;
   if (layer !== 'project' && layer !== 'personal') {
@@ -776,9 +869,14 @@ export function parseAddSpec(input: unknown): AddSpec {
         throw new ValueError(`${where}.workflows must be a non-empty array`);
       }
       out.workflows = spec.workflows.map((entry, index) => {
-        if (typeof entry !== 'string' || !WORKFLOW.test(entry)) {
+        if (
+          typeof entry !== 'string' ||
+          !WORKFLOW.test(entry) ||
+          LITERAL_CREDENTIAL.test(entry) ||
+          EMBEDDED_CREDENTIAL_TOKEN.test(entry)
+        ) {
           throw new ValueError(
-            `${where}.workflows[${index}] must be '*' or match ^[a-z][a-z0-9-]*$`,
+            `${where}.workflows[${index}] must be '*' or match ^[a-z][a-z0-9-]*$ without literal credentials`,
           );
         }
         return entry;
@@ -965,6 +1063,11 @@ function manifestRemoteUrl(value: unknown, where: string): string {
       `(${redacted}) must not embed credentials; use 'credential_refs' to name the environment variable instead`,
     );
   }
+  if (hasCredentialUrlHost(url)) {
+    refuse(
+      `(${redacted}) must not embed credentials in its hostname; use 'auth' with a credential_ref naming an environment variable or OAuth instead`,
+    );
+  }
   if (report.query_redacted || report.fragment_redacted) {
     refuse(
       `(${redacted}) must not carry a query string or fragment — parameterized endpoints belong to the machine-local details a 'local_config_ref' points at`,
@@ -980,6 +1083,11 @@ function manifestRemoteUrl(value: unknown, where: string): string {
       `(${redacted}) does not resolve to a public endpoint; private, loopback and link-local endpoints stay machine-local — use 'local_config_ref' or layer 'personal' instead`,
     );
   }
+  if (hasPrivateEndpointInPath(url)) {
+    refuse(
+      `(${redacted}) must not embed private endpoints or URLs in its path; keep private endpoints machine-local via 'local_config_ref' or layer 'personal' instead`,
+    );
+  }
   if (hasCredentialUrlPath(url)) {
     refuse(
       `(${redacted}) must not embed credentials in its path; use 'auth' with a credential_ref naming an environment variable or OAuth instead`,
@@ -987,7 +1095,7 @@ function manifestRemoteUrl(value: unknown, where: string): string {
   }
   if (hasDotPathSegments(url)) {
     refuse(
-      `(${redacted}) must use a canonical path without '.' or '..' or '\\' segments`,
+      `(${redacted}) must use a canonical path without malformed percent-encoding, encoded separators, '.', '..' or '\\' segments`,
     );
   }
   return url;
@@ -1018,6 +1126,11 @@ function personalRemoteUrl(value: unknown, where: string, notes: string[]): stri
       `(${redacted}) must not embed credentials; use auth with a credential_ref naming the environment variable instead`,
     );
   }
+  if (hasCredentialUrlHost(url)) {
+    refuse(
+      `(${redacted}) must not embed credentials in its hostname; use auth with a credential_ref naming an environment variable or OAuth instead`,
+    );
+  }
   if (hasCredentialUrlPath(url)) {
     refuse(
       `(${redacted}) must not embed credentials in its path; use auth with a credential_ref naming an environment variable or OAuth instead`,
@@ -1025,7 +1138,7 @@ function personalRemoteUrl(value: unknown, where: string, notes: string[]): stri
   }
   if (hasDotPathSegments(url)) {
     refuse(
-      `(${redacted}) must use a canonical path without '.' or '..' or '\\' segments`,
+      `(${redacted}) must use a canonical path without malformed percent-encoding, encoded separators, '.', '..' or '\\' segments`,
     );
   }
   // A literal credential hiding in a query or fragment parameter refuses
@@ -1417,8 +1530,10 @@ function manifestUrlSafe(url: string): boolean {
     report !== null &&
     report.scheme === 'https' &&
     !report.userinfo_redacted &&
+    !hasCredentialUrlHost(url) &&
     !report.query_redacted &&
     !report.fragment_redacted &&
+    !hasPrivateEndpointInPath(url) &&
     !hasCredentialUrlPath(url) &&
     !hasDotPathSegments(url) &&
     MANIFEST_URL.test(url) &&
@@ -1428,17 +1543,33 @@ function manifestUrlSafe(url: string): boolean {
 
 /**
  * A copy of a manifest document safe for preview output only. Any
- * hand-authored existing service whose `url`, `local_config_ref`,
- * `command_ref`, `purpose` or `verification.description` would fail today's
- * validation is replaced by a redacted token so private endpoints, local
- * paths or credentials never echo into previews, diffs or apply stdout. The
- * document written to disk is never mutated.
+ * hand-authored existing service whose `id`, `workflows`, `url`,
+ * `local_config_ref`, `command_ref`, `credential_refs`, `purpose` or
+ * `verification.description` would fail today's validation is replaced by
+ * a redacted token so private endpoints, local paths or credentials never
+ * echo into previews, diffs or apply stdout. The document written to disk
+ * is never mutated.
  */
 function redactManifestDocument(doc: JsonObject): JsonObject {
   const services = (doc.services ?? []) as JsonObject[];
   const redacted = services.map((service) => {
     if (!isObject(service)) return service;
     const copy = structuredClone(service) as JsonObject;
+    if (
+      typeof copy.id === 'string' &&
+      (LITERAL_CREDENTIAL.test(copy.id) || EMBEDDED_CREDENTIAL_TOKEN.test(copy.id))
+    ) {
+      copy.id = '<redacted-id>';
+    }
+    if (Array.isArray(copy.workflows)) {
+      copy.workflows = copy.workflows.map((entry) =>
+        typeof entry === 'string' &&
+        !LITERAL_CREDENTIAL.test(entry) &&
+        !EMBEDDED_CREDENTIAL_TOKEN.test(entry)
+          ? entry
+          : '<redacted-workflow>',
+      );
+    }
     if (typeof copy.purpose === 'string' && !isSafeProjectText(copy.purpose)) {
       copy.purpose = '<redacted-purpose>';
     }
@@ -1744,21 +1875,33 @@ export function previewDigestForAdd(
   ]);
 }
 
+function stableLockBaseDir(): string {
+  if (process.platform !== 'win32') {
+    const baseTmp = existsSync('/tmp') ? realpathSync('/tmp') : '/tmp';
+    const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'user';
+    return join(baseTmp, `agent-workflows-mcp-locks-${uid}`);
+  }
+  const base =
+    process.env.LOCALAPPDATA?.trim() || userInfo().homedir || tmpdir();
+  return join(
+    existsSync(base) ? realpathSync(base) : base,
+    'agent-workflows-mcp-locks',
+  );
+}
+
 /**
- * Root-keyed lock path for project manifest writes, kept in the system temp
- * area outside both the checkout and `--selections-file` directory so two
- * confirmations with different `--selections-file` paths still serialize on
- * the same repository manifest.
+ * Root-keyed lock path for project manifest writes, anchored in a stable
+ * OS lock directory outside every checkout rather than mutable `TMPDIR`,
+ * `HOME` or `--selections-file` directories so separate processes targeting
+ * the same repository serialize consistently.
  */
 export function manifestLockPath(root: string): string {
   const resolvedRoot = resolve(root);
   const canonRoot = existsSync(resolvedRoot)
     ? realpathSync(resolvedRoot)
     : resolvedRoot;
-  const baseTmp = existsSync(tmpdir()) ? realpathSync(tmpdir()) : tmpdir();
   return join(
-    baseTmp,
-    'agent-workflows-mcp-locks',
+    stableLockBaseDir(),
     `.mcp-manifest-${createHash('sha256').update(canonRoot).digest('hex').slice(0, 32)}.lock`,
   );
 }
@@ -1777,15 +1920,27 @@ export function withAddLocks<T>(
   const safeSelectionsPath = assertOutsideCheckout(root, selectionsPath);
   const selectionsDir = dirname(safeSelectionsPath);
   const manifestLock = manifestLockPath(root);
+  const manifestLockDir = dirname(manifestLock);
   const lockRefusal = (): never => {
     throw new ValueError(
       'unable to acquire confirmation lock for MCP selections or manifest; verify directory permissions outside every checkout — no files written',
     );
   };
+  assertOutsideCheckout(root, join(manifestLockDir, '.lock-check'));
   let selectionsLock: string;
   try {
     mkdirSync(selectionsDir, { recursive: true });
-    mkdirSync(dirname(manifestLock), { recursive: true });
+    mkdirSync(manifestLockDir, { recursive: true, mode: 0o700 });
+    const lockDirStat = lstatSync(manifestLockDir);
+    if (
+      lockDirStat.isSymbolicLink() ||
+      !lockDirStat.isDirectory() ||
+      (process.platform !== 'win32' &&
+        typeof process.getuid === 'function' &&
+        lockDirStat.uid !== process.getuid())
+    ) {
+      lockRefusal();
+    }
     selectionsLock = join(
       realpathSync(selectionsDir),
       `${basename(safeSelectionsPath)}.lock`,
