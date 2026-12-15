@@ -4606,3 +4606,134 @@ test('glued short env flags, depth limit, comma/colon lists, aligned flag names,
     assert.equal(get(get(built.preview, 'service'), 'id'), id);
   }
 });
+
+test('scheme-agnostic URL/DSN credentials and dotted credential keys refuse while shell env refs and benign URLs pass', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specDir = temp();
+  const sentinel = 'SEEKRET999';
+
+  const smugglingCommands: string[][] = [
+    ['npx', '-y', '@modelcontextprotocol/server-postgres', `postgresql://user:${sentinel}@localhost/mydb`],
+    ['mcp-server', `redis://:${sentinel}@localhost:6379/0`],
+    ['mcp-server', `mongodb+srv://u:${sentinel}@cluster0.example.net/db`],
+    ['mcp-server', '--dsn', `mysql://root:${sentinel}@127.0.0.1/db`],
+    ['mcp-server', `--dsn=mysql://root:${sentinel}@127.0.0.1/db`],
+    ['mcp-server', `jdbc:postgresql://user:${sentinel}@localhost:5432/mydb`],
+    ['mcp-server', `postgresql://user%3A${sentinel}@localhost/mydb`],
+    ['mcp-server', `postgresql://localhost/mydb?password=${sentinel}`],
+    ['mcp-server', `postgresql://ghp_${sentinel}@localhost/mydb`],
+    ['mcp-server', 'postgresql://0123456789abcdef0123456789abcdef@localhost/mydb'],
+    ['npx', '-y', '@modelcontextprotocol/server-postgres', 'postgresql://u:$PGPASSWORD@localhost/mydb'],
+    ['sh', '-c', "exec mcp-server 'postgresql://u:$PGPASSWORD@localhost/mydb'"],
+    ['sh', '-c', 'exec mcp-server "postgresql://u:\\$PGPASSWORD@localhost/mydb"'],
+    ['sh', '-c', `exec mcp-server "postgresql://u:\${PGPASSWORD:-${sentinel}}@localhost/mydb"`],
+    ['sh', '-c', `exec mcp-server "postgresql://u:$PGPASSWORD@localhost/mydb;API_KEY=${sentinel}"`],
+    ['sh', '-c', `exec mcp-server "postgresql://u:$PGPASSWORD@localhost/mydb?password=${sentinel}"`],
+    ['java', '-jar', 'mcp.jar', `--spring.datasource.password=${sentinel}`],
+    ['java', '-jar', 'mcp.jar', '--spring.datasource.password', sentinel],
+    ['java', '-jar', 'mcp.jar', `-Dspring.datasource.password=${sentinel}`],
+    ['mcp-server', `db.password=${sentinel}`],
+    ['mcp-server', `--github.token=${sentinel}`],
+    ['mcp-server', `--config.api_key=${sentinel}`],
+    ['mcp-server', `--app.secret=${sentinel}`],
+    ['mcp-server', `--auth.bearer=${sentinel}`],
+    ['mcp-server', `--app.api.key=${sentinel}`],
+    ['mcp-server', `config.session.id=${sentinel}`],
+  ];
+
+  smugglingCommands.forEach((command, idx) => {
+    const spec = {
+      version: 1,
+      id: `r17-smuggle-${idx}`,
+      layer: 'personal',
+      connection: { type: 'stdio', command },
+      clients: ['claude'],
+    };
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections: emptySelections() }),
+      /literal credentials/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+
+    const specPath = join(specDir, `r17-spec-${idx}.json`);
+    writeFileSync(specPath, `${JSON.stringify(spec, null, 2)}\n`);
+    const [cliCode, cliOut, cliErr] = runCli([
+      'add',
+      '--root',
+      root,
+      '--spec',
+      specPath,
+      '--selections-file',
+      selectionsPath,
+    ]);
+    assert.notEqual(cliCode, 0);
+    assert.match(cliErr, /literal credentials/);
+    assert.ok(!cliOut.includes(sentinel));
+    assert.ok(!cliErr.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+    assert.deepEqual(readdirSync(root), ['AGENTS.md']);
+  });
+
+  for (const [id, command] of [
+    [
+      'benign-pg-env-ref',
+      ['sh', '-c', 'exec npx -y @modelcontextprotocol/server-postgres "postgresql://u:$PGPASSWORD@localhost/mydb"'],
+    ],
+    [
+      'benign-pg-braced-query',
+      ['sh', '-c', 'exec npx -y @modelcontextprotocol/server-postgres "postgresql://u:${PGPASSWORD}@localhost:5432/mydb?sslmode=require&application_name=mcp"'],
+    ],
+    [
+      'benign-redis-env-ref',
+      ['sh', '-c', 'exec mcp-server --dsn="redis://:$REDIS_PASSWORD@localhost:6379/0"'],
+    ],
+    [
+      'benign-jdbc-env-ref',
+      ['sh', '-c', 'exec java -jar mcp.jar --jdbc-url="jdbc:postgresql://u:$PGPASSWORD@localhost/mydb"'],
+    ],
+    [
+      'benign-pg-no-pass',
+      ['npx', '-y', '@modelcontextprotocol/server-postgres', 'postgresql://postgres@localhost:5432/mydb?sslmode=require'],
+    ],
+    [
+      'benign-pg-dsn-no-pass',
+      ['sh', '-c', 'exec mcp-server --dsn="postgresql://postgres@localhost:5432/mydb?sslmode=require&application_name=mcp"'],
+    ],
+    [
+      'benign-ssh-file-sqlite',
+      ['mcp-server', 'ssh://git@github.com/owner/repo.git', 'file:///Users/dev/project/config.json', 'sqlite:///tmp/app.db'],
+    ],
+    [
+      'benign-dotted-env-refs',
+      ['sh', '-c', 'exec java -jar mcp.jar --spring.datasource.password="$DB_PASS" -Dspring.datasource.password="$DB_PASS" db.password="$DB_PASS"'],
+    ],
+    [
+      'benign-dotted-non-secret',
+      [
+        'java',
+        '-jar',
+        'mcp.jar',
+        '--server.ssl.key=/etc/tls.key',
+        '-Dserver.ssl.key=/etc/tls.key',
+        '-Dspring.profiles.active=dev',
+        '--spring.security.oauth2=enabled',
+        '--app.token-file=/etc/tok',
+        '--app.auth-mode=oauth',
+      ],
+    ],
+  ] as const) {
+    const built = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id,
+        layer: 'personal',
+        connection: { type: 'stdio', command },
+        clients: ['claude'],
+      },
+      selections: emptySelections(),
+    });
+    assert.equal(get(get(built.preview, 'service'), 'id'), id);
+  }
+});

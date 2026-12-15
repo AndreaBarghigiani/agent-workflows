@@ -200,7 +200,7 @@ const INLINE_HEADER_FLAG_RE = /^(?:-H[=:]?|--header[=:])(.+)$/;
 const GENERIC_ROUTE_PREFIX = /^(?:auth|session)$/i;
 const TOKEN_ROUTE_NEXT = /^(?:refresh|revoke|introspect|verify)$/i;
 
-function isCredentialFlagName(name: string): boolean {
+function isSimpleCredentialName(name: string): boolean {
   if (
     /^(?:[A-Za-z0-9_-]*[-_])?oauth2?$/i.test(name) ||
     /[a-z0-9]Oauth2?$/.test(name)
@@ -213,6 +213,16 @@ function isCredentialFlagName(name: string): boolean {
     STRICT_CAMEL_CREDENTIAL_KEY.test(name) ||
     COMPOUND_CREDENTIAL_NAME.test(name)
   );
+}
+
+function isCredentialFlagName(name: string): boolean {
+  if (isSimpleCredentialName(name)) return true;
+  if (!name.includes('.') || !/^[A-Za-z0-9_.-]+$/.test(name)) return false;
+  const parts = name.split('.').filter((part) => part.length > 0);
+  if (parts.length < 2) return false;
+  const last = parts[parts.length - 1];
+  if (isSimpleCredentialName(last)) return true;
+  return isSimpleCredentialName(`${parts[parts.length - 2]}-${last}`);
 }
 
 function decodeOneNestedPass(text: string): string | null {
@@ -398,18 +408,150 @@ function hasCredentialUrlParams(url: string): boolean {
   return pairs.some(([key, val]) => credentialParam(key, val));
 }
 
-function hasUrlCredentials(text: string): boolean {
-  const matches = text.match(/(?:https?|wss?):\/\/[^\s"'`<>]+/gi);
-  if (!matches) return false;
-  for (const candidate of matches) {
-    const report = endpointReport(candidate);
-    if (report?.userinfo_redacted) return true;
-    if (hasCredentialUrlHost(candidate)) return true;
-    if (hasCredentialUrlPath(candidate)) return true;
-    if (hasCredentialUrlParams(candidate)) return true;
-    if (hasDotPathSegments(candidate)) return true;
+function isExpandableTokenSlice(
+  token: ShellToken | undefined,
+  startOffset: number,
+  length: number,
+): boolean {
+  if (token === undefined) return true;
+  if (length <= 0) return false;
+  let pos = 0;
+  const endOffset = startOffset + length;
+  for (const segment of token.segments) {
+    const segEnd = pos + segment.text.length;
+    if (startOffset >= pos && endOffset <= segEnd) {
+      return segment.quote !== "'" && !segment.literalDollar;
+    }
+    pos = segEnd;
   }
   return false;
+}
+
+const SAFE_URL_TOKEN_PREFIX =
+  /^(?:--?[A-Za-z0-9_.-]+[=:](?:[A-Za-z][A-Za-z0-9+.-]*:)?|[A-Za-z_][A-Za-z0-9_.-]*=(?:[A-Za-z][A-Za-z0-9+.-]*:)?|[A-Za-z][A-Za-z0-9+.-]*:)?$/;
+
+function inspectUrlCredentials(
+  text: string,
+  allowEnvRefs = false,
+  token?: ShellToken,
+): 'refuse' | 'safe-env-ref' | 'none' {
+  const urlRe = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'`<>]+/g;
+  let match: RegExpExecArray | null;
+  let sawSafeEnvRef = false;
+  let singleSafeUrlSpan = false;
+  let matchCount = 0;
+
+  while ((match = urlRe.exec(text)) !== null) {
+    matchCount += 1;
+    const candidate = match[0];
+    const matchIndex = match.index;
+    const schemeEnd = candidate.indexOf('://');
+    const scheme = candidate.slice(0, schemeEnd).toLowerCase();
+
+    if (
+      scheme === 'http' ||
+      scheme === 'https' ||
+      scheme === 'ws' ||
+      scheme === 'wss'
+    ) {
+      const report = endpointReport(candidate);
+      if (report?.userinfo_redacted) return 'refuse';
+      if (hasCredentialUrlHost(candidate)) return 'refuse';
+      if (hasCredentialUrlPath(candidate)) return 'refuse';
+      if (hasCredentialUrlParams(candidate)) return 'refuse';
+      if (hasDotPathSegments(candidate)) return 'refuse';
+      continue;
+    }
+
+    if (hasCredentialUrlHost(candidate)) return 'refuse';
+    if (hasCredentialUrlParams(candidate)) return 'refuse';
+
+    const afterScheme = candidate.slice(schemeEnd + 3);
+    const authorityEnd = afterScheme.search(/[/?#]/);
+    const authority =
+      authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd);
+    const atIndex = authority.lastIndexOf('@');
+    if (atIndex < 0) continue;
+
+    const userinfo = authority.slice(0, atIndex);
+    const userinfoOffset = matchIndex + schemeEnd + 3;
+    const colonIndex = userinfo.indexOf(':');
+    if (colonIndex >= 0) {
+      const user = userinfo.slice(0, colonIndex);
+      const pass = userinfo.slice(colonIndex + 1);
+      if (
+        LITERAL_CREDENTIAL.test(user) ||
+        EMBEDDED_CREDENTIAL_TOKEN.test(user) ||
+        uriDecodedFully(user).includes(':')
+      ) {
+        return 'refuse';
+      }
+      if (user.includes('$')) {
+        if (
+          !(
+            allowEnvRefs &&
+            isEnvVarReference(user) &&
+            isExpandableTokenSlice(token, userinfoOffset, user.length)
+          )
+        ) {
+          return 'refuse';
+        }
+      }
+      if (pass.length > 0) {
+        if (
+          allowEnvRefs &&
+          isEnvVarReference(pass) &&
+          isExpandableTokenSlice(
+            token,
+            userinfoOffset + colonIndex + 1,
+            pass.length,
+          )
+        ) {
+          sawSafeEnvRef = true;
+          if (
+            matchIndex + candidate.length === text.length &&
+            SAFE_URL_TOKEN_PREFIX.test(text.slice(0, matchIndex)) &&
+            !/[\s;|()`"'<>]/.test(text)
+          ) {
+            singleSafeUrlSpan = true;
+          }
+        } else {
+          return 'refuse';
+        }
+      }
+    } else {
+      const decodedUser = uriDecodedFully(userinfo);
+      if (
+        decodedUser.includes(':') ||
+        LITERAL_CREDENTIAL.test(decodedUser) ||
+        EMBEDDED_CREDENTIAL_TOKEN.test(decodedUser) ||
+        /^[0-9a-f]{16,}$/i.test(decodedUser) ||
+        (decodedUser.length >= 24 && !/[.\s]/.test(decodedUser))
+      ) {
+        return 'refuse';
+      }
+      if (userinfo.includes('$')) {
+        if (
+          allowEnvRefs &&
+          isEnvVarReference(userinfo) &&
+          isExpandableTokenSlice(token, userinfoOffset, userinfo.length)
+        ) {
+          sawSafeEnvRef = true;
+        } else {
+          return 'refuse';
+        }
+      }
+    }
+  }
+
+  if (sawSafeEnvRef && singleSafeUrlSpan && matchCount === 1) {
+    return 'safe-env-ref';
+  }
+  return 'none';
+}
+
+function hasUrlCredentials(text: string, allowEnvRefs = false): boolean {
+  return inspectUrlCredentials(text, allowEnvRefs) === 'refuse';
 }
 
 const ENV_VAR_REF_RE =
@@ -483,10 +625,13 @@ function isEnvCredentialAssignment(text: string, allowEnvRefs: boolean): boolean
   if (eqIndex <= 0) return false;
   const envKey = text.slice(0, eqIndex);
   const val = text.slice(eqIndex + 1);
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) || val.length === 0) {
-    return false;
-  }
+  if (val.length === 0) return false;
+  const isPlainEnvKey = /^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey);
+  const isDottedKey =
+    !isPlainEnvKey && /^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+$/.test(envKey);
+  if (!isPlainEnvKey && !isDottedKey) return false;
   if (allowEnvRefs && isEnvVarReference(val)) return false;
+  if (isDottedKey) return isCredentialFlagName(envKey);
   return (
     ENV_CREDENTIAL.test(text) ||
     CREDENTIAL_PARAM_KEY.test(envKey) ||
@@ -892,7 +1037,7 @@ function validateShellScriptText(
   if (
     LITERAL_CREDENTIAL.test(script) ||
     EMBEDDED_CREDENTIAL_TOKEN.test(script) ||
-    hasUrlCredentials(script)
+    hasUrlCredentials(script, true)
   ) {
     refuse();
   }
@@ -971,7 +1116,7 @@ function validateCommandTokens(
           prefixLen === 1 &&
           arg[sepIndex] === '=' &&
           /^[A-Za-z]$/.test(arg[1]) &&
-          /^[A-Za-z_][A-Za-z0-9_]*$/.test(arg.slice(2, sepIndex)) &&
+          /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(arg.slice(2, sepIndex)) &&
           canAllowEnv &&
           isEnvVarReference(val);
         credentialInline =
@@ -989,7 +1134,7 @@ function validateCommandTokens(
           !credentialInline &&
           canAllowEnv &&
           val.length > 0 &&
-          /^[A-Za-z0-9_-]+$/.test(flagName) &&
+          /^[A-Za-z0-9_.-]+$/.test(flagName) &&
           (isCredentialFlagName(flagName) || verifiedSafeEnvAssign || gluedShortSafeEnvRef)
         ) {
           verifiedSafeEnvRefToken = true;
@@ -1017,7 +1162,7 @@ function validateCommandTokens(
       if (
         !credentialEnv &&
         canAllowEnv &&
-        /^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) &&
+        /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(envKey) &&
         isEnvVarReference(val)
       ) {
         verifiedSafeEnvRefToken = true;
@@ -1061,6 +1206,9 @@ function validateCommandTokens(
       nextHeaderOffset !== null &&
       singleExpandableValue(next, nextHeaderOffset) !== null;
 
+    const urlStatus = inspectUrlCredentials(arg, allowEnvRefs, token);
+    if (urlStatus === 'safe-env-ref') verifiedSafeEnvRefToken = true;
+
     if (
       credentialInline ||
       credentialFlag ||
@@ -1073,7 +1221,7 @@ function validateCommandTokens(
       credentialEnv ||
       LITERAL_CREDENTIAL.test(arg) ||
       EMBEDDED_CREDENTIAL_TOKEN.test(arg) ||
-      hasUrlCredentials(arg)
+      urlStatus === 'refuse'
     ) {
       refuse();
     }
@@ -1103,7 +1251,13 @@ function validateCommandTokens(
         for (const part of arg.split(',')) {
           if (part.length > 0) scanFallback(part, true);
         }
-      } else if (!/^(?:https?|wss?):\/\/[^\s;|&()`"'<>]+$/i.test(arg)) {
+      } else if (
+        !/^(?:https?|wss?):\/\/[^\s;|&()`"'<>]+$/i.test(arg) &&
+        !(
+          /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s;|&()`"'<>]+$/.test(arg) &&
+          !hasCredentialAssignment(arg)
+        )
+      ) {
         const valueOffset =
           arg.startsWith('-') && !/^--?$/.test(arg)
             ? sepIndex > (arg.startsWith('--') ? 2 : 1)
