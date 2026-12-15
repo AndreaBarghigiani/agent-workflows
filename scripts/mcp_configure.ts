@@ -154,7 +154,12 @@ import {
   buildT3Plan,
   verifyT3Recovery,
 } from './mcp_t3.ts';
-import { applyMcpAdd, buildMcpAdd, previewDigestForAdd } from './mcp_add.ts';
+import {
+  applyMcpAdd,
+  buildMcpAdd,
+  previewDigestForAdd,
+  withAddLocks,
+} from './mcp_add.ts';
 import { pyDecodeUtf8, readText } from './lib/pyio.ts';
 import {
   AttributeError,
@@ -9548,6 +9553,7 @@ function runMain(argv: string[]): number {
         root,
         spec: jsonFile(values['spec'] as string, 'add spec'),
         selections,
+        customSelectionsFile: values['selections_file'] !== undefined,
       });
       const previewDigest = previewDigestForAdd(root, selectionsPath, built);
       if (values['confirm'] !== true) {
@@ -9559,23 +9565,9 @@ function runMain(argv: string[]): number {
           'confirmation requires the digest of the reviewed preview; regenerate and review the diff before applying',
         );
       }
-      const apply = () => applyMcpAdd(built, { root, selectionsPath });
-      let outcome;
-      if (built.writesSelections) {
-        const lock = `${selectionsPath}.lock`;
-        mkdirSync(dirname(lock), { recursive: true });
-        mkdirSync(lock);
-        try {
-          if (jsonDumps(readSelections(selectionsPath)) !== jsonDumps(selections)) {
-            throw new ValueError('machine selections changed since preview; review a fresh diff before applying');
-          }
-          outcome = apply();
-        } finally {
-          rmdirSync(lock);
-        }
-      } else {
-        outcome = apply();
-      }
+      const outcome = withAddLocks(root, selectionsPath, () =>
+        applyMcpAdd(built, { root, selectionsPath }),
+      );
       process.stdout.write(`${jsonDumps(outcome)}\n`);
       return 0;
     }

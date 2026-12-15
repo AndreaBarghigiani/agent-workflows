@@ -25,14 +25,28 @@
  * are never installed and OAuth flows are never signed into.
  */
 import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import {
   accessSync,
   constants,
+  existsSync,
   lstatSync,
+  mkdirSync,
   readFileSync,
+  realpathSync,
+  rmdirSync,
   statSync,
 } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import * as mcpRequirements from './mcp_requirements.ts';
 import { jsonDiff } from './mcp_manifest_adoption.ts';
 import {
@@ -40,7 +54,7 @@ import {
   redactedEndpointUrl,
   redactCommandToken,
   SIMPLE_CLI_FLAG,
-} from './mcp_discover.ts';
+} from './lib/mcp_redaction.ts';
 import {
   assertOutsideCheckout,
   readSelections,
@@ -105,7 +119,9 @@ function toPlain(value: unknown): unknown {
 function onlyKeys(value: JsonObject, allowed: string[], where: string): void {
   const extra = Object.keys(value).filter((key) => !allowed.includes(key));
   if (extra.length) {
-    throw new ValueError(`${where}: unexpected field(s) ${extra.join(', ')}`);
+    throw new ValueError(
+      `${where}: unexpected field(s) present; allowed fields are ${allowed.join(', ')}`,
+    );
   }
 }
 
@@ -173,24 +189,47 @@ function authOf(value: unknown, where: string): PersonalRemoteAuth {
 }
 
 /**
- * A descriptive `local_config_ref` pointer: free-form text that must not be
- * an absolute or machine-specific path. The value is never echoed in errors
- * because owners sometimes paste a path by mistake.
+ * A descriptive `local_config_ref` pointer must not embed machine-specific
+ * location data: absolute or home paths anywhere, Windows paths, URL
+ * schemes, IP literals, host:port endpoints or private/local hostnames.
+ * Descriptive pointers such as
+ * `machine-local profile $XDG_CONFIG_HOME/agent-workflows/...` stay valid.
+ * The value is never echoed in errors because owners sometimes paste a
+ * path or endpoint by mistake.
  */
+const EMBEDDED_PATH = /(?:^|[\s("'=,:;])(?:\/[^\s/]|~(?:\/|$))/;
+const IPV4_LITERAL = /(?:^|[^0-9.])(?:\d{1,3}\.){3}\d{1,3}(?:[^0-9.]|$)/;
+const IPV6_LITERAL = /\[[^\]]*:[^\]]*\]/;
+const HOST_PORT =
+  /[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:\d{1,5}(?:\/|[\s)"'`,;]|$)/;
+const PRIVATE_HOST =
+  /\b(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))\b/i;
+
+function isSafeLocalConfigRef(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    VISIBLE_TEXT.test(value) &&
+    NO_CONTROLS.test(value) &&
+    !value.startsWith('/') &&
+    !value.startsWith('~') &&
+    !value.includes('\\') &&
+    !WINDOWS_DRIVE.test(value) &&
+    !EMBEDDED_PATH.test(value) &&
+    !value.includes('://') &&
+    !IPV4_LITERAL.test(value) &&
+    !IPV6_LITERAL.test(value) &&
+    !HOST_PORT.test(value) &&
+    !PRIVATE_HOST.test(value)
+  );
+}
+
 function localConfigRefOf(value: unknown, where: string): string {
-  const invalid =
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    !VISIBLE_TEXT.test(value) ||
-    !NO_CONTROLS.test(value) ||
-    value.startsWith('/') ||
-    value.startsWith('~') ||
-    value.includes('\\') ||
-    WINDOWS_DRIVE.test(value);
-  if (invalid) {
+  if (!isSafeLocalConfigRef(value)) {
     throw new ValueError(
       `${where} must be a non-empty machine-independent pointer, not an ` +
-        'absolute or machine-specific path; describe where the separately ' +
+        'absolute or machine-specific path, URL, IP literal, host:port ' +
+        'endpoint or private hostname; describe where the separately ' +
         'configured local connection details live instead',
     );
   }
@@ -223,9 +262,22 @@ function normalizedRepoPath(value: string): boolean {
   );
 }
 
-function isFile(path: string): boolean {
+/**
+ * `relPath` resolves to a regular file whose real path stays inside
+ * `root`: intra-repo symlinks (for example `.agents/skills/... ->
+ * .agent-workflows/...`) still resolve while a symlink escaping the
+ * checkout does not.
+ */
+function isContainedFile(root: string, relPath: string): boolean {
   try {
-    return statSync(path).isFile();
+    const canonRoot = realpathSync(resolve(root));
+    const full = join(canonRoot, ...relPath.split('/'));
+    if (!statSync(full).isFile()) return false;
+    const real = realpathSync(full);
+    const rel = relative(canonRoot, real);
+    return (
+      rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+    );
   } catch {
     return false;
   }
@@ -328,7 +380,7 @@ function personalClients(
     }
     for (const [name, args] of Object.entries(clientArgs)) {
       const client = clientOf(name, `${where}.client_args`);
-      if (out[client] === undefined) {
+      if (!Object.hasOwn(out, client)) {
         throw new ValueError(
           `${where}.client_args names ${client}, which is not a selected client`,
         );
@@ -385,7 +437,7 @@ export function parseAddSpec(input: unknown): AddSpec {
   requireKeys(spec, ['version', 'id', 'layer', 'connection'], where);
   if (spec.version !== ADD_VERSION) {
     throw new ValueError(
-      `${where}: unsupported version ${JSON.stringify(spec.version)}; this flow accepts version ${ADD_VERSION}`,
+      `${where}: unsupported version; this flow accepts version ${ADD_VERSION}`,
     );
   }
   if (typeof spec.id !== 'string' || !SERVICE_ID.test(spec.id)) {
@@ -788,13 +840,15 @@ export function resolveDefaultGuidance(
     ]),
   ];
   for (const client of orderedClients) {
-    const basename = CLIENT_GUIDANCE[client];
-    if (basename === undefined) continue;
-    candidates.push(`.agent-workflows/docs/${basename}`, `docs/${basename}`);
+    const name = Object.hasOwn(CLIENT_GUIDANCE, client)
+      ? CLIENT_GUIDANCE[client]
+      : undefined;
+    if (name === undefined) continue;
+    candidates.push(`.agent-workflows/docs/${name}`, `docs/${name}`);
   }
   candidates.push('README.md');
   for (const candidate of candidates) {
-    if (isFile(join(root, ...candidate.split('/')))) {
+    if (isContainedFile(root, candidate)) {
       return { guidance: [candidate], guidance_source: 'default' };
     }
   }
@@ -810,9 +864,9 @@ function resolveGuidance(
 ): { guidance: string[]; guidance_source: 'explicit' | 'default' } {
   if (spec.guidance !== undefined) {
     for (const entry of spec.guidance) {
-      if (!isFile(join(root, ...entry.split('/')))) {
+      if (!isContainedFile(root, entry)) {
         throw new ValueError(
-          `add spec.guidance ${JSON.stringify(entry)} does not resolve to an existing file in the checkout; create the document or fix the reference`,
+          `add spec.guidance ${JSON.stringify(entry)} does not resolve to an existing file inside the checkout; create the document or fix the reference`,
         );
       }
     }
@@ -923,23 +977,83 @@ export function redactSelections(selections: McpSelections): JsonObject {
   return out;
 }
 
+/**
+ * The shareable endpoint shape accepted in a manifest: bare https, public
+ * host, no credentials, query or fragment — the same contract
+ * `manifestRemoteUrl` enforces for newly added services.
+ */
+function manifestUrlSafe(url: string): boolean {
+  const report = endpointReport(url);
+  return (
+    report !== null &&
+    report.scheme === 'https' &&
+    !report.userinfo_redacted &&
+    !report.query_redacted &&
+    !report.fragment_redacted &&
+    MANIFEST_URL.test(url) &&
+    report.host_class === 'public'
+  );
+}
+
+/**
+ * A copy of a manifest document safe for preview output only. Any
+ * hand-authored existing service whose `url` or `local_config_ref` would
+ * fail today's validation is replaced by a redacted token so private
+ * endpoints never echo into previews, diffs or apply stdout. The document
+ * written to disk is never mutated.
+ */
+function redactManifestDocument(doc: JsonObject): JsonObject {
+  const services = (doc.services ?? []) as JsonObject[];
+  const redacted = services.map((service) => {
+    const copy = structuredClone(service) as JsonObject;
+    const connection = copy.connection;
+    if (!isObject(connection)) return copy;
+    if (
+      connection.type === 'remote' &&
+      typeof connection.url === 'string' &&
+      !manifestUrlSafe(connection.url)
+    ) {
+      connection.url =
+        redactedEndpointUrl(endpointReport(connection.url)) ?? '<redacted-url>';
+    }
+    if (
+      typeof connection.local_config_ref === 'string' &&
+      !isSafeLocalConfigRef(connection.local_config_ref)
+    ) {
+      connection.local_config_ref = '<redacted-local-config-ref>';
+    }
+    return copy;
+  });
+  return { ...doc, services: redacted };
+}
+
 const DISPATCHER = 'node .agent-workflows/bin/agent-workflows.ts mcp_configure';
 
-function nextSteps(clients: readonly string[]): string[] {
+function nextSteps(
+  clients: readonly string[],
+  options: { customSelectionsFile?: boolean; needsMachine?: boolean } = {},
+): string[] {
   const steps: string[] = [];
   const checkout = clients.filter((client) => client !== 't3');
+  const selectionsFlag = options.customSelectionsFile
+    ? ' --machine-selections SELECTIONS_JSON'
+    : '';
+  const machineFlag = options.needsMachine ? ' [--machine MACHINE_JSON]' : '';
   if (checkout.length) {
     steps.push(
-      `${DISPATCHER} check --root . --clients ${checkout.join(',')} --mapping MAPPING_JSON`,
-      `${DISPATCHER} plan --root . --clients ${checkout.join(',')} --mapping MAPPING_JSON --out PLAN_JSON`,
-      `${DISPATCHER} apply --plan PLAN_JSON --confirm`,
+      `${DISPATCHER} check --root . --clients ${checkout.join(',')} [--mapping MAPPING_JSON]${selectionsFlag}`,
+      `${DISPATCHER} plan --root . --clients ${checkout.join(',')} --mapping MAPPING_JSON${machineFlag} --out PLAN_JSON${selectionsFlag}`,
+      `${DISPATCHER} apply --plan PLAN_JSON${machineFlag} --confirm${selectionsFlag}`,
     );
   }
   if (clients.includes('t3')) {
+    const verifyNote = options.customSelectionsFile
+      ? '; pass --machine-selections SELECTIONS_JSON to the T3 apply/verify commands'
+      : '';
     steps.push(
-      `${DISPATCHER} check --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON`,
-      `${DISPATCHER} plan --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON --out PLAN_JSON`,
-      'apply the confirmed T3 plan through the agent-led workflow: t3-verify the baseline, run each remaining action through T3 tools, and re-verify after every write',
+      `${DISPATCHER} check --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON${selectionsFlag}`,
+      `${DISPATCHER} plan --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON --out PLAN_JSON${selectionsFlag}`,
+      `apply the confirmed T3 plan through the agent-led workflow: t3-verify the baseline, run each remaining action through T3 tools, and re-verify after every write${verifyNote}`,
     );
   }
   return steps;
@@ -963,6 +1077,7 @@ export function buildMcpAdd(options: {
   root: string;
   spec: unknown;
   selections: McpSelections;
+  customSelectionsFile?: boolean;
   env?: Record<string, string | undefined>;
   platform?: string;
 }): BuiltMcpAdd {
@@ -987,7 +1102,7 @@ export function buildMcpAdd(options: {
       `service id ${JSON.stringify(spec.id)} is already declared in the project manifest; choose a different id — no files written`,
     );
   }
-  if (selections.personal[spec.id] !== undefined) {
+  if (Object.hasOwn(selections.personal, spec.id)) {
     throw new ValueError(
       `service id ${JSON.stringify(spec.id)} is already present in the machine-local personal selections; choose a different id — no files written`,
     );
@@ -997,6 +1112,7 @@ export function buildMcpAdd(options: {
 
   let service: JsonObject;
   let stepClients: readonly string[];
+  let serviceEntry: JsonObject | undefined;
   let writeManifestDocument: JsonObject | null = null;
   let writeSelectionsDocument: McpSelections | null = null;
   if (spec.layer === 'project') {
@@ -1019,6 +1135,7 @@ export function buildMcpAdd(options: {
       { ...spec, connection },
       guidance,
     );
+    serviceEntry = entry;
     writeManifestDocument = {
       version: mcpRequirements.SUPPORTED_VERSION,
       services: [...existingServices, entry],
@@ -1065,13 +1182,35 @@ export function buildMcpAdd(options: {
   }
 
   const currentSelections = sortSelections(selections);
-  const manifestDiff = writeManifestDocument === null
-    ? []
-    : jsonDiff(current.document, writeManifestDocument);
+  // The diff only ever carries the new entry: existing manifest services
+  // are never echoed in `json_diff`.
+  const manifestDiff: JsonObject[] =
+    writeManifestDocument === null
+      ? []
+      : current.document === null
+        ? [
+            {
+              op: 'add',
+              path: '',
+              value: redactManifestDocument(writeManifestDocument),
+            },
+          ]
+        : [
+            {
+              op: 'add',
+              path: `/services/${existingServices.length}`,
+              value: serviceEntry as JsonObject,
+            },
+          ];
   const selectionsDiff = jsonDiff(
     redactSelections(currentSelections),
     redactSelections(writeSelectionsDocument ?? currentSelections),
   );
+  const needsMachine =
+    spec.layer === 'project' &&
+    normalized.manifestConnection !== undefined &&
+    (Object.hasOwn(normalized.manifestConnection, 'local_config_ref') ||
+      Object.hasOwn(normalized.manifestConnection, 'command_ref'));
   const preview: JsonObject = {
     kind: ADD_KIND,
     version: ADD_VERSION,
@@ -1082,7 +1221,12 @@ export function buildMcpAdd(options: {
       present: current.document !== null,
       create: current.document === null && writeManifestDocument !== null,
       before_digest: current.digest,
-      document: writeManifestDocument ?? current.document,
+      // Never echo the existing manifest: a personal add emits nothing and
+      // a project add emits only the redacted write document.
+      document:
+        writeManifestDocument === null
+          ? null
+          : redactManifestDocument(writeManifestDocument),
       json_diff: manifestDiff,
     },
     selections: {
@@ -1090,7 +1234,10 @@ export function buildMcpAdd(options: {
       redacted: true,
       json_diff: selectionsDiff,
     },
-    next_steps: nextSteps(stepClients),
+    next_steps: nextSteps(stepClients, {
+      customSelectionsFile: options.customSelectionsFile ?? false,
+      needsMachine,
+    }),
     notes: [
       'preview only: neither the project manifest nor the machine-local selections file is written without the recorded confirmation flag',
       'missing host applications are reported and are never installed by configure-mcp; OAuth flows are never signed into',
@@ -1130,6 +1277,70 @@ export function previewDigestForAdd(
 }
 
 /**
+ * Root-keyed lock path for project manifest writes, kept in the system temp
+ * area outside both the checkout and `--selections-file` directory so two
+ * confirmations with different `--selections-file` paths still serialize on
+ * the same repository manifest.
+ */
+export function manifestLockPath(root: string): string {
+  const resolvedRoot = resolve(root);
+  const canonRoot = existsSync(resolvedRoot)
+    ? realpathSync(resolvedRoot)
+    : resolvedRoot;
+  const baseTmp = existsSync(tmpdir()) ? realpathSync(tmpdir()) : tmpdir();
+  return join(
+    baseTmp,
+    'agent-workflows-mcp-locks',
+    `.mcp-manifest-${createHash('sha256').update(canonRoot).digest('hex').slice(0, 32)}.lock`,
+  );
+}
+
+/**
+ * Mutual exclusion over a `--confirm` run: both the manifest and the
+ * machine-local selections are locked before revalidation so a racing
+ * preview-confirm cannot interleave its own write. Lock directories live
+ * strictly outside the checkout — the `.agents/` tree is never touched.
+ */
+export function withAddLocks<T>(
+  root: string,
+  selectionsPath: string,
+  fn: () => T,
+): T {
+  assertOutsideCheckout(root, selectionsPath);
+  const resolvedSelections = resolve(selectionsPath);
+  const selectionsDir = dirname(resolvedSelections);
+  const manifestLock = manifestLockPath(root);
+  mkdirSync(selectionsDir, { recursive: true });
+  mkdirSync(dirname(manifestLock), { recursive: true });
+  const selectionsLock = join(
+    realpathSync(selectionsDir),
+    `${basename(resolvedSelections)}.lock`,
+  );
+  const locks = [selectionsLock, manifestLock];
+  const acquired: string[] = [];
+  try {
+    for (const lock of locks) {
+      try {
+        mkdirSync(lock);
+        acquired.push(lock);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new ValueError(
+            'another mcp_configure add or adoption confirmation is in progress; retry after reviewing a fresh preview — no files written',
+          );
+        }
+        throw error;
+      }
+    }
+    return fn();
+  } finally {
+    for (const lock of acquired.slice().reverse()) {
+      rmdirSync(lock);
+    }
+  }
+}
+
+/**
  * Write the reviewed add outcome. The caller must have shown the exact
  * redacted preview; both before-digests are re-verified before any write
  * and every file is written atomically.
@@ -1154,6 +1365,21 @@ export function applyMcpAdd(
   if (canonicalDigest(currentSelections) !== selectionsInfo.before_digest) {
     throw new ValueError('machine selections changed since preview; review a fresh diff before applying — no files written');
   }
+  const serviceId = (preview.service as JsonObject).id;
+  if (
+    typeof serviceId === 'string' &&
+    ((current.document?.services ?? []) as JsonObject[]).some(
+      (entry) => isObject(entry) && entry.id === serviceId,
+    )
+  ) {
+    throw new ValueError('service id is already declared in the project manifest since preview; choose a different id — no files written');
+  }
+  if (
+    typeof serviceId === 'string' &&
+    Object.hasOwn(currentSelections.personal, serviceId)
+  ) {
+    throw new ValueError('service id is already present in the machine-local personal selections since preview; choose a different id — no files written');
+  }
   const written: string[] = [];
   if (built.writesManifest && built.writeManifestDocument !== null) {
     const before = (current.document?.services ?? []) as JsonObject[];
@@ -1174,7 +1400,7 @@ export function applyMcpAdd(
       options.selectionsPath,
       validateSelections(built.writeSelectionsDocument),
     );
-    written.push(options.selectionsPath);
+    written.push('<machine-selections>');
   }
   return {
     kind: ADD_KIND,

@@ -48,14 +48,25 @@ import { OPENCODE_PROJECT_PATHS } from './lib/opencode_config.ts';
 import { pyJson } from './lib/pyjson.ts';
 import { pyJsonLoads } from './lib/pyloads.ts';
 import { readText } from './lib/pyio.ts';
-import { pyUrlsplit } from './lib/pyurl.ts';
 import { claudeProjectRecordRoot } from './lib/claude_worktree.ts';
 
 export const DISCOVERY_REPORT_KIND = 'mcp-discovery';
 export const DISCOVERY_REPORT_VERSION = 1;
 
-/** Simple CLI flags safe to name in redacted diagnostics. */
-export const SIMPLE_CLI_FLAG = /^--?[A-Za-z][A-Za-z0-9-]*$/;
+// Pure endpoint/command redaction helpers live in `lib/mcp_redaction.ts`;
+// re-export so existing importers keep working.
+import {
+  endpointReport,
+  type EndpointReport,
+} from './lib/mcp_redaction.ts';
+export {
+  endpointReport,
+  redactedEndpointScheme,
+  redactedEndpointUrl,
+  redactCommandToken,
+  SIMPLE_CLI_FLAG,
+} from './lib/mcp_redaction.ts';
+export type { EndpointReport } from './lib/mcp_redaction.ts';
 
 const CLIENT_ORDER = ['claude', 'codex', 'opencode', 'antigravity'] as const;
 const STANDARD_BIN_DIRS = new Set([
@@ -84,18 +95,6 @@ export interface DiscoverySource {
   section: string | null;
   inspection: 'ok' | 'unknown-inspection';
   diagnostics: string[];
-}
-
-export interface EndpointReport {
-  scheme: string | null;
-  host: string | null;
-  host_class: 'public' | 'private' | 'loopback' | 'link-local' | 'unknown';
-  port: number | null;
-  host_redacted: boolean;
-  userinfo_redacted: boolean;
-  path_redacted: boolean;
-  query_redacted: boolean;
-  fragment_redacted: boolean;
 }
 
 export interface CommandReport {
@@ -596,117 +595,6 @@ function inspectionOf(entry: InspectEntry): Inspection {
   return 'ok';
 }
 
-function ipv4Class(parts: number[]): 'private' | 'loopback' | 'link-local' | 'public' {
-  const [a, b] = parts;
-  if (a === 127) return 'loopback';
-  if (a === 0 || a === 10 || (a === 100 && b >= 64 && b <= 127) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
-    return 'private';
-  }
-  if (a === 169 && b === 254) return 'link-local';
-  return 'public';
-}
-
-function hostClass(hostname: string): EndpointReport['host_class'] {
-  const host = hostname.toLowerCase().replace(/\.$/, '');
-  if (host === 'localhost' || host.endsWith('.localhost')) return 'loopback';
-  const ipv4 = host.split('.');
-  if (
-    ipv4.length === 4 &&
-    ipv4.every((part) => /^[0-9]+$/.test(part) && Number(part) <= 255)
-  ) {
-    return ipv4Class(ipv4.map(Number));
-  }
-  if (host.includes(':')) {
-    if (host === '::1') return 'loopback';
-    if (host === '::') return 'private';
-    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
-    if (mapped) {
-      const high = Number.parseInt(mapped[1], 16);
-      const low = Number.parseInt(mapped[2], 16);
-      return ipv4Class([high >> 8, high & 255, low >> 8, low & 255]);
-    }
-    if (/^(fc|fd)[0-9a-f]/.test(host)) return 'private';
-    if (/^fe[89ab][0-9a-f]/.test(host)) return 'link-local';
-    return 'public';
-  }
-  if (!host.includes('.')) return 'private';
-  if (
-    host.endsWith('.local') ||
-    host.endsWith('.lan') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.home') ||
-    host.endsWith('.corp') ||
-    host.endsWith('.ts.net')
-  ) {
-    return 'private';
-  }
-  return 'public';
-}
-
-const DIAGNOSTIC_SCHEMES = new Set([
-  'http',
-  'https',
-  'ws',
-  'wss',
-  'ftp',
-  'ftps',
-  'sse',
-  'grpc',
-  'grpcs',
-]);
-
-/** Safe scheme token for diagnostics; schemeless host:port and unknown schemes redact. */
-export function redactedEndpointScheme(
-  endpoint: string,
-  scheme: string,
-): string {
-  const normalized = scheme.toLowerCase();
-  if (
-    normalized !== '' &&
-    DIAGNOSTIC_SCHEMES.has(normalized) &&
-    endpoint.toLowerCase().startsWith(`${normalized}://`)
-  ) {
-    return `'${normalized}'`;
-  }
-  return '<redacted>';
-}
-
-export function endpointReport(url: string | null): EndpointReport | null {
-  if (typeof url !== 'string' || url === '') return null;
-  try {
-    const parts = pyUrlsplit(url);
-    const hostname = parts.hostname;
-    const port = parts.port;
-    if (!parts.scheme || hostname === null || hostname === '') return null;
-    const normalized = new URL(url).hostname.replace(/^\[|\]$/g, '');
-    const classification = hostClass(normalized);
-    return {
-      scheme: ['http', 'https', 'ws', 'wss'].includes(parts.scheme) ? parts.scheme : null,
-      host: null,
-      host_class: classification,
-      port,
-      host_redacted: true,
-      userinfo_redacted: parts.username !== null || parts.password !== null,
-      path_redacted: parts.path !== '',
-      query_redacted: parts.query !== '' || url.includes('?'),
-      fragment_redacted: parts.fragment !== '' || url.includes('#'),
-    };
-  } catch {
-    return null;
-  }
-}
-
-/** Scheme + redacted or explicitly safe host rendering of an endpoint report. */
-export function redactedEndpointUrl(
-  endpoint: EndpointReport | null,
-): string | null {
-  if (endpoint === null) return null;
-  if (endpoint.scheme === null) return '<redacted-url>';
-  return `${endpoint.scheme}://${endpoint.host ?? '<redacted-host>'}${
-    endpoint.port === null ? '' : `:${endpoint.port}`
-  }`;
-}
-
 function redactExecutablePath(
   fullPath: string,
   command: string,
@@ -739,15 +627,6 @@ function executableAt(path: string): boolean {
   } catch {
     return false;
   }
-}
-
-const SAFE_EXECUTABLE_NAME =
-  /^(?:[A-Za-z_][A-Za-z0-9_+-]*|[0-9]+[A-Za-z_][A-Za-z0-9_+-]*)(?:\.(?:exe|cmd|bat|sh|py|js|mjs|cjs|ts|bin|\d+))?$/i;
-
-/** Redact one command executable token unless it is a simple bare name. */
-export function redactCommandToken(value: unknown): string | null {
-  if (typeof value !== 'string' || !value) return null;
-  return SAFE_EXECUTABLE_NAME.test(value) ? value : '<redacted-command>';
 }
 
 function commandReport(

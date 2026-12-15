@@ -302,3 +302,49 @@ test('selections output path inside a checkout is refused', () => {
     /outside every checkout/,
   );
 });
+
+test('symlinks and non-regular selections paths are refused on read and write', () => {
+  const base = temp();
+  const target = join(base, 'real.json');
+  writeFileSync(target, JSON.stringify(emptySelections()));
+  const link = join(base, 'link.json');
+  symlinkSync(target, link);
+  assert.throws(() => readSelections(link), /symbolic link/);
+  assert.throws(() => writeSelections(link, emptySelections()), /symbolic link/);
+  assert.equal(readFileSync(target, 'utf8'), JSON.stringify(emptySelections()));
+
+  const dangling = join(base, 'dangling.json');
+  symlinkSync(join(base, 'missing.json'), dangling);
+  assert.throws(() => readSelections(dangling), /symbolic link/);
+  assert.throws(() => writeSelections(dangling, emptySelections()), /symbolic link/);
+
+  const dir = join(base, 'dir.json');
+  mkdirSync(dir);
+  assert.throws(() => readSelections(dir), /regular file/);
+  assert.throws(() => writeSelections(dir, emptySelections()), /regular file/);
+});
+
+test('a selections symlink inside the checkout pointing outside is refused at the boundary', () => {
+  const root = join(temp(), 'project');
+  mkdirSync(root, { recursive: true });
+  const outside = join(temp(), 'outside.json');
+  const link = join(root, 'linked.json');
+  symlinkSync(outside, link);
+  assert.throws(() => assertOutsideCheckout(root, link), /outside every checkout|symbolic link/);
+  assertOutsideCheckout(root, join(temp(), 'plain-outside.json'));
+});
+
+test('selections boundary errors never echo the raw path', () => {
+  const root = join(temp(), 'project');
+  mkdirSync(root, { recursive: true });
+  const inside = join(root, 'inside-selections.json');
+  try {
+    assertOutsideCheckout(root, inside);
+    assert.fail('expected refusal');
+  } catch (error) {
+    const message = (error as Error).message;
+    assert.match(message, /outside every checkout/);
+    assert.ok(!message.includes(inside));
+    assert.ok(!message.includes(root));
+  }
+});

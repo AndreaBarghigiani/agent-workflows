@@ -7,25 +7,32 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  rmdirSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import * as mc from '../scripts/mcp_configure.ts';
 import {
   applyMcpAdd,
   buildMcpAdd,
+  manifestLockPath,
   previewDigestForAdd,
   redactSelections,
+  resolveDefaultGuidance,
+  withAddLocks,
 } from '../scripts/mcp_add.ts';
 import {
+  assertOutsideCheckout,
   emptySelections,
   readSelections,
   writeSelections,
@@ -625,7 +632,8 @@ test('preview writes zero files; confirm binds the exact digest', () => {
   assert.equal(okCode, 0, okOut);
   const outcome = pyJsonLoads(okOut);
   assert.equal(get(outcome, 'applied'), true);
-  assert.deepEqual(get(outcome, 'written'), [selectionsPath]);
+  assert.deepEqual(get(outcome, 'written'), ['<machine-selections>']);
+  assert.ok(!okOut.includes(selectionsPath));
   const written = readSelections(selectionsPath);
   assert.equal(get(written.personal['paper-remote'], 'type'), 'remote');
 });
@@ -835,7 +843,7 @@ test('spec schema, layer and field refusals', () => {
     [{ ...projectRemoteSpec(), version: 2 }, /unsupported version/],
     [{ ...projectRemoteSpec(), id: 'Docs-API' }, /id must match/],
     [{ ...projectRemoteSpec(), layer: 'both' }, /layer must be 'project' or 'personal'/],
-    [{ ...projectRemoteSpec(), extra: true }, /unexpected field\(s\) extra/],
+    [{ ...projectRemoteSpec(), extra: true }, /unexpected field\(s\) present/],
     [{ ...projectRemoteSpec(), purpose: '   ' }, /purpose must be non-empty visible text/],
     [{ ...personalRemoteSpec(), purpose: '  ' }, /purpose must be non-empty visible text/],
     [{ ...personalRemoteSpec(), required: true }, /valid only for a project-layer spec/],
@@ -881,7 +889,7 @@ test('spec schema, layer and field refusals', () => {
         ...personalRemoteSpec(),
         clients: { claude: { args: [], extra: 1 } },
       },
-      /unexpected field\(s\) extra/,
+      /unexpected field\(s\) present/,
     ],
     [{ ...projectRemoteSpec(), verification: { description: 'x', read_only: false } }, /read_only must be literally true/],
     [{ ...projectRemoteSpec(), credential_refs: ['lowercase'] }, /credential names only/],
@@ -1219,4 +1227,343 @@ test('redactSelections keeps declined and catalog entries verbatim', () => {
   assert.deepEqual(get(get(get(personal, 'tool'), 'clients'), 'claude'), {
     args: ['--safe-flag', '<redacted-arg>'],
   });
+});
+
+// --- Review findings regressions -------------------------------------------
+
+test('a selections symlink inside the checkout pointing outside is refused with zero writes', () => {
+  const root = makeRoot();
+  const realFile = join(temp(), 'real-selections.json');
+  writeFileSync(realFile, JSON.stringify(emptySelections()));
+  const link = join(root, 'linked-selections.json');
+  symlinkSync(realFile, link);
+  const specPath = specFile(root, personalRemoteSpec());
+  const [code, , err] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', link,
+  ]);
+  assert.equal(code, 1);
+  assert.match(err, /symbolic link|outside every checkout/);
+  assert.ok(!err.includes(link) && !err.includes(realFile));
+  assert.ok(lstatSync(link).isSymbolicLink());
+  assert.equal(readFileSync(realFile, 'utf8'), JSON.stringify(emptySelections()));
+});
+
+test('a dangling selections symlink is refused on boundary, read and write', () => {
+  const root = makeRoot();
+  const link = join(dirname(root), 'dangling.json');
+  symlinkSync(join(dirname(root), 'missing-target.json'), link);
+  throwsRefusal(() => assertOutsideCheckout(root, link), /symbolic link/);
+  throwsRefusal(() => readSelections(link), /symbolic link/);
+  throwsRefusal(() => writeSelections(link, emptySelections()), /symbolic link/);
+  assert.ok(lstatSync(link).isSymbolicLink());
+});
+
+test('local_config_ref refuses machine-specific values without echoing them', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const refSpec = (ref: unknown) =>
+    projectRemoteSpec({
+      connection: { type: 'remote', local_config_ref: ref },
+    });
+  const bad: Array<[string, string[]]> = [
+    ['server.home.lan:8443 endpoint', ['server.home.lan', '8443']],
+    ['endpoint at 10.0.0.8 in the lab', ['10.0.0.8']],
+    ['see https://internal.example/mcp for details', ['https://internal.example']],
+    ['profile on nas.ts.net profile', ['nas.ts.net']],
+    ['details under /opt/secrets/conn.toml', ['/opt/secrets']],
+    ['details under ~/Library/agent.toml', ['~/Library']],
+    ['[fe80::1]:443 endpoint', ['fe80::1']],
+    ['C:\\secrets\\conn.toml', ['C:\\secrets']],
+    ['/abs/path', ['/abs/path']],
+    ['~/path', ['~/path']],
+  ];
+  for (const [ref, sentinels] of bad) {
+    const error = throwsRefusal(() =>
+      buildMcpAdd({ root, spec: refSpec(ref), selections }),
+    );
+    for (const sentinel of sentinels) {
+      assert.ok(!error.message.includes(sentinel), `echoed ${sentinel}`);
+    }
+  }
+  // Descriptive machine-independent pointers stay valid.
+  const ok = buildMcpAdd({
+    root,
+    spec: refSpec(
+      'machine-local profile $XDG_CONFIG_HOME/agent-workflows/memory-connection.toml (endpoint and bearer-token env-var name)',
+    ),
+    selections,
+  });
+  assert.equal(ok.writesManifest, true);
+});
+
+test('an existing manifest entry with private values never leaks into previews, diffs or apply output', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const secretUrl = 'https://nas.tailnet-abc.ts.net:8443/secret/path';
+  const secretRef = 'details under /opt/secrets/conn.toml';
+  const sentinels = ['tailnet-abc', 'nas.tailnet', '/secret/path', '/opt/secrets'];
+  const manifestPath = join(root, '.agents', 'mcp-requirements.json');
+  mkdirSync(dirname(manifestPath), { recursive: true });
+  writeFileSync(manifestPath, JSON.stringify({
+    version: 1,
+    services: [
+      {
+        id: 'legacy-private',
+        purpose: 'legacy',
+        required: false,
+        workflows: ['*'],
+        guidance: ['AGENTS.md'],
+        connection: { type: 'remote', url: secretUrl },
+        verification: { description: 'x', read_only: true },
+      },
+      {
+        id: 'legacy-ref',
+        purpose: 'legacy ref',
+        required: false,
+        workflows: ['*'],
+        guidance: ['AGENTS.md'],
+        connection: { type: 'remote', local_config_ref: secretRef },
+        verification: { description: 'x', read_only: true },
+      },
+    ],
+  }, null, 2));
+
+  // Project preview: redacted document, diff carries only the new entry.
+  const specPath = specFile(root, projectRemoteSpec({ id: 'docs-api-two' }));
+  const [prevCode, prevOut, prevErr] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(prevCode, 0, prevErr);
+  const preview = pyJsonLoads(prevOut);
+  noLeak(preview, sentinels, 'project preview');
+  const manifestView = get(preview, 'manifest');
+  const diff = get(manifestView, 'json_diff') as Record<string, unknown>[];
+  assert.deepEqual(diff.map((op) => get(op, 'path')), ['/services/2']);
+
+  // Personal preview: existing manifest is never echoed at all.
+  const personalSpecPath = specFile(root, personalRemoteSpec());
+  const [pCode, pOut, pErr] = runCli([
+    'add', '--root', root, '--spec', personalSpecPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(pCode, 0, pErr);
+  const pPreview = pyJsonLoads(pOut);
+  assert.equal(get(get(pPreview, 'manifest'), 'document'), null);
+  assert.deepEqual(get(get(pPreview, 'manifest'), 'json_diff'), []);
+  noLeak(pPreview, sentinels, 'personal preview');
+
+  // Apply output stays clean and the on-disk entry is preserved verbatim.
+  const digest = get(preview, 'preview_digest') as string;
+  const [okCode, okOut] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', digest,
+  ]);
+  assert.equal(okCode, 0, okOut);
+  noLeak(pyJsonLoads(okOut), sentinels, 'apply outcome');
+  const doc = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+  const services = doc.services as Record<string, unknown>[];
+  assert.equal(services.length, 3);
+  assert.equal((services[0].connection as Record<string, unknown>).url, secretUrl);
+  assert.equal((services[1].connection as Record<string, unknown>).local_config_ref, secretRef);
+});
+
+test('a held add or manifest lock refuses the confirm cleanly and keeps the lock', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  writeSelections(selectionsPath, emptySelections());
+
+  // Selections lock held by "another" run: refused, preserved.
+  const selectionsLock = `${resolve(selectionsPath)}.lock`;
+  mkdirSync(selectionsLock);
+  throwsRefusal(
+    () => withAddLocks(root, selectionsPath, () => 'never'),
+    /another mcp_configure add or adoption confirmation is in progress/,
+  );
+  assert.ok(existsSync(selectionsLock));
+  rmdirSync(selectionsLock);
+
+  // Manifest lock held: refused, preserved — even across different --selections-file paths.
+  const manifestLock = manifestLockPath(root);
+  mkdirSync(dirname(manifestLock), { recursive: true });
+  mkdirSync(manifestLock);
+  const otherSelectionsPath = join(temp(), 'other-selections.json');
+  throwsRefusal(
+    () => withAddLocks(root, otherSelectionsPath, () => 'never'),
+    /in progress/,
+  );
+  assert.ok(existsSync(manifestLock));
+  rmdirSync(manifestLock);
+});
+
+test('a racing confirm holds the selections lock and refuses with zero writes', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specPath = specFile(root, personalRemoteSpec());
+  const [prevCode, prevOut] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(prevCode, 0);
+  const digest = get(pyJsonLoads(prevOut), 'preview_digest') as string;
+  const lock = `${resolve(selectionsPath)}.lock`;
+  mkdirSync(dirname(lock), { recursive: true });
+  mkdirSync(lock);
+  const [code, , err] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+    '--confirm', '--preview-digest', digest,
+  ]);
+  assert.equal(code, 1);
+  assert.match(err, /in progress/);
+  assert.ok(existsSync(lock));
+  assert.equal(existsSync(selectionsPath), false);
+  assert.equal(existsSync(join(root, '.agents', 'mcp-requirements.json')), false);
+  rmdirSync(lock);
+});
+
+test('a second add of the same service id after preview refuses with zero writes', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const selections = emptySelections();
+  const project = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'racy' }),
+    selections,
+  });
+  const personal = buildMcpAdd({
+    root,
+    spec: { ...personalRemoteSpec(), id: 'racy' },
+    selections,
+  });
+  applyMcpAdd(project, { root, selectionsPath });
+  throwsRefusal(
+    () => applyMcpAdd(personal, { root, selectionsPath }),
+    /manifest changed since preview|already declared/,
+  );
+  assert.equal(existsSync(selectionsPath), false);
+});
+
+test('unexpected field keys and invalid version values refuse without echoing sentinels', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const keyError = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: projectRemoteSpec({ 'api_key=SECRET-XYZ': 'value' }),
+        selections,
+      }),
+    /unexpected field\(s\) present/,
+  );
+  assert.ok(!keyError.message.includes('SECRET-XYZ'));
+  const versionError = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: { ...projectRemoteSpec(), version: 'SECRET-VERSION-9' },
+        selections,
+      }),
+    /unsupported version/,
+  );
+  assert.ok(!versionError.message.includes('SECRET-VERSION-9'));
+});
+
+test('a custom selections file carries the redacted --machine-selections flag into next_steps', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specPath = specFile(root, personalRemoteSpec({ clients: ['claude', 't3'] }));
+  const [code, out, err] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(code, 0, err);
+  const steps = get(pyJsonLoads(out), 'next_steps') as string[];
+  const flagged = steps.filter((step) =>
+    step.includes('--machine-selections SELECTIONS_JSON'),
+  );
+  assert.ok(flagged.length >= 5, JSON.stringify(steps));
+  assert.ok(steps.every((step) => !step.includes(selectionsPath)));
+
+  const built = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec(),
+    selections: emptySelections(),
+    customSelectionsFile: false,
+  });
+  const plainSteps = get(built.preview, 'next_steps') as string[];
+  assert.ok(plainSteps.every((step) => !step.includes('--machine-selections')));
+});
+
+test('a project service using command_ref or local_config_ref marks plan and apply with --machine', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const stdio = buildMcpAdd({
+    root,
+    spec: {
+      ...projectRemoteSpec({ id: 'lint-local' }),
+      connection: { type: 'stdio' },
+    },
+    selections,
+  });
+  const steps = get(stdio.preview, 'next_steps') as string[];
+  const check = steps.find((step) => step.includes(' check ')) as string;
+  const plan = steps.find((step) => step.includes(' plan ')) as string;
+  const apply = steps.find((step) => step.includes(' apply ')) as string;
+  assert.ok(!check.includes('MACHINE_JSON'));
+  assert.ok(plan.includes('[--machine MACHINE_JSON]'));
+  assert.ok(apply.includes('[--machine MACHINE_JSON]'));
+
+  const remote = buildMcpAdd({ root, spec: projectRemoteSpec(), selections });
+  const remoteSteps = get(remote.preview, 'next_steps') as string[];
+  assert.ok(remoteSteps.every((step) => !step.includes('MACHINE_JSON')));
+});
+
+test('service id constructor adds cleanly and refuses as a duplicate', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const spec = personalRemoteSpec({ id: 'constructor' });
+  const first = buildMcpAdd({ root, spec, selections: emptySelections() });
+  applyMcpAdd(first, { root, selectionsPath });
+  const written = readSelections(selectionsPath);
+  assert.equal(get(written.personal['constructor'], 'type'), 'remote');
+  throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec,
+        selections: readSelections(selectionsPath),
+      }),
+    /already present in the machine-local personal selections/,
+  );
+});
+
+test('guidance symlinks: intra-repo links resolve, checkout-escaping links are skipped or refused', () => {
+  const outsideDoc = join(temp(), 'outside-doc.md');
+  writeFileSync(outsideDoc, '# outside\n');
+  const root = makeRoot({ 'README.md': '# readme\n' });
+  mkdirSync(join(root, '.agent-workflows', 'docs'), { recursive: true });
+  writeFileSync(join(root, '.agent-workflows', 'docs', 'internal.md'), '# internal\n');
+  symlinkSync(outsideDoc, join(root, 'AGENTS.md'));
+  symlinkSync(
+    join('.agent-workflows', 'docs', 'internal.md'),
+    join(root, 'docs-internal.md'),
+  );
+
+  const resolved = resolveDefaultGuidance(root, 'docs-api', []);
+  assert.deepEqual(resolved.guidance, ['README.md']);
+
+  const built = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ guidance: ['docs-internal.md'] }),
+    selections: emptySelections(),
+  });
+  const service = get(built.preview, 'service') as Record<string, unknown>;
+  assert.deepEqual(service.guidance, ['docs-internal.md']);
+  assert.equal(service.guidance_source, 'explicit');
+
+  throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: projectRemoteSpec({ guidance: ['AGENTS.md'] }),
+        selections: emptySelections(),
+      }),
+    /inside the checkout/,
+  );
 });
