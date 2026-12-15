@@ -384,10 +384,11 @@ test('guidance resolves explicit paths, defaults in priority order and refuses g
   });
   assert.equal(get(get(explicitBuilt.preview, 'service'), 'guidance_source'), 'explicit');
   assert.deepEqual(get(get(explicitBuilt.preview, 'service'), 'guidance'), ['docs/guide.md']);
-  throwsRefusal(
+  const missingGuidanceError = throwsRefusal(
     () => buildMcpAdd({ root: explicit, spec: specFor('docs-api', ['docs/missing.md']), selections }),
-    /docs\/missing\.md.*does not resolve to an existing file/,
+    /guidance\[0\].*does not resolve to an existing file/,
   );
+  assert.ok(!missingGuidanceError.message.includes('docs/missing.md'));
 
   const integration = makeRoot({ 'docs/integrations/docs-api.md': 'doc\n' });
   const integrationBuilt = buildMcpAdd({ root: integration, spec: specFor(), selections });
@@ -2957,4 +2958,226 @@ test('manifest lock ignores TMPDIR across processes and stays outside checkout w
     lstatSync(join(root, '.agents', 'mcp-requirements.json')).isFile(),
     true,
   );
+});
+
+test('full-hostname JWTs and semicolon path matrix parameters refuse without echo', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'tool');
+  const root = makeRoot();
+  const selections = emptySelections();
+  const jwtHost = 'https://eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig.example.test/mcp';
+  const sentinels = ['eyJhbGciOiJIUzI1NiJ9', 'SEEKRET-999'];
+
+  for (const url of [
+    jwtHost,
+    'https://api.example.test/mcp;token=SEEKRET-999',
+    'https://api.example.test/mcp;v=1;apiKey=SEEKRET-999',
+  ]) {
+    const projErr = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+    );
+    const persErr = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+    );
+    const stdioErr = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'stdio-matrix',
+            layer: 'personal',
+            connection: { type: 'stdio', command: [exe, url] },
+            clients: ['claude'],
+          },
+          selections,
+        }),
+      /literal credentials/,
+    );
+    for (const s of sentinels) {
+      assert.ok(!projErr.message.includes(s));
+      assert.ok(!persErr.message.includes(s));
+      assert.ok(!stdioErr.message.includes(s));
+    }
+  }
+
+  // Benign matrix parameters stay allowed.
+  const okUrl = 'https://api.example.test/mcp;v=1;format=json';
+  const okProj = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ connection: { type: 'remote', url: okUrl } }),
+    selections,
+  });
+  assert.equal(get(get(get(okProj.preview, 'service'), 'connection'), 'url'), okUrl);
+});
+
+test('MCP_PASS in prose, token-shaped guidance, missing guidance path echo, and manifest guidance redaction', () => {
+  const root = makeRoot({
+    'docs/sk-secret123456.md': 'secret doc\n',
+    'AGENTS.md': 'rules\n',
+  });
+  const selections = emptySelections();
+
+  const purposeErr = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: projectRemoteSpec({ purpose: 'Uses MCP_PASS=SEEKRET-999 locally' }),
+        selections,
+      }),
+    /purpose must not contain/,
+  );
+  assert.ok(!purposeErr.message.includes('SEEKRET-999'));
+
+  const persPurposeErr = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: personalRemoteSpec({ purpose: 'Uses MCP_PASS=SEEKRET-999 locally' }),
+        selections,
+      }),
+    /purpose must not contain/,
+  );
+  assert.ok(!persPurposeErr.message.includes('SEEKRET-999'));
+
+  const tokenGuidanceErr = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: projectRemoteSpec({ guidance: ['docs/sk-secret123456.md'] }),
+        selections,
+      }),
+    /guidance\[0\] must be a normalized repo-relative path/,
+  );
+  assert.ok(!tokenGuidanceErr.message.includes('sk-secret123456'));
+
+  const missingGuidanceErr = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: projectRemoteSpec({ guidance: ['docs/private-note-xyz.md'] }),
+        selections,
+      }),
+    /guidance\[0\] does not resolve to an existing file/,
+  );
+  assert.ok(!missingGuidanceErr.message.includes('docs/private-note-xyz.md'));
+
+  // Legacy manifest with token-shaped guidance redacts in preview without changing disk write.
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  writeFileSync(
+    join(root, '.agents', 'mcp-requirements.json'),
+    `${JSON.stringify(
+      {
+        version: 1,
+        services: [
+          {
+            id: 'legacy-guidance',
+            purpose: 'Legacy docs service.',
+            required: false,
+            workflows: ['*'],
+            guidance: ['docs/sk-secret123456.md'],
+            connection: { type: 'remote', url: 'https://legacy.example.test/mcp' },
+            verification: { description: 'Read one doc.', read_only: true },
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const built = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'new-service' }),
+    selections,
+  });
+  noLeak(built.preview, ['sk-secret123456'], 'project preview');
+  const writeServices = get(built.writeManifestDocument, 'services') as Array<Record<string, unknown>>;
+  assert.deepEqual(writeServices[0].guidance, ['docs/sk-secret123456.md']);
+});
+
+test('literal %25 paths pass while 4x/5x nested encoded separators refuse', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'tool');
+  const root = makeRoot();
+  const selections = emptySelections();
+
+  for (const okUrl of [
+    'https://docs.example.test/100%25/mcp',
+    'https://docs.example.test/50%25-off/mcp',
+  ]) {
+    const proj = buildMcpAdd({
+      root,
+      spec: projectRemoteSpec({ connection: { type: 'remote', url: okUrl } }),
+      selections,
+    });
+    assert.equal(get(get(get(proj.preview, 'service'), 'connection'), 'url'), okUrl);
+    const pers = buildMcpAdd({
+      root,
+      spec: personalRemoteSpec({ connection: { type: 'remote', url: okUrl } }),
+      selections,
+    });
+    assert.equal(get(get(pers.preview, 'service'), 'id'), 'paper-remote');
+    const stdio = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id: 'stdio-pct',
+        layer: 'personal',
+        connection: { type: 'stdio', command: [exe, okUrl] },
+        clients: ['claude'],
+      },
+      selections,
+    });
+    assert.equal(get(get(stdio.preview, 'service'), 'id'), 'stdio-pct');
+  }
+
+  for (const badUrl of [
+    'https://api.example.test/mcp/%2525252f/x',
+    'https://api.example.test/mcp/%252525252f/x',
+    'https://api.example.test/mcp/%2525255c/x',
+  ]) {
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ connection: { type: 'remote', url: badUrl } }),
+          selections,
+        }),
+      /canonical path without/,
+    );
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: personalRemoteSpec({ connection: { type: 'remote', url: badUrl } }),
+          selections,
+        }),
+      /canonical path without/,
+    );
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'stdio-nested',
+            layer: 'personal',
+            connection: { type: 'stdio', command: [exe, badUrl] },
+            clients: ['claude'],
+          },
+          selections,
+        }),
+      /literal credentials/,
+    );
+  }
 });
