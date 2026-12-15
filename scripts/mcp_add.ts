@@ -163,7 +163,7 @@ const STRICT_CAMEL_CREDENTIAL_KEY =
 const CREDENTIAL_FLAG_NAME =
   /^(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|pass(?:word|wd|phrase)?|pwd|cookie|auth|authorization|bearer|credential|credentials|private[-_]?key|pat|jwt)$/i;
 const COMPOUND_CREDENTIAL_NAME =
-  /^[A-Za-z0-9_-]*(?:token|apikey|secret|password|passwd|passphrase|authorization|bearer|credential|credentials)$/i;
+  /^[A-Za-z0-9_-]*(?:token|api[-_]?key|secret|password|passwd|passphrase|authorization|bearer|credential|credentials)$/i;
 const ENV_CREDENTIAL =
   /^(?:(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD|WD|PHRASE)?|COOKIE|(?<![Oo])AUTH(?:ORIZATION)?|BEARER|CREDENTIAL|PRIVATE_?KEY|SESSION_?ID)|(?:[A-Za-z_][A-Za-z0-9_]*_)?(?:PAT|JWT|PWD))=.+/i;
 const ENV_REF_IN_BEARER =
@@ -430,7 +430,12 @@ function isEnvRefCookieList(value: string): boolean {
     parts.length > 0 &&
     parts.every((part) => {
       const eq = part.indexOf('=');
-      return eq > 0 && isEnvVarReference(part.slice(eq + 1).trim());
+      if (eq <= 0) return false;
+      const name = part.slice(0, eq).trim();
+      return (
+        /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(name) &&
+        isEnvVarReference(part.slice(eq + 1).trim())
+      );
     })
   );
 }
@@ -900,9 +905,10 @@ function validateShellScriptText(
  * placeholders unless wrapped in an actual shell that expands them.
  *
  * Tokens not recognized as a shell `-c`/`eval` script that still carry
- * whitespace or shell metacharacters undergo a refuse-only fallback scan with
- * `allowEnvRefs = false` so unrecognized launchers (`uv`, `npx`, `docker`,
- * `xargs`, `ssh`) can never smuggle literal credentials past preview.
+ * whitespace, shell metacharacters, or `=`/`:` right-hand values undergo a
+ * refuse-only fallback scan with `allowEnvRefs = false` so unrecognized
+ * launchers (`uv`, `npx`, `docker`, `xargs`, `ssh`) or `--args=...` /
+ * `VAR=...` smuggling can never persist literal credentials past preview.
  */
 function validateCommandTokens(
   tokens: readonly ShellToken[],
@@ -953,7 +959,19 @@ function validateCommandTokens(
           ((isCredentialFlagName(flagName) &&
             !(canAllowEnv && isEnvRefFlagValue(flagName, val))) ||
             isEnvCredentialAssignment(val, canAllowEnv));
-        if (!credentialInline && canAllowEnv && val.length > 0 && isCredentialFlagName(flagName)) {
+        const valEq = val.indexOf('=');
+        const verifiedSafeEnvAssign =
+          canAllowEnv &&
+          valEq > 0 &&
+          /^[A-Za-z_][A-Za-z0-9_]*$/.test(val.slice(0, valEq)) &&
+          isEnvVarReference(val.slice(valEq + 1));
+        if (
+          !credentialInline &&
+          canAllowEnv &&
+          val.length > 0 &&
+          /^[A-Za-z0-9_-]+$/.test(flagName) &&
+          (isCredentialFlagName(flagName) || verifiedSafeEnvAssign)
+        ) {
           verifiedSafeEnvRefToken = true;
         }
       } else if (isCredentialFlagName(arg.slice(prefixLen))) {
@@ -968,10 +986,19 @@ function validateCommandTokens(
           !(canAllowNextEnv && isEnvRefFlagValue(flagName, next.text));
       }
     } else if (eqIndex > 0) {
+      const envKey = arg.slice(0, eqIndex);
+      const val = arg.slice(eqIndex + 1);
       const singleVal = allowEnvRefs ? singleExpandableValue(token, eqIndex + 1) : null;
-      const canAllowEnv = singleVal !== null && singleVal === arg.slice(eqIndex + 1);
+      const canAllowEnv = singleVal !== null && singleVal === val;
       credentialEnv = isEnvCredentialAssignment(arg, canAllowEnv);
-      if (!credentialEnv && canAllowEnv) verifiedSafeEnvRefToken = true;
+      if (
+        !credentialEnv &&
+        canAllowEnv &&
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) &&
+        isEnvVarReference(val)
+      ) {
+        verifiedSafeEnvRefToken = true;
+      }
     }
 
     const inlineHeader = INLINE_HEADER_FLAG_RE.exec(arg);
@@ -1028,17 +1055,44 @@ function validateCommandTokens(
       refuse();
     }
 
-    if (depth < 3 && !verifiedSafeEnvRefToken && /[\s;|&()`"']/.test(arg)) {
-      const fallbackCommands = splitShellCommands(arg);
-      const changed =
-        fallbackCommands.length > 1 ||
-        (fallbackCommands.length === 1 &&
-          (fallbackCommands[0].length > 1 ||
-            (fallbackCommands[0].length === 1 &&
-              fallbackCommands[0][0].text !== arg)));
-      if (changed) {
+    if (depth < 4 && !verifiedSafeEnvRefToken) {
+      const scanFallback = (text: string, allowUnchanged: boolean): void => {
+        const fallbackCommands = splitShellCommands(text);
+        const changed =
+          allowUnchanged ||
+          fallbackCommands.length > 1 ||
+          (fallbackCommands.length === 1 &&
+            (fallbackCommands[0].length > 1 ||
+              (fallbackCommands[0].length === 1 &&
+                fallbackCommands[0][0].text !== text)));
+        if (!changed) return;
         for (const cmd of fallbackCommands) {
           validateCommandTokens(cmd, where, false, depth + 1);
+        }
+      };
+
+      if (/[\s;|&()`"']/.test(arg)) {
+        scanFallback(arg, false);
+      }
+
+      const valueOffset =
+        arg.startsWith('-') && !/^--?$/.test(arg)
+          ? sepIndex > (arg.startsWith('--') ? 2 : 1)
+            ? sepIndex + 1
+            : -1
+          : eqIndex > 0
+            ? eqIndex + 1
+            : -1;
+      if (valueOffset > 0) {
+        const rhs = arg.slice(valueOffset);
+        if (
+          rhs.length > 0 &&
+          (/[\s;|&()`"']/.test(rhs) ||
+            rhs.startsWith('-') ||
+            rhs.includes('=') ||
+            rhs.includes(':'))
+        ) {
+          scanFallback(rhs, true);
         }
       }
     }

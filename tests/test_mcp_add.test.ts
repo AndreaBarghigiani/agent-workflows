@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   rmdirSync,
@@ -4401,6 +4402,92 @@ test('ANSI-C quotes, locale quotes, and concatenated env-ref literals refuse whi
     ['ok-pw-eq', ['sh', '-c', 'exec mcp-server --password="$MCP_PASSWORD"']],
     ['ok-env', ['sh', '-c', 'MCP_PASS="$MY_SECRET" exec mcp-server']],
     ['ok-cookie', ['sh', '-c', 'exec mcp-server -H "Cookie: session=$MY_SESSION"']],
+  ] as const) {
+    const built = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id,
+        layer: 'personal',
+        connection: { type: 'stdio', command },
+        clients: ['claude'],
+      },
+      selections: emptySelections(),
+    });
+    assert.equal(get(get(built.preview, 'service'), 'id'), id);
+  }
+});
+
+test('trailing =/: values, non-env-ref shell assignments, and nested scripts refuse literal credentials without echo', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specDir = temp();
+  const sentinel = 'SEEKRET999';
+
+  const smugglingCommands: string[][] = [
+    ['mcp-server', `--args=--token ${sentinel}`],
+    ['env', `SERVER_OPTS=--api-key ${sentinel}`, 'mcp-server'],
+    ['sh', '-c', `SERVER_OPTS="--token ${sentinel}" exec mcp-server`],
+    ['sh', '-c', `X="--token ${sentinel}"; exec mcp-server $X`],
+    ['sh', '-c', `exec mcp-server --args="--token ${sentinel}"`],
+    ['sh', '-c', `CMD="sh -c 'mcp-server --token ${sentinel}'"; exec mcp-server`],
+    ['mcp-server', `--args=--token=${sentinel}`],
+    ['env', `SERVER_OPTS=--api-key=${sentinel}`, 'mcp-server'],
+    ['env', `WRAPPER=API_KEY=${sentinel}`, 'mcp-server'],
+    ['mcp-server', `--extra=X-Api-Key:${sentinel}`],
+    ['sh', '-c', `exec mcp-server "foo --token ${sentinel} X=$MY_VAR"`],
+    ['sh', '-c', `exec mcp-server "--token ${sentinel} myToken=$MY_TOKEN"`],
+    ['sh', '-c', `exec mcp-server --header="Cookie: --token ${sentinel} x=$MY_VAR"`],
+    ['mcp-server', `-eAPI_KEY=${sentinel}`],
+  ];
+
+  smugglingCommands.forEach((command, idx) => {
+    const spec = {
+      version: 1,
+      id: `eq-smuggle-${idx}`,
+      layer: 'personal',
+      connection: { type: 'stdio', command },
+      clients: ['claude'],
+    };
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections: emptySelections() }),
+      /literal credentials/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+
+    const specPath = join(specDir, `spec-${idx}.json`);
+    writeFileSync(specPath, `${JSON.stringify(spec, null, 2)}\n`);
+    const [cliCode, cliOut, cliErr] = runCli([
+      'add',
+      '--root',
+      root,
+      '--spec',
+      specPath,
+      '--selections-file',
+      selectionsPath,
+    ]);
+    assert.notEqual(cliCode, 0);
+    assert.match(cliErr, /literal credentials/);
+    assert.ok(!cliOut.includes(sentinel));
+    assert.ok(!cliErr.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+    assert.deepEqual(readdirSync(root), ['AGENTS.md']);
+  });
+
+  for (const [id, command] of [
+    [
+      'benign-shell-path-and-flags',
+      ['sh', '-c', 'export PATH="$HOME/bin:$PATH"; exec mcp-server --profile=dev-local --flag=--oauth'],
+    ],
+    [
+      'benign-multi-eq-and-url',
+      [
+        'mcp-server',
+        '--filter=type=issue,state=open,org=foo,repo=bar,sort=updated',
+        '--url=https://api.example.com/v1?mode=read&limit=10',
+      ],
+    ],
+    ['benign-docker-env-flag', ['sh', '-c', 'exec docker run --env=API_KEY=$MY_KEY img']],
   ] as const) {
     const built = buildMcpAdd({
       root,
