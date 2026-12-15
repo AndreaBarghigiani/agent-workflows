@@ -4326,3 +4326,93 @@ test('next_steps include --selections in native and T3 plan commands and scope p
     ['lint'],
   );
 });
+
+test('unrecognized launchers and eval refuse literal credentials without echo', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const sentinel = 'SEEKRET999';
+
+  for (const command of [
+    ['uv', 'run', 'sh', '-c', `mcp-server --token ${sentinel}`],
+    ['npx', '-y', '-c', `mcp-server --token ${sentinel}`],
+    ['docker', 'run', '--rm', 'img', 'sh', '-c', `mcp-server --token ${sentinel}`],
+    ['sh', '-c', `eval "mcp-server --token ${sentinel}"`],
+    ['sh', '-c', `eval mcp-server --token ${sentinel}`],
+    ['xargs', '-I{}', 'sh', '-c', `mcp-server --token ${sentinel}`],
+    ['ssh', 'host', `mcp-server --token ${sentinel}`],
+    ['mcp-server', '--args', `--token ${sentinel}`],
+  ]) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'wrapper-secret-mcp',
+            layer: 'personal',
+            connection: { type: 'stdio', command },
+            clients: ['claude'],
+          },
+          selections: emptySelections(),
+        }),
+      /literal credentials/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+  }
+});
+
+test('ANSI-C quotes, locale quotes, and concatenated env-ref literals refuse while unconcatenated env refs pass', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const sentinel = 'SEEKRET999';
+
+  for (const command of [
+    ['sh', '-c', `exec mcp-server --password $'${sentinel}'`],
+    ['bash', '-c', `exec mcp-server --password $"${sentinel}"`],
+    ['sh', '-c', `exec mcp-server --token "$MCP_PASSWORD"${sentinel}`],
+    ['sh', '-c', `exec mcp-server --token $MCP_PASSWORD'${sentinel}'`],
+    ['sh', '-c', `exec mcp-server --token="$MCP_PASSWORD"${sentinel}`],
+    ['sh', '-c', `MCP_PASS="$MY_SECRET"${sentinel} exec mcp-server`],
+    ['sh', '-c', `exec mcp-server -H "Cookie: session=$MY_SESSION"${sentinel}`],
+  ]) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'concat-secret-mcp',
+            layer: 'personal',
+            connection: { type: 'stdio', command },
+            clients: ['claude'],
+          },
+          selections: emptySelections(),
+        }),
+      /literal credentials/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+  }
+
+  for (const [id, command] of [
+    ['ok-pw', ['sh', '-c', 'exec mcp-server --password "$MCP_PASSWORD"']],
+    ['ok-pw-braces', ['sh', '-c', 'exec mcp-server --password "${MCP_PASSWORD}"']],
+    ['ok-pw-eq', ['sh', '-c', 'exec mcp-server --password="$MCP_PASSWORD"']],
+    ['ok-env', ['sh', '-c', 'MCP_PASS="$MY_SECRET" exec mcp-server']],
+    ['ok-cookie', ['sh', '-c', 'exec mcp-server -H "Cookie: session=$MY_SESSION"']],
+  ] as const) {
+    const built = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id,
+        layer: 'personal',
+        connection: { type: 'stdio', command },
+        clients: ['claude'],
+      },
+      selections: emptySelections(),
+    });
+    assert.equal(get(get(built.preview, 'service'), 'id'), id);
+  }
+});

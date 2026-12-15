@@ -447,6 +447,11 @@ function isEnvRefHeaderValue(headerName: string, rawValue: string): boolean {
   return false;
 }
 
+function headerRawValueOffset(fullToken: string, headerText: string): number | null {
+  const match = CREDENTIAL_HEADER_RE.exec(headerText);
+  return match === null ? null : fullToken.length - match[2].length;
+}
+
 function isLiteralCredentialHeader(
   headerText: string,
   requireNonEmptyValue: boolean,
@@ -480,9 +485,15 @@ function isEnvCredentialAssignment(text: string, allowEnvRefs: boolean): boolean
   );
 }
 
+interface ShellSegment {
+  text: string;
+  quote: '' | "'" | '"';
+  literalDollar: boolean;
+}
+
 interface ShellToken {
   text: string;
-  literalDollar: boolean;
+  segments: ShellSegment[];
 }
 
 const TRANSPARENT_LAUNCHERS = new Set([
@@ -516,25 +527,69 @@ function commandBasename(token: string): string {
 }
 
 /**
+ * Extract an expandable value substring starting at `valueStartOffset` ONLY
+ * when it spans a single unconcatenated double-quoted or unquoted segment
+ * with no literal `$` prefix/escape. Adjoining segments such as
+ * `"$MCP_PASSWORD"SEEKRET999`, `$MCP_PASSWORD'SEEKRET999'`, `$'SEEKRET'`, or
+ * `$"SEEKRET"` return `null` so env-ref exemptions never apply.
+ */
+function singleExpandableValue(
+  token: ShellToken,
+  valueStartOffset: number,
+): string | null {
+  let offset = valueStartOffset;
+  const valSegments: ShellSegment[] = [];
+  for (const segment of token.segments) {
+    if (offset >= segment.text.length) {
+      offset -= segment.text.length;
+      continue;
+    }
+    const sliced = offset > 0 ? segment.text.slice(offset) : segment.text;
+    offset = 0;
+    if (sliced.length > 0) {
+      valSegments.push({ ...segment, text: sliced });
+    }
+  }
+  if (valSegments.length !== 1) return null;
+  const [only] = valSegments;
+  if (only.quote === "'" || only.literalDollar) return null;
+  return only.text;
+}
+
+/**
  * Split one shell script string into unquoted pipeline/command lists of
- * shell words while preserving quoted values as complete indivisible tokens.
- * Tracks single-quoted or backslash-escaped `$` so callers never mistake an
- * unexpanded literal `'$VAR'` or `'\$VAR'` for an environment expansion.
+ * shell words while preserving quote-segment boundaries intact. Marks
+ * single-quoted `$`, backslash-escaped `\$`, and ANSI-C/locale `$'...'` /
+ * `$"..."` prefixes as `literalDollar` so unexpanded literals are never
+ * mistaken for environment expansions.
  */
 function splitShellCommands(script: string): ShellToken[][] {
   const commands: ShellToken[][] = [];
   let tokens: ShellToken[] = [];
-  let current = '';
-  let hasToken = false;
-  let literalDollar = false;
+  let segments: ShellSegment[] = [];
+  let segText = '';
+  let segLiteralDollar = false;
   let quote: '' | "'" | '"' = '';
+  let hasToken = false;
 
+  const flushSegment = (): void => {
+    if (segText.length === 0) {
+      segLiteralDollar = false;
+      return;
+    }
+    segments.push({ text: segText, quote, literalDollar: segLiteralDollar });
+    segText = '';
+    segLiteralDollar = false;
+  };
   const flushToken = (): void => {
+    flushSegment();
     if (!hasToken) return;
-    tokens.push({ text: current, literalDollar });
-    current = '';
+    tokens.push({
+      text: segments.map((segment) => segment.text).join(''),
+      segments,
+    });
+    segments = [];
     hasToken = false;
-    literalDollar = false;
   };
   const flushCommand = (): void => {
     flushToken();
@@ -548,37 +603,41 @@ function splitShellCommands(script: string): ShellToken[][] {
     const ch = script[index];
     if (quote === "'") {
       if (ch === "'") {
+        flushSegment();
         quote = '';
       } else {
-        if (ch === '$') literalDollar = true;
-        current += ch;
+        if (ch === '$') segLiteralDollar = true;
+        segText += ch;
       }
       continue;
     }
     if (quote === '"') {
       if (ch === '"') {
+        flushSegment();
         quote = '';
       } else if (
         ch === '\\' &&
         index + 1 < script.length &&
         (script[index + 1] === '"' || script[index + 1] === '\\')
       ) {
-        current += script[index + 1];
+        segText += script[index + 1];
         index += 1;
       } else {
-        current += ch;
+        segText += ch;
       }
       continue;
     }
     if (ch === "'" || ch === '"') {
+      if (segText.endsWith('$')) segLiteralDollar = true;
+      flushSegment();
       quote = ch;
       hasToken = true;
       continue;
     }
     if (ch === '\\' && index + 1 < script.length) {
       const nextChar = script[index + 1];
-      if (nextChar === '$') literalDollar = true;
-      current += nextChar;
+      if (nextChar === '$') segLiteralDollar = true;
+      segText += nextChar;
       hasToken = true;
       index += 1;
       continue;
@@ -591,7 +650,7 @@ function splitShellCommands(script: string): ShellToken[][] {
       flushToken();
       continue;
     }
-    current += ch;
+    segText += ch;
     hasToken = true;
   }
   flushCommand();
@@ -599,16 +658,18 @@ function splitShellCommands(script: string): ShellToken[][] {
 }
 
 /**
- * Identify shell `-c` / `--command` / `/c` / `-EncodedCommand` script
+ * Identify shell `-c` / `--command` / `eval` / `/c` / `-EncodedCommand` script
  * arguments in a single command vector after resolving leading `KEY=VAL`
  * assignments and transparent launchers (`env`, `exec`, `command`, etc.).
  */
 function shellScriptArgs(tokens: readonly ShellToken[]): {
   scriptIndexes: Set<number>;
+  skipIndexes: Set<number>;
   inlineScripts: string[];
   opaqueError: string | null;
 } {
   const scriptIndexes = new Set<number>();
+  const skipIndexes = new Set<number>();
   const inlineScripts: string[] = [];
   let index = 0;
 
@@ -708,7 +769,7 @@ function shellScriptArgs(tokens: readonly ShellToken[]): {
   }
 
   if (index >= tokens.length) {
-    return { scriptIndexes, inlineScripts, opaqueError: null };
+    return { scriptIndexes, skipIndexes, inlineScripts, opaqueError: null };
   }
 
   let shellName = commandBasename(tokens[index].text);
@@ -747,20 +808,28 @@ function shellScriptArgs(tokens: readonly ShellToken[]): {
       if (sawCommandFlag) scriptIndexes.add(j);
       break;
     }
+  } else if (shellName === 'eval') {
+    let start = index + 1;
+    if (start < tokens.length && tokens[start].text === '--') start += 1;
+    const parts = tokens.slice(start).map((token) => token.text);
+    if (parts.length > 0) {
+      inlineScripts.push(parts.join(' '));
+      for (let k = start; k < tokens.length; k += 1) skipIndexes.add(k);
+    }
   } else if (shellName === 'cmd') {
     for (let j = index + 1; j < tokens.length; j += 1) {
       const arg = tokens[j].text.toLowerCase();
       if (arg === '/c' || arg === '/k') {
-        for (let k = j + 1; k < tokens.length; k += 1) {
-          scriptIndexes.add(k);
-        }
         if (j + 2 < tokens.length) {
+          for (let k = j + 1; k < tokens.length; k += 1) skipIndexes.add(k);
           inlineScripts.push(
             tokens
               .slice(j + 1)
               .map((token) => token.text)
               .join(' '),
           );
+        } else if (j + 1 < tokens.length) {
+          scriptIndexes.add(j + 1);
         }
         break;
       }
@@ -782,6 +851,7 @@ function shellScriptArgs(tokens: readonly ShellToken[]): {
         ) {
           return {
             scriptIndexes,
+            skipIndexes,
             inlineScripts,
             opaqueError: 'opaque encoded shell command is not valid base64',
           };
@@ -790,6 +860,7 @@ function shellScriptArgs(tokens: readonly ShellToken[]): {
         if (!NO_CONTROLS.test(decoded.replace(/[\r\n\t]/g, '')) || decoded.length === 0) {
           return {
             scriptIndexes,
+            skipIndexes,
             inlineScripts,
             opaqueError: 'opaque encoded shell command could not be inspected',
           };
@@ -800,7 +871,7 @@ function shellScriptArgs(tokens: readonly ShellToken[]): {
     }
   }
 
-  return { scriptIndexes, inlineScripts, opaqueError: null };
+  return { scriptIndexes, skipIndexes, inlineScripts, opaqueError: null };
 }
 
 function validateShellScriptText(
@@ -827,6 +898,11 @@ function validateShellScriptText(
  * tokens, keys, secrets, URL credentials and credential headers must never
  * persist in machine-local selections. Direct argv tokens never accept `$VAR`
  * placeholders unless wrapped in an actual shell that expands them.
+ *
+ * Tokens not recognized as a shell `-c`/`eval` script that still carry
+ * whitespace or shell metacharacters undergo a refuse-only fallback scan with
+ * `allowEnvRefs = false` so unrecognized launchers (`uv`, `npx`, `docker`,
+ * `xargs`, `ssh`) can never smuggle literal credentials past preview.
  */
 function validateCommandTokens(
   tokens: readonly ShellToken[],
@@ -839,10 +915,11 @@ function validateCommandTokens(
       `${where}: literal credentials must not be persisted in machine-local selections; do not pass direct credential flags — inherit credentials from the environment, wrap the command in a shell that expands an environment variable (for example sh -c 'exec <cmd> --flag "$ENV_NAME"'), or use vendor/client auth configuration instead`,
     );
   };
-  const { scriptIndexes, inlineScripts, opaqueError } = shellScriptArgs(tokens);
+  const { scriptIndexes, skipIndexes, inlineScripts, opaqueError } = shellScriptArgs(tokens);
   if (opaqueError !== null) refuse();
 
   for (const [index, token] of tokens.entries()) {
+    if (skipIndexes.has(index)) continue;
     const arg = token.text;
     if (scriptIndexes.has(index)) {
       validateShellScriptText(arg, where, depth, refuse);
@@ -850,10 +927,6 @@ function validateCommandTokens(
     }
 
     const next = index + 1 < tokens.length ? tokens[index + 1] : undefined;
-    const tokenAllowEnv = allowEnvRefs && !token.literalDollar;
-    const nextAllowEnv =
-      allowEnvRefs && next !== undefined && !next.literalDollar;
-
     const eqIndex = arg.indexOf('=');
     const colonIndex = arg.indexOf(':');
     const sepIndex =
@@ -864,43 +937,110 @@ function validateCommandTokens(
     let credentialFlag = false;
     let credentialInline = false;
     let credentialEnv = false;
+    let verifiedSafeEnvRefToken = false;
 
     if (arg.startsWith('-') && !/^--?$/.test(arg)) {
       const prefixLen = arg.startsWith('--') ? 2 : 1;
       if (sepIndex > prefixLen) {
         const flagName = arg.slice(prefixLen, sepIndex);
         const val = arg.slice(sepIndex + 1);
+        const singleVal = allowEnvRefs
+          ? singleExpandableValue(token, sepIndex + 1)
+          : null;
+        const canAllowEnv = singleVal !== null && singleVal === val;
         credentialInline =
           val.length > 0 &&
           ((isCredentialFlagName(flagName) &&
-            !(tokenAllowEnv && isEnvRefFlagValue(flagName, val))) ||
-            isEnvCredentialAssignment(val, tokenAllowEnv));
+            !(canAllowEnv && isEnvRefFlagValue(flagName, val))) ||
+            isEnvCredentialAssignment(val, canAllowEnv));
+        if (!credentialInline && canAllowEnv && val.length > 0 && isCredentialFlagName(flagName)) {
+          verifiedSafeEnvRefToken = true;
+        }
       } else if (isCredentialFlagName(arg.slice(prefixLen))) {
         const flagName = arg.slice(prefixLen);
+        const nextVal =
+          allowEnvRefs && next !== undefined
+            ? singleExpandableValue(next, 0)
+            : null;
+        const canAllowNextEnv = nextVal !== null && nextVal === next?.text;
         credentialFlag =
           next === undefined ||
-          !(nextAllowEnv && isEnvRefFlagValue(flagName, next.text));
+          !(canAllowNextEnv && isEnvRefFlagValue(flagName, next.text));
       }
     } else if (eqIndex > 0) {
-      credentialEnv = isEnvCredentialAssignment(arg, tokenAllowEnv);
+      const singleVal = allowEnvRefs ? singleExpandableValue(token, eqIndex + 1) : null;
+      const canAllowEnv = singleVal !== null && singleVal === arg.slice(eqIndex + 1);
+      credentialEnv = isEnvCredentialAssignment(arg, canAllowEnv);
+      if (!credentialEnv && canAllowEnv) verifiedSafeEnvRefToken = true;
     }
 
     const inlineHeader = INLINE_HEADER_FLAG_RE.exec(arg);
+    const inlineRawOffset =
+      inlineHeader === null ? null : headerRawValueOffset(arg, inlineHeader[1]);
+    const inlineAllowEnv =
+      allowEnvRefs &&
+      inlineRawOffset !== null &&
+      singleExpandableValue(token, inlineRawOffset) !== null;
+    if (
+      inlineHeader !== null &&
+      inlineAllowEnv &&
+      CREDENTIAL_HEADER_RE.test(inlineHeader[1]) &&
+      !isLiteralCredentialHeader(inlineHeader[1], false, true)
+    ) {
+      verifiedSafeEnvRefToken = true;
+    }
+
+    const standaloneRawOffset = headerRawValueOffset(arg, arg);
+    const standaloneAllowEnv =
+      allowEnvRefs &&
+      standaloneRawOffset !== null &&
+      singleExpandableValue(token, standaloneRawOffset) !== null;
+    if (
+      standaloneAllowEnv &&
+      CREDENTIAL_HEADER_RE.test(arg) &&
+      !isLiteralCredentialHeader(arg, true, true)
+    ) {
+      verifiedSafeEnvRefToken = true;
+    }
+
+    const nextHeaderOffset =
+      next === undefined ? null : headerRawValueOffset(next.text, next.text);
+    const nextHeaderAllowEnv =
+      allowEnvRefs &&
+      next !== undefined &&
+      nextHeaderOffset !== null &&
+      singleExpandableValue(next, nextHeaderOffset) !== null;
+
     if (
       credentialInline ||
       credentialFlag ||
       ((arg === '-H' || arg === '--header') &&
         next !== undefined &&
-        isLiteralCredentialHeader(next.text, false, nextAllowEnv)) ||
+        isLiteralCredentialHeader(next.text, false, nextHeaderAllowEnv)) ||
       (inlineHeader !== null &&
-        isLiteralCredentialHeader(inlineHeader[1], false, tokenAllowEnv)) ||
-      isLiteralCredentialHeader(arg, true, tokenAllowEnv) ||
+        isLiteralCredentialHeader(inlineHeader[1], false, inlineAllowEnv)) ||
+      isLiteralCredentialHeader(arg, true, standaloneAllowEnv) ||
       credentialEnv ||
       LITERAL_CREDENTIAL.test(arg) ||
       EMBEDDED_CREDENTIAL_TOKEN.test(arg) ||
       hasUrlCredentials(arg)
     ) {
       refuse();
+    }
+
+    if (depth < 3 && !verifiedSafeEnvRefToken && /[\s;|&()`"']/.test(arg)) {
+      const fallbackCommands = splitShellCommands(arg);
+      const changed =
+        fallbackCommands.length > 1 ||
+        (fallbackCommands.length === 1 &&
+          (fallbackCommands[0].length > 1 ||
+            (fallbackCommands[0].length === 1 &&
+              fallbackCommands[0][0].text !== arg)));
+      if (changed) {
+        for (const cmd of fallbackCommands) {
+          validateCommandTokens(cmd, where, false, depth + 1);
+        }
+      }
     }
   }
 
@@ -912,7 +1052,7 @@ function validateCommandTokens(
 function assertNoCredentialArgs(args: readonly string[], where: string): void {
   const tokens: ShellToken[] = args.map((text) => ({
     text,
-    literalDollar: false,
+    segments: [{ text, quote: '', literalDollar: false }],
   }));
   validateCommandTokens(tokens, where, false, 0);
 }
