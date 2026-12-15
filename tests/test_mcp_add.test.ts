@@ -3891,6 +3891,7 @@ test('literal cookie and session headers refuse without echo while benign header
   for (const command of [
     ['mcp-server', '-H', `Cookie: session=${sentinel}`],
     ['mcp-server', `--header=Cookie: sid=${sentinel}`],
+    ['mcp-server', '--header=Cookie: session=$MY_SESSION'],
     ['sh', '-c', `mcp-server --header="Authorization: Bearer ${sentinel}"`],
     ['sh', '-c', `mcp-server -H "Cookie: session=${sentinel}"`],
     ['mcp-server', '--header', `X-Session-Token: ${sentinel}`],
@@ -3910,7 +3911,7 @@ test('literal cookie and session headers refuse without echo while benign header
           },
           selections,
         }),
-      /literal credentials must not be persisted/,
+      /literal credentials/,
     );
     assert.ok(!err.message.includes(sentinel));
     assert.ok(!err.message.includes('auth.credential_ref'));
@@ -3919,7 +3920,7 @@ test('literal cookie and session headers refuse without echo while benign header
 
   for (const command of [
     ['mcp-server', '-H', 'Content-Type: application/json', '-H', 'Accept: text/event-stream', '-H', 'X-Request-Id: req-1'],
-    ['mcp-server', '--header=Cookie: session=$MY_SESSION'],
+    ['sh', '-c', 'exec mcp-server --header="Cookie: session=$MY_SESSION"'],
     ['sh', '-c', 'exec mcp-server --header="Authorization: Bearer $MY_TOKEN"'],
     ['sh', '-c', 'exec mcp-server -H "Cookie: session=$MY_SESSION"'],
     ['sh', '-c', 'exec mcp-server -H "Authorization: Bearer $MY_TOKEN"'],
@@ -4077,4 +4078,251 @@ test('retargeting a symlinked --root between preview and confirm refuses CLI dig
   );
   assert.equal(existsSync(join(repoA, '.agents', 'mcp-requirements.json')), false);
   assert.equal(existsSync(join(repoB, '.agents', 'mcp-requirements.json')), false);
+});
+
+test('direct argv boundaries and intact quoted shell tokens block smuggled credentials', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const sentinel = 'SEEKRET-999';
+
+  for (const command of [
+    ['mcp-server', `--password=$MCP_PASSWORD ${sentinel}`],
+    ['mcp-server', `--cookie=session=$MY_SESSION; raw=${sentinel}`],
+    ['sh', '-c', `exec mcp-server --password="$MCP_PASSWORD ${sentinel}"`],
+    ['sh', '-c', `exec mcp-server --password "$MCP_PASSWORD ${sentinel}"`],
+    ['sh', '-c', `exec mcp-server --cookie="session=$MY_SESSION; raw=${sentinel}"`],
+    ['sh', '-c', `exec mcp-server -H "Cookie: session=$MY_SESSION; raw=${sentinel}"`],
+    ['sh', '-c', `MCP_PASS="$MY_SECRET extra-${sentinel}" exec mcp-server`],
+    ['sh', '-c', "exec mcp-server --password '$MCP_PASSWORD'"],
+    ['sh', '-c', 'exec mcp-server --password "\\$MCP_PASSWORD"'],
+    ['env', 'sh', '-c', `mcp-server --password ${sentinel}`],
+  ]) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'smuggled-stdio-mcp',
+            layer: 'personal',
+            connection: { type: 'stdio', command },
+            clients: ['claude'],
+          },
+          selections: emptySelections(),
+        }),
+      /literal credentials/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+  }
+});
+
+test('home.arpa endpoints are classified local and redacted or refused consistently', () => {
+  const root = makeRoot({
+    'AGENTS.md': 'repo rules\n',
+    'docs/home.arpa/guide.md': 'local\n',
+  });
+  const selections = emptySelections();
+
+  for (const url of ['https://mcp.home.arpa/mcp', 'https://home.arpa/mcp']) {
+    const err = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      /private, loopback and link-local endpoints stay machine-local/,
+    );
+    assert.ok(!err.message.includes('home.arpa'));
+
+    const personal = buildMcpAdd({
+      root,
+      spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+      selections,
+    });
+    const service = get(personal.preview, 'service') as Record<string, unknown>;
+    assert.equal(get(get(service, 'selection'), 'url'), 'https://<redacted-host>');
+    noLeak(personal.preview, ['home.arpa'], 'personal home.arpa preview');
+  }
+
+  for (const [field, spec] of [
+    ['purpose', projectRemoteSpec({ purpose: 'Connect to mcp.home.arpa server.' })],
+    [
+      'local_config_ref',
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: 'home.arpa endpoint config' },
+      }),
+    ],
+    ['guidance', projectRemoteSpec({ guidance: ['docs/home.arpa/guide.md'] })],
+    [
+      'url path',
+      projectRemoteSpec({
+        connection: { type: 'remote', url: 'https://public.example.test/mcp.home.arpa/mcp' },
+      }),
+    ],
+  ] as const) {
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      /.+/,
+    );
+    assert.ok(!err.message.includes('home.arpa'), `${field} echoed home.arpa`);
+  }
+
+  const personalPurpose = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec({ purpose: 'Connect to mcp.home.arpa in LAN.' }),
+    selections,
+  });
+  assert.equal(get(get(personalPurpose.preview, 'service'), 'purpose'), '<redacted-purpose>');
+  noLeak(personalPurpose.preview, ['home.arpa'], 'personal purpose preview');
+});
+
+test('direct stdio env refs align with plan and Antigravity rejects env refs at add time', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+
+  for (const command of [
+    ['mcp-server', '--password', '$MCP_PASSWORD'],
+    ['mcp-server', '--password=$MCP_PASSWORD'],
+  ]) {
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: {
+            version: 1,
+            id: 'direct-env-ref-mcp',
+            layer: 'personal',
+            connection: { type: 'stdio', command },
+            clients: ['claude'],
+          },
+          selections: emptySelections(),
+        }),
+      /direct credential flags/,
+    );
+  }
+
+  // Antigravity refuses shell-expanded env refs at add time instead of failing at plan time.
+  throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: {
+          version: 1,
+          id: 'ag-env-ref-mcp',
+          layer: 'personal',
+          connection: {
+            type: 'stdio',
+            command: ['sh', '-c', 'exec mcp-server --password "$MCP_PASSWORD"'],
+          },
+          clients: ['antigravity'],
+        },
+        selections: emptySelections(),
+      }),
+    /Antigravity does not expand environment references/,
+  );
+
+  // Targets that run the shell wrapper pass both check and plan without unsupported actions.
+  spawnSync('git', ['init', '-q'], { cwd: root });
+  writeFileSync(
+    join(root, '.gitignore'),
+    '/.mcp.json\n/.claude/settings.local.json\n/.codex/config.toml\n/opencode.json\n/.agents/mcp-personal.json\n',
+  );
+  const built = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'shell-clients-mcp',
+      layer: 'personal',
+      connection: {
+        type: 'stdio',
+        command: ['sh', '-c', 'exec mcp-server --password "$MCP_PASSWORD"'],
+      },
+      clients: ['claude', 'codex', 'opencode'],
+    },
+    selections: emptySelections(),
+  });
+  applyMcpAdd(built, { root, selectionsPath });
+  const machineSelections = readSelections(selectionsPath);
+  const report = mc.assess(root, {
+    clients: ['claude', 'codex', 'opencode'],
+    machineSelections,
+  });
+  const rows = [...(get(report, 'results') as Iterable<Record<string, unknown>>)]
+    .filter((entry) => get(entry, 'service') === 'shell-clients-mcp');
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((row) => get(row, 'state') === 'proposed'));
+
+  const plan = mc.buildPlan(
+    root,
+    {
+      'shell-clients-mcp': {
+        claude: 'shell-clients-mcp',
+        codex: 'shell-clients-mcp',
+        opencode: 'shell-clients-mcp',
+      },
+    },
+    { 'shell-clients-mcp': { clients: ['claude', 'codex', 'opencode'] } },
+    { clients: ['claude', 'codex', 'opencode'], machineSelections },
+  );
+  const actions = [...(get(plan, 'actions') as Iterable<Record<string, unknown>>)]
+    .filter((entry) => get(entry, 'service') === 'shell-clients-mcp');
+  assert.equal(actions.length, 3);
+  assert.ok(actions.every((entry) => get(entry, 'action') === 'add'));
+});
+
+test('next_steps include --selections in native and T3 plan commands and scope planning cleanly', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+
+  const trackerBuilt = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'tracker', connection: { type: 'remote', url: 'https://tracker.example.test/mcp' } }),
+    selections: emptySelections(),
+  });
+  applyMcpAdd(trackerBuilt, { root, selectionsPath });
+
+  const lintBuilt = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({
+      id: 'lint',
+      connection: { type: 'remote', url: 'https://lint.example.test/mcp' },
+      clients: ['claude'],
+    }),
+    selections: emptySelections(),
+  });
+  applyMcpAdd(lintBuilt, { root, selectionsPath });
+  const lintSteps = get(lintBuilt.preview, 'next_steps') as string[];
+  const nativePlanStep = lintSteps.find((step) => step.includes(' plan ')) as string;
+  assert.ok(nativePlanStep.includes('--selections REVIEWED_SELECTIONS_JSON'));
+
+  const t3Built = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec({ id: 't3-remote', clients: ['t3'] }),
+    selections: emptySelections(),
+  });
+  const t3Steps = get(t3Built.preview, 'next_steps') as string[];
+  const t3PlanStep = t3Steps.find((step) => step.includes(' plan ')) as string;
+  assert.ok(t3PlanStep.includes('--selections REVIEWED_SELECTIONS_JSON'));
+
+  // Passing --selections ["lint"] scopes plan strictly to lint (never pulling in tracker).
+  const mappingFile = join(temp(), 'mapping.json');
+  const selectionsFile = join(temp(), 'selections.json');
+  const outPlan = join(temp(), 'plan.json');
+  writeFileSync(mappingFile, `${JSON.stringify({ lint: { claude: 'lint' } }, null, 2)}\n`);
+  writeFileSync(selectionsFile, `${JSON.stringify(['lint'], null, 2)}\n`);
+  const [planCode, , planErr] = runCli([
+    'plan', '--root', root, '--clients', 'claude',
+    '--mapping', mappingFile,
+    '--selections', selectionsFile,
+    '--out', outPlan,
+  ]);
+  assert.equal(planCode, 0, planErr);
+  const plan = pyJsonLoads(readFileSync(outPlan, 'utf8'));
+  const actions = [...(get(plan, 'actions') as Iterable<Record<string, unknown>>)];
+  assert.deepEqual(
+    actions.map((entry) => get(entry, 'service')),
+    ['lint'],
+  );
 });

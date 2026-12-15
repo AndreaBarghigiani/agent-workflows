@@ -450,12 +450,13 @@ function isEnvRefHeaderValue(headerName: string, rawValue: string): boolean {
 function isLiteralCredentialHeader(
   headerText: string,
   requireNonEmptyValue: boolean,
+  allowEnvRefs: boolean,
 ): boolean {
   const match = CREDENTIAL_HEADER_RE.exec(headerText);
   if (!match) return false;
   const [, headerName, rawValue] = match;
   if (requireNonEmptyValue && rawValue.trim().length === 0) return false;
-  return !isEnvRefHeaderValue(headerName, rawValue);
+  return !(allowEnvRefs && isEnvRefHeaderValue(headerName, rawValue));
 }
 
 function isEnvRefFlagValue(flagName: string, val: string): boolean {
@@ -463,7 +464,7 @@ function isEnvRefFlagValue(flagName: string, val: string): boolean {
   return /(?:^|[-_])cookie$/i.test(flagName) && isEnvRefCookieList(val);
 }
 
-function isEnvCredentialAssignment(text: string): boolean {
+function isEnvCredentialAssignment(text: string, allowEnvRefs: boolean): boolean {
   const eqIndex = text.indexOf('=');
   if (eqIndex <= 0) return false;
   const envKey = text.slice(0, eqIndex);
@@ -471,7 +472,7 @@ function isEnvCredentialAssignment(text: string): boolean {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) || val.length === 0) {
     return false;
   }
-  if (isEnvVarReference(val)) return false;
+  if (allowEnvRefs && isEnvVarReference(val)) return false;
   return (
     ENV_CREDENTIAL.test(text) ||
     CREDENTIAL_PARAM_KEY.test(envKey) ||
@@ -479,23 +480,79 @@ function isEnvCredentialAssignment(text: string): boolean {
   );
 }
 
+interface ShellToken {
+  text: string;
+  literalDollar: boolean;
+}
+
+const TRANSPARENT_LAUNCHERS = new Set([
+  'env',
+  'exec',
+  'command',
+  'nohup',
+  'setsid',
+  'time',
+  'nice',
+  'sudo',
+  'doas',
+  'timeout',
+]);
+const POSIX_SHELL_NAMES = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ash',
+  'ksh',
+  'mksh',
+  'fish',
+  'csh',
+  'tcsh',
+]);
+
+function commandBasename(token: string): string {
+  const base = basename(token.replace(/\\/g, '/')).toLowerCase();
+  return base.endsWith('.exe') ? base.slice(0, -4) : base;
+}
+
 /**
- * Split a shell command string (`sh -c`, `bash -lc`, etc.) into tokens,
- * preserving single/double quote grouping and unescaping quoted values so
- * embedded flags (`--password SEEKRET`, `--password="my secret"`), env
- * assignments, headers and URLs inside shell wrappers are validated too.
+ * Split one shell script string into unquoted pipeline/command lists of
+ * shell words while preserving quoted values as complete indivisible tokens.
+ * Tracks single-quoted or backslash-escaped `$` so callers never mistake an
+ * unexpanded literal `'$VAR'` or `'\$VAR'` for an environment expansion.
  */
-function splitShellTokens(text: string): string[] {
-  const tokens: string[] = [];
+function splitShellCommands(script: string): ShellToken[][] {
+  const commands: ShellToken[][] = [];
+  let tokens: ShellToken[] = [];
   let current = '';
   let hasToken = false;
+  let literalDollar = false;
   let quote: '' | "'" | '"' = '';
 
-  for (let index = 0; index < text.length; index += 1) {
-    const ch = text[index];
+  const flushToken = (): void => {
+    if (!hasToken) return;
+    tokens.push({ text: current, literalDollar });
+    current = '';
+    hasToken = false;
+    literalDollar = false;
+  };
+  const flushCommand = (): void => {
+    flushToken();
+    if (tokens.length > 0) {
+      commands.push(tokens);
+      tokens = [];
+    }
+  };
+
+  for (let index = 0; index < script.length; index += 1) {
+    const ch = script[index];
     if (quote === "'") {
-      if (ch === "'") quote = '';
-      else current += ch;
+      if (ch === "'") {
+        quote = '';
+      } else {
+        if (ch === '$') literalDollar = true;
+        current += ch;
+      }
       continue;
     }
     if (quote === '"') {
@@ -503,13 +560,10 @@ function splitShellTokens(text: string): string[] {
         quote = '';
       } else if (
         ch === '\\' &&
-        index + 1 < text.length &&
-        (text[index + 1] === '"' ||
-          text[index + 1] === '\\' ||
-          text[index + 1] === '$' ||
-          text[index + 1] === '`')
+        index + 1 < script.length &&
+        (script[index + 1] === '"' || script[index + 1] === '\\')
       ) {
-        current += text[index + 1];
+        current += script[index + 1];
         index += 1;
       } else {
         current += ch;
@@ -521,41 +575,284 @@ function splitShellTokens(text: string): string[] {
       hasToken = true;
       continue;
     }
-    if (ch === '\\' && index + 1 < text.length) {
-      current += text[index + 1];
+    if (ch === '\\' && index + 1 < script.length) {
+      const nextChar = script[index + 1];
+      if (nextChar === '$') literalDollar = true;
+      current += nextChar;
       hasToken = true;
       index += 1;
       continue;
     }
-    if (/[\s;|&()`]/.test(ch)) {
-      if (hasToken) {
-        tokens.push(current);
-        current = '';
-        hasToken = false;
-      }
+    if (/[;|&()`\n\r]/.test(ch)) {
+      flushCommand();
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flushToken();
       continue;
     }
     current += ch;
     hasToken = true;
   }
-  if (hasToken) tokens.push(current);
-  return tokens;
+  flushCommand();
+  return commands;
+}
+
+/**
+ * Identify shell `-c` / `--command` / `/c` / `-EncodedCommand` script
+ * arguments in a single command vector after resolving leading `KEY=VAL`
+ * assignments and transparent launchers (`env`, `exec`, `command`, etc.).
+ */
+function shellScriptArgs(tokens: readonly ShellToken[]): {
+  scriptIndexes: Set<number>;
+  inlineScripts: string[];
+  opaqueError: string | null;
+} {
+  const scriptIndexes = new Set<number>();
+  const inlineScripts: string[] = [];
+  let index = 0;
+
+  while (index < tokens.length) {
+    const raw = tokens[index].text;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(raw)) {
+      index += 1;
+      continue;
+    }
+    const name = commandBasename(raw);
+    if (!TRANSPARENT_LAUNCHERS.has(name)) break;
+    index += 1;
+    if (name === 'env') {
+      while (index < tokens.length) {
+        const arg = tokens[index].text;
+        if (arg === '--') {
+          index += 1;
+          break;
+        }
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) {
+          index += 1;
+          continue;
+        }
+        if (arg === '-u' || arg === '-C' || arg === '--unset' || arg === '--chdir') {
+          index += 2;
+          continue;
+        }
+        if (arg === '-S' || arg === '--split-string') {
+          if (index + 1 < tokens.length) {
+            scriptIndexes.add(index + 1);
+            index += 2;
+          } else {
+            index += 1;
+          }
+          continue;
+        }
+        if (arg.startsWith('-S') || arg.startsWith('--split-string=')) {
+          inlineScripts.push(
+            arg.startsWith('--split-string=')
+              ? arg.slice('--split-string='.length)
+              : arg.slice(2),
+          );
+          index += 1;
+          continue;
+        }
+        if (arg.startsWith('-')) {
+          index += 1;
+          continue;
+        }
+        break;
+      }
+    } else if (name === 'exec') {
+      while (index < tokens.length) {
+        const arg = tokens[index].text;
+        if (arg === '--') {
+          index += 1;
+          break;
+        }
+        if (arg === '-a') {
+          index += 2;
+          continue;
+        }
+        if (arg.startsWith('-')) {
+          index += 1;
+          continue;
+        }
+        break;
+      }
+    } else if (name === 'command' || name === 'nohup' || name === 'setsid' || name === 'time') {
+      while (index < tokens.length && tokens[index].text.startsWith('-')) {
+        if (tokens[index].text === '--') {
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+    } else if (name === 'nice' || name === 'timeout' || name === 'sudo' || name === 'doas') {
+      while (index < tokens.length && tokens[index].text.startsWith('-')) {
+        const arg = tokens[index].text;
+        if (arg === '--') {
+          index += 1;
+          break;
+        }
+        if (
+          (arg === '-n' || arg === '-u' || arg === '-g' || arg === '-s' || arg === '-k') &&
+          index + 1 < tokens.length
+        ) {
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      if (name === 'timeout' && index < tokens.length && /^\d/.test(tokens[index].text)) {
+        index += 1;
+      }
+    }
+  }
+
+  if (index >= tokens.length) {
+    return { scriptIndexes, inlineScripts, opaqueError: null };
+  }
+
+  let shellName = commandBasename(tokens[index].text);
+  if (shellName === 'busybox' && index + 1 < tokens.length) {
+    const applet = commandBasename(tokens[index + 1].text);
+    if (POSIX_SHELL_NAMES.has(applet)) {
+      index += 1;
+      shellName = applet;
+    }
+  }
+
+  if (POSIX_SHELL_NAMES.has(shellName)) {
+    let sawCommandFlag = false;
+    for (let j = index + 1; j < tokens.length; j += 1) {
+      const arg = tokens[j].text;
+      if (arg === '--') {
+        if (sawCommandFlag && j + 1 < tokens.length) scriptIndexes.add(j + 1);
+        break;
+      }
+      if (arg === '--command') {
+        sawCommandFlag = true;
+        continue;
+      }
+      if (arg.startsWith('--command=')) {
+        inlineScripts.push(arg.slice('--command='.length));
+        break;
+      }
+      if (arg === '-o' || arg === '+o' || arg === '--rcfile' || arg === '--init-file') {
+        j += 1;
+        continue;
+      }
+      if (/^[-+][A-Za-z]+$/.test(arg) || arg.startsWith('--')) {
+        if (/^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) sawCommandFlag = true;
+        continue;
+      }
+      if (sawCommandFlag) scriptIndexes.add(j);
+      break;
+    }
+  } else if (shellName === 'cmd') {
+    for (let j = index + 1; j < tokens.length; j += 1) {
+      const arg = tokens[j].text.toLowerCase();
+      if (arg === '/c' || arg === '/k') {
+        for (let k = j + 1; k < tokens.length; k += 1) {
+          scriptIndexes.add(k);
+        }
+        if (j + 2 < tokens.length) {
+          inlineScripts.push(
+            tokens
+              .slice(j + 1)
+              .map((token) => token.text)
+              .join(' '),
+          );
+        }
+        break;
+      }
+    }
+  } else if (shellName === 'powershell' || shellName === 'pwsh') {
+    for (let j = index + 1; j < tokens.length; j += 1) {
+      const arg = tokens[j].text;
+      if (/^-(?:c|cmd|command)$/i.test(arg) && j + 1 < tokens.length) {
+        scriptIndexes.add(j + 1);
+        break;
+      }
+      if (/^-(?:e|ec|enc|encodedcommand)$/i.test(arg) && j + 1 < tokens.length) {
+        const b64 = tokens[j + 1].text;
+        const normalized = b64.replace(/\s+/g, '');
+        if (
+          normalized.length === 0 ||
+          normalized.length % 4 !== 0 ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(normalized)
+        ) {
+          return {
+            scriptIndexes,
+            inlineScripts,
+            opaqueError: 'opaque encoded shell command is not valid base64',
+          };
+        }
+        const decoded = Buffer.from(normalized, 'base64').toString('utf16le');
+        if (!NO_CONTROLS.test(decoded.replace(/[\r\n\t]/g, '')) || decoded.length === 0) {
+          return {
+            scriptIndexes,
+            inlineScripts,
+            opaqueError: 'opaque encoded shell command could not be inspected',
+          };
+        }
+        inlineScripts.push(decoded);
+        break;
+      }
+    }
+  }
+
+  return { scriptIndexes, inlineScripts, opaqueError: null };
+}
+
+function validateShellScriptText(
+  script: string,
+  where: string,
+  depth: number,
+  refuse: () => never,
+): void {
+  if (
+    LITERAL_CREDENTIAL.test(script) ||
+    EMBEDDED_CREDENTIAL_TOKEN.test(script) ||
+    hasUrlCredentials(script)
+  ) {
+    refuse();
+  }
+  if (depth >= 3) refuse();
+  for (const commandTokens of splitShellCommands(script)) {
+    validateCommandTokens(commandTokens, where, true, depth + 1);
+  }
 }
 
 /**
  * Refuse literal credentials in personal-layer command or client args:
- * tokens, keys, secrets, URL credentials and Authorization headers must never
- * persist in machine-local selections. Legitimate flags (`--mcp`, `--oauth`,
- * `--client=...`, `--profile=...`, `-y`, package specifiers, local paths)
- * stay valid.
+ * tokens, keys, secrets, URL credentials and credential headers must never
+ * persist in machine-local selections. Direct argv tokens never accept `$VAR`
+ * placeholders unless wrapped in an actual shell that expands them.
  */
-function assertNoCredentialArgs(args: readonly string[], where: string, depth = 0): void {
-  for (const [index, arg] of args.entries()) {
-    const next = index + 1 < args.length ? args[index + 1] : undefined;
-    const nested =
-      depth < 3 && /[\s;|&()`"']/.test(arg) ? splitShellTokens(arg) : [];
-    const hasNested =
-      nested.length > 1 || (nested.length === 1 && nested[0] !== arg);
+function validateCommandTokens(
+  tokens: readonly ShellToken[],
+  where: string,
+  allowEnvRefs: boolean,
+  depth: number,
+): void {
+  const refuse = (): never => {
+    throw new ValueError(
+      `${where}: literal credentials must not be persisted in machine-local selections; do not pass direct credential flags — inherit credentials from the environment, wrap the command in a shell that expands an environment variable (for example sh -c 'exec <cmd> --flag "$ENV_NAME"'), or use vendor/client auth configuration instead`,
+    );
+  };
+  const { scriptIndexes, inlineScripts, opaqueError } = shellScriptArgs(tokens);
+  if (opaqueError !== null) refuse();
+
+  for (const [index, token] of tokens.entries()) {
+    const arg = token.text;
+    if (scriptIndexes.has(index)) {
+      validateShellScriptText(arg, where, depth, refuse);
+      continue;
+    }
+
+    const next = index + 1 < tokens.length ? tokens[index + 1] : undefined;
+    const tokenAllowEnv = allowEnvRefs && !token.literalDollar;
+    const nextAllowEnv =
+      allowEnvRefs && next !== undefined && !next.literalDollar;
 
     const eqIndex = arg.indexOf('=');
     const colonIndex = arg.indexOf(':');
@@ -571,51 +868,53 @@ function assertNoCredentialArgs(args: readonly string[], where: string, depth = 
     if (arg.startsWith('-') && !/^--?$/.test(arg)) {
       const prefixLen = arg.startsWith('--') ? 2 : 1;
       if (sepIndex > prefixLen) {
-        if (!hasNested) {
-          const flagName = arg.slice(prefixLen, sepIndex);
-          const val = arg.slice(sepIndex + 1);
-          credentialInline =
-            val.length > 0 &&
-            ((isCredentialFlagName(flagName) && !isEnvRefFlagValue(flagName, val)) ||
-              isEnvCredentialAssignment(val));
-        }
+        const flagName = arg.slice(prefixLen, sepIndex);
+        const val = arg.slice(sepIndex + 1);
+        credentialInline =
+          val.length > 0 &&
+          ((isCredentialFlagName(flagName) &&
+            !(tokenAllowEnv && isEnvRefFlagValue(flagName, val))) ||
+            isEnvCredentialAssignment(val, tokenAllowEnv));
       } else if (isCredentialFlagName(arg.slice(prefixLen))) {
         const flagName = arg.slice(prefixLen);
-        credentialFlag = next === undefined || !isEnvRefFlagValue(flagName, next);
+        credentialFlag =
+          next === undefined ||
+          !(nextAllowEnv && isEnvRefFlagValue(flagName, next.text));
       }
-    } else if (eqIndex > 0 && !hasNested) {
-      credentialEnv = isEnvCredentialAssignment(arg);
+    } else if (eqIndex > 0) {
+      credentialEnv = isEnvCredentialAssignment(arg, tokenAllowEnv);
     }
 
     const inlineHeader = INLINE_HEADER_FLAG_RE.exec(arg);
-    const validatedSafeInlineHeader =
-      inlineHeader !== null &&
-      CREDENTIAL_HEADER_RE.test(inlineHeader[1]) &&
-      !isLiteralCredentialHeader(inlineHeader[1], false);
     if (
       credentialInline ||
       credentialFlag ||
       ((arg === '-H' || arg === '--header') &&
         next !== undefined &&
-        isLiteralCredentialHeader(next, false)) ||
+        isLiteralCredentialHeader(next.text, false, nextAllowEnv)) ||
       (inlineHeader !== null &&
-        !hasNested &&
-        isLiteralCredentialHeader(inlineHeader[1], false)) ||
-      isLiteralCredentialHeader(arg, true) ||
+        isLiteralCredentialHeader(inlineHeader[1], false, tokenAllowEnv)) ||
+      isLiteralCredentialHeader(arg, true, tokenAllowEnv) ||
       credentialEnv ||
       LITERAL_CREDENTIAL.test(arg) ||
       EMBEDDED_CREDENTIAL_TOKEN.test(arg) ||
       hasUrlCredentials(arg)
     ) {
-      throw new ValueError(
-        `${where}: literal credentials must not be persisted in machine-local selections; pass an environment-variable reference (such as $ENV_NAME or \${ENV_NAME}) or use vendor/client auth configuration instead`,
-      );
-    }
-
-    if (hasNested && !validatedSafeInlineHeader) {
-      assertNoCredentialArgs(nested, where, depth + 1);
+      refuse();
     }
   }
+
+  for (const script of inlineScripts) {
+    validateShellScriptText(script, where, depth, refuse);
+  }
+}
+
+function assertNoCredentialArgs(args: readonly string[], where: string): void {
+  const tokens: ShellToken[] = args.map((text) => ({
+    text,
+    literalDollar: false,
+  }));
+  validateCommandTokens(tokens, where, false, 0);
 }
 
 function argList(value: unknown, where: string): string[] {
@@ -690,7 +989,7 @@ const IPV6_LITERAL = /\[[^\]]*:[^\]]*\]/;
 const HOST_PORT =
   /[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:\d{1,5}(?:\/|[^A-Za-z0-9_-]|$)/;
 const PRIVATE_HOST =
-  /(?:^|[^A-Za-z0-9])(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))(?=$|[^A-Za-z0-9-])/i;
+  /(?:^|[^A-Za-z0-9])(?:localhost|home\.arpa|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|localdomain|lan|internal|home|home\.arpa|corp|ts\.net|localhost))(?=$|[^A-Za-z0-9-])/i;
 const REF_CREDENTIAL_ASSIGNMENT =
   /\b[A-Za-z0-9_-]*(?:(?:api|access|secret|private|signing|auth)[-_ ]?key|apikey|token|access[-_ ]?token|refresh[-_ ]?token|auth|authorization|bearer|secret|client[-_ ]?secret|passphrase|password|passwd|pwd|cookie|credential|credentials|session[-_ ]?id|jwt|pat)\b[`"'\])}>]*\s*[=:]\s*\S+/i;
 const REF_PASS_EQ =
@@ -1584,10 +1883,23 @@ function normalizeConnection(
   }
   for (const [client, clientEntry] of Object.entries(spec.clientEntries)) {
     if (clientEntry === undefined) continue;
+    const effectiveCommand = [...command, ...clientEntry.args];
     assertNoCredentialArgs(
-      [...command, ...clientEntry.args],
+      effectiveCommand,
       `${where}.connection.command+${client}`,
     );
+    if (
+      client === 'antigravity' &&
+      effectiveCommand.some((part) =>
+        /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{env:[A-Za-z_][A-Za-z0-9_]*\}/.test(
+          part,
+        ),
+      )
+    ) {
+      throw new ValueError(
+        `${where}.connection.command+antigravity: Antigravity does not expand environment references in workspace mcp_config.json arguments; omit 'antigravity' for shell-expanded env references or inherit credentials from the parent environment without command-line references`,
+      );
+    }
   }
   const state = executableResolves(command[0], options) ? 'resolved' : 'missing';
   if (state === 'missing') {
@@ -1925,18 +2237,18 @@ function nextSteps(
   if (checkout.length) {
     steps.push(
       `${DISPATCHER} check --root . --clients ${checkout.join(',')} [--mapping MAPPING_JSON]${machineFlag}${selectionsFlag}`,
-      `${DISPATCHER} plan --root . --clients ${checkout.join(',')} --mapping MAPPING_JSON${machineFlag} --out PLAN_JSON${selectionsFlag}`,
+      `${DISPATCHER} plan --root . --clients ${checkout.join(',')} --mapping MAPPING_JSON --selections REVIEWED_SELECTIONS_JSON${machineFlag} --out PLAN_JSON${selectionsFlag}`,
       `${DISPATCHER} apply --plan PLAN_JSON${machineFlag} --confirm${selectionsFlag}`,
     );
   }
   if (clients.includes('t3')) {
-    const verifyNote = options.customSelectionsFile
-      ? '; pass --machine-selections SELECTIONS_JSON to the T3 apply/verify commands'
-      : '';
+    const verifyFlags = options.customSelectionsFile
+      ? ' --selections REVIEWED_SELECTIONS_JSON and --machine-selections SELECTIONS_JSON'
+      : ' --selections REVIEWED_SELECTIONS_JSON';
     steps.push(
       `${DISPATCHER} check --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON${selectionsFlag}`,
-      `${DISPATCHER} plan --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON --out PLAN_JSON${selectionsFlag}`,
-      `apply the confirmed T3 plan through the agent-led workflow: t3-verify the baseline, run each remaining action through T3 tools, and re-verify after every write${verifyNote}`,
+      `${DISPATCHER} plan --root . --clients t3 --mapping MAPPING_JSON --selections REVIEWED_SELECTIONS_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON --out PLAN_JSON${selectionsFlag}`,
+      `apply the confirmed T3 plan through the agent-led workflow: t3-verify the baseline with${verifyFlags}, run each remaining action through T3 tools, and re-verify after every write`,
     );
   }
   return steps;

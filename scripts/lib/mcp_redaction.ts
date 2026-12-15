@@ -57,10 +57,13 @@ function hostClass(hostname: string): EndpointReport['host_class'] {
   }
   if (!host.includes('.')) return 'private';
   if (
+    host === 'home.arpa' ||
     host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
     host.endsWith('.lan') ||
     host.endsWith('.internal') ||
     host.endsWith('.home') ||
+    host.endsWith('.home.arpa') ||
     host.endsWith('.corp') ||
     host.endsWith('.ts.net')
   ) {
