@@ -37,7 +37,7 @@ export const BLOCK =
 
 // --- Project-scope validation ----------------------------------------------------
 
-export const SLUG_NAME = '[a-z0-9][a-z0-9-]{0,62}';
+const SLUG_NAME = '[a-z0-9][a-z0-9-]{0,62}';
 export const SLUG_RE = new RegExp(`^${SLUG_NAME}$`);
 export const SCOPE_RE = new RegExp(`^(?:${SLUG_NAME}/)?${SLUG_NAME}$`);
 

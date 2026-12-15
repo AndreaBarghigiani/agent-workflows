@@ -892,6 +892,75 @@ async function jsonDumps(value: unknown): Promise<string> {
  * needed migration and a pin missing both files as the `safe_path`
  * missing-path error, never a module resolution crash.
  */
+async function legacyConnectionClients(
+  library: string,
+  project: string,
+): Promise<string[]> {
+  try {
+    const conn = await load_helper(library, 'memory_connections.py');
+    const mem = await load_helper(library, 'setup_memory.py');
+    const select = mem.connection_selection as
+      | ((root: string) => [string[], string, string] | null)
+      | undefined;
+    if (typeof select === 'function') {
+      try {
+        const selected = select(project);
+        if (selected) return selected[0];
+      } catch {
+        // Stale or customized generated config.md: inspect config.toml
+        // directly when present so the opt-in keeps blocking migration advice.
+      }
+    }
+    const toml = safe_path(project, '.agents/memory/config.toml', {
+      allowMissing: true,
+    });
+    const parse = mem.parse_routing as
+      | ((content: string, origin: string) => Dict)
+      | undefined;
+    const configData = mem.config_data as ((parsed: Dict) => Dict) | undefined;
+    const clients = conn.connectionClients as
+      | ((data: Dict) => unknown)
+      | undefined;
+    if (
+      isFile(toml) &&
+      typeof parse === 'function' &&
+      typeof configData === 'function' &&
+      typeof clients === 'function'
+    ) {
+      const parsed = configData(
+        parse(readTextErrno(toml), '.agents/memory/config.toml'),
+      );
+      const listed = clients(parsed);
+      return Array.isArray(listed) ? (listed as string[]) : [];
+    }
+  } catch {
+    // Older pins or malformed TOML/marker fall back to default guidance.
+  }
+  return [];
+}
+
+function legacyMigrationNote(
+  connClients: string[],
+  migrateCommand: string,
+): string {
+  if (connClients.length) {
+    return (
+      'NOTE: this checkout opts into generated [connection] client files' +
+      ` (${connClients.join(', ')}), which propagate to fresh worktrees` +
+      ' through the legacy v2 .agents/memory/config.md marker chain while' +
+      ' config.toml stays git-ignored — keep the legacy v2 layout until' +
+      ' Basic Memory connections move off [connection], or remove' +
+      ' [connection] and reconcile its generated files and ignore entries' +
+      ' before migrating (see docs/memory/migration.md)'
+    );
+  }
+  return (
+    'NOTE: Basic Memory vault routing can move into a tracked' +
+    ` AGENTS.md block; run \`${migrateCommand}\` and record` +
+    ` memory.routing_source: null in ${CONFIG}; see docs/memory/migration.md`
+  );
+}
+
 async function memory_helper(
   library: string,
   install: HelperModule,
@@ -1046,9 +1115,6 @@ async function prerequisites(
     }
   }
   if (enabled) {
-    const target = safe_path(root, '.agents/memory/config.md', {
-      allowMissing: true,
-    });
     const sourceName = dictGet(
       dictGet(data, 'memory') as Dict,
       'routing_source',
@@ -1082,6 +1148,9 @@ async function prerequisites(
       // Every other combination keeps the legacy v2 mechanics: no
       // tracked block — a missing block or the generated-pointer
       // states — so the routing source mechanics still apply.
+      const target = safe_path(root, '.agents/memory/config.md', {
+        allowMissing: true,
+      });
       if (sourceName === null && checkNullRouting) {
         const problem = nullGeneratedRoutingProblem(root);
         if (problem !== null) throw new ValueError(problem);
@@ -1881,25 +1950,18 @@ export async function assess(root: string): Promise<string[]> {
     install.read_capabilities as (project: string) => string | null
   )(resolved);
   if (recorded === 'enabled') {
-    const sourceName = dictGet(
-      dictGet(data, 'memory') as Dict,
-      'routing_source',
-    ) as string | null;
     const agentsPath = join(resolved, 'AGENTS.md');
     const block = inspect_agents_memory_block(
       existsSync(agentsPath) ? readTextErrno(agentsPath) : '',
       'AGENTS.md',
     );
-    if (block.state === 'vault_routing' && sourceName !== null) {
+    if (block.state !== 'vault_routing') {
+      const connClients = await legacyConnectionClients(library, resolved);
       lines.push(
-        `NOTE: ${partialMigrationDiagnostic(sourceName)}`,
-      );
-    } else if (block.state !== 'vault_routing') {
-      lines.push(
-        'NOTE: Basic Memory vault routing can move into a tracked' +
-          ' AGENTS.md block; run `setup_memory --project .' +
-          ' --migrate-to-agents-md` and record memory.routing_source:' +
-          ` null in ${CONFIG}; see docs/memory/migration.md`,
+        legacyMigrationNote(
+          connClients,
+          'setup_memory --project . --migrate-to-agents-md',
+        ),
       );
     } else {
       const leftover = detectLegacyV2Artifacts(resolved);
@@ -2371,16 +2433,15 @@ export async function routing_source_status(
     ];
   }
   // A consumer still carrying legacy v2 routing gets a non-destructive
-  // pointer to the tracked AGENTS.md model.
-  if (!trackedRouting || sourceName !== null) {
-    status.push(
-      'NOTE: Basic Memory vault routing can move into a tracked' +
-        ' AGENTS.md block; run' +
-        ` \`${memoryRepair} --migrate-to-agents-md\`, then record` +
-        ` memory.routing_source: null in ${CONFIG}; see` +
-        ' docs/memory/migration.md',
-    );
-  }
+  // pointer — or the keep-legacy advice while [connection] opts into
+  // generated client files.
+  const connClients = await legacyConnectionClients(library, resolved);
+  status.push(
+    legacyMigrationNote(
+      connClients,
+      `${memoryRepair} --migrate-to-agents-md`,
+    ),
+  );
   return status;
 }
 

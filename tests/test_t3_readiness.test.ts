@@ -2764,3 +2764,84 @@ test('test_tracked_agents_md_duplicate_block_in_head_fails_cleanly', async (t) =
     assert.match(result.stderr, /malformed memory policy block/);
   }
 });
+
+test('test_tracked_agents_md_ignores_preserved_config_md_symlink', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableTrackedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'tracked AGENTS.md vault routing');
+
+  // An unsafe symlink left at the obsolete .agents/memory/config.md
+  // path must neither fail tracked readiness nor mask partial
+  // migration diagnostics.
+  const outside = join(f.tmp, 'outside.md');
+  writeText(outside, 'outside\n');
+  mkdirSync(dirname(route(f)), { recursive: true });
+  symlinkSync(outside, route(f));
+
+  await readiness.assess(f.root);
+  await readiness.restore_missing(f.root);
+  for (const mode of [
+    '--check',
+    '--prepare',
+    '--check-routing-source',
+    '--reconcile-routing-source',
+  ]) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`);
+  }
+
+  dictSet(
+    dictGet(f.config, 'memory') as Dict,
+    'routing_source',
+    RELOCATED,
+  );
+  save(f);
+  const pattern =
+    /still names \.agents\/memory-routing\.md[\s\S]*record the enabled choice again[\s\S]*routing_source: null/;
+  await rejectsRegex(() => readiness.assess(f.root), pattern);
+  await rejectsRegex(() => readiness.restore_missing(f.root), pattern);
+  for (const mode of [
+    '--check',
+    '--prepare',
+    '--check-routing-source',
+    '--reconcile-routing-source',
+  ]) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 1, mode);
+    assert.match(result.stderr, pattern);
+  }
+});
+
+test('test_legacy_v2_connection_opt_in_advises_keeping_v2', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableGeneratedMemory(f, RELOCATED, true, ['claude']);
+
+  for (const lines of [
+    await readiness.assess(f.root),
+    await readiness.routing_source_status(f.root),
+  ]) {
+    const joined = lines.join('\n');
+    assert.doesNotMatch(joined, /--migrate-to-agents-md/);
+    assert.match(
+      joined,
+      /opts into generated \[connection\] client files \(claude\)/,
+    );
+    assert.match(joined, /keep the legacy v2 layout/);
+  }
+
+  // In a prepared worktree, config.toml is absent while restored
+  // config.md still carries the connection marker; assess (--check)
+  // keeps the same keep-legacy-v2 advice.
+  unlinkSync(join(f.root, '.agents/memory/config.toml'));
+  const worktreeLines = await readiness.assess(f.root);
+  const worktreeJoined = worktreeLines.join('\n');
+  assert.doesNotMatch(worktreeJoined, /--migrate-to-agents-md/);
+  assert.match(
+    worktreeJoined,
+    /opts into generated \[connection\] client files \(claude\)/,
+  );
+  assert.match(worktreeJoined, /keep the legacy v2 layout/);
+});

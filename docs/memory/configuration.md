@@ -108,11 +108,17 @@ The optional `[connection]` table opts the consumer into generated
 project-scope connection files for the listed clients; the endpoint and
 credential reference come from the machine-local connection profile, never
 from routing. See [project-scope client connections](connections.md). Without
-the table nothing is rendered and behavior is unchanged. On a tracked-routing
-consumer `setup_memory_connections` reads the table from the preserved
-`config.toml` directly (the managed `AGENTS.md` block carries no connection
-marker), and the selection reaches a worktree only when that file is
-tracked — until the connection slice retires the table.
+the table nothing is rendered and behavior is unchanged. Moving v2 routing
+into `AGENTS.md` refuses while `[connection]` still selects clients because
+fresh worktrees still propagate that selection through the legacy `config.md`
+marker chain while `config.toml` stays git-ignored — keep the legacy v2
+layout until `[connection]` is removed and its generated files and ignore
+entries are reconciled, or until the connection slice retires the table. Where
+a preserved `config.toml` coexists with tracked `AGENTS.md` routing,
+`setup_memory_connections` reads `[connection]` from `config.toml` directly
+(the managed `AGENTS.md` block carries no connection marker) and falls back to a
+restored generated `config.md` marker in a worktree where `config.toml` is
+absent.
 
 The optional `[claude]` table records the Claude Code auto-memory opt-out:
 `auto_memory = "off"` is the only supported key and the helper appends it.

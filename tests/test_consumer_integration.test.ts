@@ -1122,6 +1122,29 @@ clients = ["claude"]
   assertRun(bootstrap, 'fresh worktree bootstrap');
   assert.ok(existsSync(join(worktree, '.agents/memory/config.md')));
   assert.ok(!existsSync(join(worktree, '.agents/memory/config.toml')));
+  const worktreeAgentsBefore = readText(join(worktree, 'AGENTS.md'));
+  const worktreeWriteRefused = run(
+    process.execPath,
+    [
+      join(worktree, DISPATCHER), 'setup_memory',
+      '--project', '.', '--write-project', 'pilot',
+    ],
+    { cwd: worktree, env: memoryEnv },
+  );
+  assert.equal(
+    worktreeWriteRefused.status,
+    1,
+    worktreeWriteRefused.stdout + worktreeWriteRefused.stderr,
+  );
+  const worktreeRefusal =
+    worktreeWriteRefused.stdout + worktreeWriteRefused.stderr;
+  assert.match(
+    worktreeRefusal,
+    /Restored \.agents\/memory\/config\.md still opts into generated \[connection\]/,
+  );
+  assert.match(worktreeRefusal, /claude/);
+  assert.match(worktreeRefusal, /keep the legacy v2 layout/);
+  assert.equal(readText(join(worktree, 'AGENTS.md')), worktreeAgentsBefore);
   assertRun(run(
     process.execPath,
     [

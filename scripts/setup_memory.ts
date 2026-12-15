@@ -67,6 +67,7 @@ import {
   BLOCK,
   END,
   PREVIOUS_BLOCK,
+  SCOPE_RE,
   SLUG_RE,
   START,
   agents_routing_block,
@@ -620,9 +621,6 @@ function serverReleaseToml(record: ServerReleaseRecord): string {
   );
 }
 
-const SLUG_NAME = '[a-z0-9][a-z0-9-]{0,62}';
-const SCOPE_RE = new RegExp(`^(?:${SLUG_NAME}/)?${SLUG_NAME}$`);
-
 export function config_data(data: unknown): unknown {
   if (
     !isDict(data) ||
@@ -815,17 +813,25 @@ function legacy_v2_data(root: string, target: string): Dict | null {
  * `config.toml` stays git-ignored, so the consumer keeps the legacy v2
  * layout until the connection slice lands.
  */
-function connectionOptInRefusal(data: Dict): ValueError | null {
-  const clients = connectionClients(data) as string[];
+function connectionOptInRefusalForClients(
+  clients: string[],
+  source = '.agents/memory/config.toml',
+): ValueError | null {
   if (!clients.length) return null;
   return new ValueError(
-    '.agents/memory/config.toml still opts into generated [connection]' +
+    `${source} still opts into generated [connection]` +
       ` client files (${clients.join(', ')}), which propagate to fresh` +
       ' worktrees through the legacy v2 .agents/memory/config.md marker' +
       ' chain while config.toml stays git-ignored — keep the legacy v2' +
       ' layout until Basic Memory connections move off [connection], or' +
       ' remove [connection] and reconcile its generated files and ignore' +
       ' entries first (see docs/memory/migration.md)',
+  );
+}
+
+function connectionOptInRefusal(data: Dict): ValueError | null {
+  return connectionOptInRefusalForClients(
+    connectionClients(data) as string[],
   );
 }
 
@@ -1755,6 +1761,18 @@ export function setup_preflight(
         );
       }
       notices.push(...legacy_v2_leftover_notices(root, migrated));
+    } else {
+      const restored = connection_selection(root);
+      if (restored !== null) {
+        const optIn = connectionOptInRefusalForClients(
+          restored[0],
+          'Restored .agents/memory/config.md',
+        );
+        if (optIn !== null) throw optIn;
+      }
+      if (detectLegacyV2Artifacts(root).length) {
+        notices.push(...legacy_v2_leftover_notices(root, null));
+      }
     }
     updated = write_agents_routing_block(
       existing,
