@@ -161,9 +161,9 @@ const CAMEL_CREDENTIAL_KEY =
 const STRICT_CAMEL_CREDENTIAL_KEY =
   /^(?:api|access|secret|private|signing|auth)Key$|^sessionId$/;
 const CREDENTIAL_FLAG_NAME =
-  /^(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|pass(?:word|wd|phrase)?|pwd|cookie|auth|authorization|bearer|credential|credentials|private[-_]?key|pat|jwt)$/i;
+  /^(?:[A-Za-z0-9_-]*[-_])?(?:token|(?:api|access|secret|private|signing|auth)[-_]?key|apikey|secret|pass(?:word|wd|phrase)?|pwd|cookie|auth|authorization|bearer|credential|credentials|session[-_]?id|pat|jwt)$/i;
 const COMPOUND_CREDENTIAL_NAME =
-  /^[A-Za-z0-9_-]*(?:token|api[-_]?key|secret|password|passwd|passphrase|authorization|bearer|credential|credentials)$/i;
+  /^[A-Za-z0-9_-]*(?:token|(?:api|access|secret|private|signing)[-_]?key|secret|password|passwd|passphrase|authorization|bearer|credential|credentials|session[-_]?id)$/i;
 const ENV_CREDENTIAL =
   /^(?:(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD|WD|PHRASE)?|COOKIE|(?<![Oo])AUTH(?:ORIZATION)?|BEARER|CREDENTIAL|PRIVATE_?KEY|SESSION_?ID)|(?:[A-Za-z_][A-Za-z0-9_]*_)?(?:PAT|JWT|PWD))=.+/i;
 const ENV_REF_IN_BEARER =
@@ -192,6 +192,10 @@ const EMBEDDED_CREDENTIAL_TOKEN = new RegExp(
 const CREDENTIAL_HEADER_KEY =
   '(?:(?:proxy-)?authorization|(?:set-)?cookie|[A-Za-z0-9-]*-(?:api-?key|auth(?:orization)?|token|secret|pass(?:word|wd|phrase)?|session(?:-?id)?|credential|cookie)|api-?key|private-token|session-?id)';
 const CREDENTIAL_HEADER_RE = new RegExp(`^(${CREDENTIAL_HEADER_KEY})\\s*:(.*)$`, 'i');
+const EMBEDDED_CREDENTIAL_HEADER_RE = new RegExp(
+  `(?:^|:)${CREDENTIAL_HEADER_KEY}\\s*:`,
+  'i',
+);
 const INLINE_HEADER_FLAG_RE = /^(?:-H[=:]?|--header[=:])(.+)$/;
 const GENERIC_ROUTE_PREFIX = /^(?:auth|session)$/i;
 const TOKEN_ROUTE_NEXT = /^(?:refresh|revoke|introspect|verify)$/i;
@@ -954,11 +958,27 @@ function validateCommandTokens(
           ? singleExpandableValue(token, sepIndex + 1)
           : null;
         const canAllowEnv = singleVal !== null && singleVal === val;
+        const safeCredentialFlagValue =
+          isCredentialFlagName(flagName) &&
+          canAllowEnv &&
+          isEnvRefFlagValue(flagName, val);
+        const gluedShortEnv =
+          prefixLen === 1 &&
+          arg[sepIndex] === '=' &&
+          arg.length > 2 &&
+          isEnvCredentialAssignment(arg.slice(2), canAllowEnv);
+        const gluedShortSafeEnvRef =
+          prefixLen === 1 &&
+          arg[sepIndex] === '=' &&
+          /^[A-Za-z]$/.test(arg[1]) &&
+          /^[A-Za-z_][A-Za-z0-9_]*$/.test(arg.slice(2, sepIndex)) &&
+          canAllowEnv &&
+          isEnvVarReference(val);
         credentialInline =
           val.length > 0 &&
-          ((isCredentialFlagName(flagName) &&
-            !(canAllowEnv && isEnvRefFlagValue(flagName, val))) ||
-            isEnvCredentialAssignment(val, canAllowEnv));
+          ((isCredentialFlagName(flagName) && !safeCredentialFlagValue) ||
+            (!safeCredentialFlagValue && isEnvCredentialAssignment(val, canAllowEnv)) ||
+            gluedShortEnv);
         const valEq = val.indexOf('=');
         const verifiedSafeEnvAssign =
           canAllowEnv &&
@@ -970,7 +990,7 @@ function validateCommandTokens(
           canAllowEnv &&
           val.length > 0 &&
           /^[A-Za-z0-9_-]+$/.test(flagName) &&
-          (isCredentialFlagName(flagName) || verifiedSafeEnvAssign)
+          (isCredentialFlagName(flagName) || verifiedSafeEnvAssign || gluedShortSafeEnvRef)
         ) {
           verifiedSafeEnvRefToken = true;
         }
@@ -984,6 +1004,9 @@ function validateCommandTokens(
         credentialFlag =
           next === undefined ||
           !(canAllowNextEnv && isEnvRefFlagValue(flagName, next.text));
+        if (!credentialFlag && next !== undefined) {
+          skipIndexes.add(index + 1);
+        }
       }
     } else if (eqIndex > 0) {
       const envKey = arg.slice(0, eqIndex);
@@ -1055,7 +1078,7 @@ function validateCommandTokens(
       refuse();
     }
 
-    if (depth < 4 && !verifiedSafeEnvRefToken) {
+    if (!verifiedSafeEnvRefToken) {
       const scanFallback = (text: string, allowUnchanged: boolean): void => {
         const fallbackCommands = splitShellCommands(text);
         const changed =
@@ -1066,6 +1089,7 @@ function validateCommandTokens(
               (fallbackCommands[0].length === 1 &&
                 fallbackCommands[0][0].text !== text)));
         if (!changed) return;
+        if (depth >= 4) refuse();
         for (const cmd of fallbackCommands) {
           validateCommandTokens(cmd, where, false, depth + 1);
         }
@@ -1075,24 +1099,31 @@ function validateCommandTokens(
         scanFallback(arg, false);
       }
 
-      const valueOffset =
-        arg.startsWith('-') && !/^--?$/.test(arg)
-          ? sepIndex > (arg.startsWith('--') ? 2 : 1)
-            ? sepIndex + 1
-            : -1
-          : eqIndex > 0
-            ? eqIndex + 1
-            : -1;
-      if (valueOffset > 0) {
-        const rhs = arg.slice(valueOffset);
-        if (
-          rhs.length > 0 &&
-          (/[\s;|&()`"']/.test(rhs) ||
-            rhs.startsWith('-') ||
-            rhs.includes('=') ||
-            rhs.includes(':'))
-        ) {
-          scanFallback(rhs, true);
+      if (arg.includes(',')) {
+        for (const part of arg.split(',')) {
+          if (part.length > 0) scanFallback(part, true);
+        }
+      } else if (!/^(?:https?|wss?):\/\/[^\s;|&()`"'<>]+$/i.test(arg)) {
+        const valueOffset =
+          arg.startsWith('-') && !/^--?$/.test(arg)
+            ? sepIndex > (arg.startsWith('--') ? 2 : 1)
+              ? sepIndex + 1
+              : -1
+            : sepIndex > 0
+              ? sepIndex + 1
+              : -1;
+        if (valueOffset > 0) {
+          const rhs = arg.slice(valueOffset);
+          if (
+            rhs.length > 0 &&
+            (/[\s;|&()`"']/.test(rhs) ||
+              rhs.startsWith('-') ||
+              rhs.includes('=') ||
+              rhs.includes(':-') ||
+              EMBEDDED_CREDENTIAL_HEADER_RE.test(rhs))
+          ) {
+            scanFallback(rhs, true);
+          }
         }
       }
     }

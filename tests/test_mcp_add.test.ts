@@ -4503,3 +4503,106 @@ test('trailing =/: values, non-env-ref shell assignments, and nested scripts ref
     assert.equal(get(get(built.preview, 'service'), 'id'), id);
   }
 });
+
+test('glued short env flags, depth limit, comma/colon lists, aligned flag names, and --cookie env-ref lists validate cleanly', () => {
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const specDir = temp();
+  const sentinel = 'SEEKRET999';
+
+  const smugglingCommands: string[][] = [
+    ['mcp-server', `-eSECRET_KEY=${sentinel}`],
+    ['mcp-server', `-eAWS_SECRET_ACCESS_KEY=${sentinel}`],
+    ['mcp-server', `-eACCESS_KEY=${sentinel}`],
+    ['mcp-server', `-ePRIVATE_KEY=${sentinel}`],
+    ['mcp-server', `-eSESSION_ID=${sentinel}`],
+    ['mcp-server', `-eCOOKIE=${sentinel}`],
+    ['mcp-server', `-eAUTH=${sentinel}`],
+    ['sh', '-c', `exec docker run -eSECRET_KEY=${sentinel} img`],
+    ['mcp-server', `--a=--b=--c=--d=--e=--token=${sentinel}`],
+    ['env', `A=B=C=D=E=API_KEY=${sentinel}`, 'mcp-server'],
+    ['mcp-server', `--args=--verbose,--token=${sentinel}`],
+    ['mcp-server', `--verbose,--token=${sentinel}`],
+    ['mcp-server', `opts:--token ${sentinel}`],
+    ['mcp-server', `opts:API_KEY=${sentinel}`],
+    ['mcp-server', `a:b:X-Api-Key:${sentinel}`],
+    ['mcp-server', '--aws-secret-access-key', sentinel],
+    ['mcp-server', `--access-key=${sentinel}`],
+    ['mcp-server', `--signing-key=${sentinel}`],
+    ['mcp-server', `--session-id=${sentinel}`],
+    ['sh', '-c', `exec mcp-server --cookie="session=$SESSION; csrf=${sentinel}"`],
+    ['sh', '-c', `exec mcp-server --cookie "session=$SESSION; csrf=${sentinel}"`],
+  ];
+
+  smugglingCommands.forEach((command, idx) => {
+    const spec = {
+      version: 1,
+      id: `r16-smuggle-${idx}`,
+      layer: 'personal',
+      connection: { type: 'stdio', command },
+      clients: ['claude'],
+    };
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections: emptySelections() }),
+      /literal credentials/,
+    );
+    assert.ok(!err.message.includes(sentinel));
+
+    const specPath = join(specDir, `r16-spec-${idx}.json`);
+    writeFileSync(specPath, `${JSON.stringify(spec, null, 2)}\n`);
+    const [cliCode, cliOut, cliErr] = runCli([
+      'add',
+      '--root',
+      root,
+      '--spec',
+      specPath,
+      '--selections-file',
+      selectionsPath,
+    ]);
+    assert.notEqual(cliCode, 0);
+    assert.match(cliErr, /literal credentials/);
+    assert.ok(!cliOut.includes(sentinel));
+    assert.ok(!cliErr.includes(sentinel));
+    assert.equal(existsSync(selectionsPath), false);
+    assert.deepEqual(readdirSync(root), ['AGENTS.md']);
+  });
+
+  for (const [id, command] of [
+    ['benign-glued-short-env-ref', ['sh', '-c', 'exec docker run -eSECRET_KEY=$MY_KEY img']],
+    ['benign-cookie-eq-list', ['sh', '-c', 'exec mcp-server --cookie="session=$SESSION; csrf=$CSRF"']],
+    ['benign-cookie-space-list', ['sh', '-c', 'exec mcp-server --cookie "session=$SESSION; csrf=$CSRF"']],
+    [
+      'benign-tls-key-and-lists',
+      [
+        'mcp-server',
+        '--key=/etc/tls/server.key',
+        '--tls-key=/etc/tls/client.key',
+        '--scopes=repo:read,issues:write',
+        '--mount=type=secret,id=mysecret',
+        '-v/a:/b:ro',
+        '-Dconfig=a=b',
+      ],
+    ],
+    [
+      'benign-long-path-url-tok-auth',
+      [
+        'sh',
+        '-c',
+        'export PATH="/opt/a:/opt/b:/opt/c:/opt/d:/opt/e:/opt/f:$PATH"; exec mcp-server --url="https://api.example.com:8443/v1?mode=read&limit=10" --token-file=/etc/tok --auth-mode=oauth',
+      ],
+    ],
+  ] as const) {
+    const built = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id,
+        layer: 'personal',
+        connection: { type: 'stdio', command },
+        clients: ['claude'],
+      },
+      selections: emptySelections(),
+    });
+    assert.equal(get(get(built.preview, 'service'), 'id'), id);
+  }
+});
