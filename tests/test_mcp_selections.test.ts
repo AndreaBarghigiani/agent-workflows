@@ -407,3 +407,21 @@ test('a selections destination inside another Git checkout or worktree is refuse
     /Git checkout or worktree/,
   );
 });
+
+test('POSIX filenames containing a literal backslash stay flat rather than splitting into subdirs', () => {
+  if (process.platform === 'win32') return;
+  const root = join(temp(), 'project');
+  mkdirSync(root, { recursive: true });
+  const outside = join(temp(), 'outside');
+  mkdirSync(outside, { recursive: true });
+  const literalBackslashPath = join(outside, 'a\\b.json');
+
+  const safePath = assertOutsideCheckout(root, literalBackslashPath);
+  assert.equal(safePath.endsWith('/a\\b.json'), true);
+  assert.equal(existsSync(join(outside, 'a')), false);
+
+  writeSelections(safePath, emptySelections());
+  assert.equal(existsSync(literalBackslashPath), true);
+  assert.equal(existsSync(join(outside, 'a')), false);
+  assert.deepEqual(readSelections(safePath), emptySelections());
+});

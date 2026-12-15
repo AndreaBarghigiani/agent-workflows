@@ -82,7 +82,7 @@ const SERVICE_ID = /^[a-z][a-z0-9-]*$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 const WORKFLOW = /^(?:\*|[a-z][a-z0-9-]*)$/;
 const COMMAND_REF = /^[A-Za-z][A-Za-z0-9_.-]*$/;
-const NO_CONTROLS = /^[^\x00-\x1f]+$/;
+const NO_CONTROLS = /^[^\x00-\x1f\x7f]+$/;
 const WINDOWS_DRIVE = /[A-Za-z]:[/\\]/;
 const VISIBLE_TEXT =
   /[^\t-\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
@@ -156,12 +156,21 @@ function clientOf(value: unknown, where: string): SelectionClient {
  */
 const CREDENTIAL_PARAM_KEY =
   /^(?:.*[_-])?(?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|auth|authorization|bearer|secret|client[_-]?secret|password|passwd|pwd|credential|credentials|private[_-]?key|session(?:[_-]?id)?|jwt|pat|key)$/i;
+const CAMEL_CREDENTIAL_KEY =
+  /(?:^|[a-z0-9])(?:ApiKey|AccessKey|SecretKey|PrivateKey|SigningKey|AuthKey|SessionId|Token|Auth|Authorization|Bearer|Secret|Password|Passwd|Pwd|Credential|Credentials|Jwt|Pat)$/;
+const STRICT_CAMEL_CREDENTIAL_KEY =
+  /^(?:api|access|secret|private|signing|auth)Key$|^sessionId$/;
+const CREDENTIAL_FLAG_NAME =
+  /^(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|auth|authorization|bearer|credential|credentials|private[-_]?key|pat|jwt)$/i;
+const COMPOUND_CREDENTIAL_NAME =
+  /^[A-Za-z0-9_-]*(?:token|apikey|secret|password|passwd|authorization|bearer|credential|credentials)$/i;
 const TOKEN_BODY =
   '(?:' +
   'bearer\\s+(?:[`"\']\\s*)?(?!(?:auth(?:entication)?|flow|mode|scheme|support|headers?)(?:[^A-Za-z0-9_-]|$))[^\\s`"\'()\\[\\]{}<>,;]+' +
   '|sk-[A-Za-z0-9_-]{6,}' +
   '|(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{6,}' +
   '|gh[pousr]_[A-Za-z0-9]{6,}' +
+  '|github_pat_[A-Za-z0-9_]{10,}' +
   '|glpat-[A-Za-z0-9_-]{6,}' +
   '|xox[baprs]-[A-Za-z0-9-]{6,}' +
   '|AKIA[0-9A-Z]{16}' +
@@ -169,32 +178,46 @@ const TOKEN_BODY =
   ')';
 const LITERAL_CREDENTIAL = new RegExp(`^${TOKEN_BODY}$`, 'i');
 const EMBEDDED_CREDENTIAL_TOKEN = new RegExp(
-  `(?:^|[^A-Za-z0-9_])${TOKEN_BODY}(?=$|[^A-Za-z0-9_.-])`,
+  `(?:^|[^A-Za-z0-9_])${TOKEN_BODY}(?=$|[^A-Za-z0-9_])`,
   'i',
 );
-const ARG_CREDENTIAL_INLINE =
-  /^--?(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|auth|authorization|bearer|credential|private[-_]?key|pat|jwt)[=:].+/i;
-const ARG_CREDENTIAL_FLAG =
-  /^--?(?:[A-Za-z0-9_-]*[-_])?(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|auth|authorization|bearer|credential|private[-_]?key|pat|jwt)$/i;
 const HEADER_CREDENTIAL_NAME =
   /^(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-access-token)\s*:/i;
 const HEADER_CREDENTIAL_INLINE =
   /^--header[=:](?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-access-token)\s*:/i;
 const HEADER_CREDENTIAL_VALUE =
   /^(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-access-token)\s*:\s*\S+/i;
-const ENV_CREDENTIAL =
-  /^(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD)?|AUTH|CREDENTIAL|PRIVATE_?KEY|PAT|JWT)=.+/i;
 const GENERIC_ROUTE_PREFIX = /^(?:auth|session)$/i;
-const SAFE_AUTH_ROUTE_NEXT =
-  /^(?:mcp|sse|rpc|ws|api|docs|info|status|health|oauth|oauth2|oidc|callback|login|logout|authorize|consent|token|refresh|revoke|introspect|verify|device|register|metadata|jwks|session|sessions|start|init|connect|disconnect|stream|events|messages|graphql|server|endpoint|proxy|gateway|public|v\d+(?:\.\d+)?)$/i;
 const TOKEN_ROUTE_NEXT = /^(?:refresh|revoke|introspect|verify)$/i;
 
-function uriDecoded(text: string): string {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    return text;
+function isCredentialFlagName(name: string): boolean {
+  if (
+    /^(?:[A-Za-z0-9_-]*[-_])?oauth2?$/i.test(name) ||
+    /[a-z0-9]Oauth2?$/.test(name)
+  ) {
+    return false;
   }
+  return (
+    CREDENTIAL_FLAG_NAME.test(name) ||
+    CAMEL_CREDENTIAL_KEY.test(name) ||
+    STRICT_CAMEL_CREDENTIAL_KEY.test(name) ||
+    COMPOUND_CREDENTIAL_NAME.test(name)
+  );
+}
+
+function uriDecodedFully(text: string): string {
+  let current = text;
+  for (let pass = 0; pass < 3; pass += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      break;
+    }
+    if (next === current) break;
+    current = next;
+  }
+  return current;
 }
 
 function rawUrlParts(url: string): { path: string; query: string; fragment: string } | null {
@@ -206,24 +229,33 @@ function rawUrlParts(url: string): { path: string; query: string; fragment: stri
   }
 }
 
-/** Whether a URL raw pathname contains `.`, `..`, or backslash segments. */
+/** Whether a URL raw pathname contains `.`, `..`, or backslash segments (including encoded `%5c`). */
 function hasDotPathSegments(url: string): boolean {
   const raw = rawUrlParts(url);
-  if (raw === null || raw.path.includes('\\')) return true;
+  if (raw === null) return true;
+  if (raw.path.includes('\\') || uriDecodedFully(raw.path).includes('\\')) return true;
   return raw.path.split('/').some((segment) => {
-    const decoded = uriDecoded(segment);
+    const decoded = uriDecodedFully(segment);
     return segment === '.' || segment === '..' || decoded === '.' || decoded === '..';
   });
 }
 
 /** Whether one URL parameter name/value pair carries a literal credential. */
 function credentialParam(key: string, value: string): boolean {
-  const name = uriDecoded(key);
-  const val = uriDecoded(value);
+  const name = uriDecodedFully(key);
+  const val = uriDecodedFully(value);
+  const plusDecoded = uriDecodedFully(value.replace(/\+/g, ' '));
   return (
     CREDENTIAL_PARAM_KEY.test(name) ||
+    CAMEL_CREDENTIAL_KEY.test(name) ||
+    STRICT_CAMEL_CREDENTIAL_KEY.test(name) ||
     LITERAL_CREDENTIAL.test(name) ||
-    LITERAL_CREDENTIAL.test(val)
+    EMBEDDED_CREDENTIAL_TOKEN.test(name) ||
+    LITERAL_CREDENTIAL.test(val) ||
+    EMBEDDED_CREDENTIAL_TOKEN.test(val) ||
+    EMBEDDED_CREDENTIAL_TOKEN.test(plusDecoded) ||
+    REF_CREDENTIAL_ASSIGNMENT.test(val) ||
+    REF_CREDENTIAL_ASSIGNMENT.test(plusDecoded)
   );
 }
 
@@ -278,15 +310,44 @@ function hasUrlCredentials(text: string): boolean {
 function assertNoCredentialArgs(args: readonly string[], where: string): void {
   for (const [index, arg] of args.entries()) {
     const next = index + 1 < args.length ? args[index + 1] : undefined;
+    const eqIndex = arg.indexOf('=');
+    const colonIndex = arg.indexOf(':');
+    const sepIndex =
+      eqIndex >= 0 && (colonIndex < 0 || eqIndex < colonIndex)
+        ? eqIndex
+        : colonIndex;
+
+    let credentialFlag = false;
+    let credentialInline = false;
+    let credentialEnv = false;
+
+    if (arg.startsWith('-') && !/^--?$/.test(arg)) {
+      const prefixLen = arg.startsWith('--') ? 2 : 1;
+      if (sepIndex > prefixLen) {
+        const flagName = arg.slice(prefixLen, sepIndex);
+        const val = arg.slice(sepIndex + 1);
+        credentialInline = val.length > 0 && isCredentialFlagName(flagName);
+      } else {
+        credentialFlag = isCredentialFlagName(arg.slice(prefixLen));
+      }
+    } else if (eqIndex > 0) {
+      const envKey = arg.slice(0, eqIndex);
+      const val = arg.slice(eqIndex + 1);
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) && val.length > 0) {
+        credentialEnv =
+          CREDENTIAL_PARAM_KEY.test(envKey) || isCredentialFlagName(envKey);
+      }
+    }
+
     if (
-      ARG_CREDENTIAL_INLINE.test(arg) ||
-      ARG_CREDENTIAL_FLAG.test(arg) ||
+      credentialInline ||
+      credentialFlag ||
       ((arg === '-H' || arg === '--header') &&
         next !== undefined &&
         HEADER_CREDENTIAL_NAME.test(next)) ||
       HEADER_CREDENTIAL_INLINE.test(arg) ||
       HEADER_CREDENTIAL_VALUE.test(arg) ||
-      ENV_CREDENTIAL.test(arg) ||
+      credentialEnv ||
       LITERAL_CREDENTIAL.test(arg) ||
       EMBEDDED_CREDENTIAL_TOKEN.test(arg) ||
       hasUrlCredentials(arg)
@@ -318,12 +379,17 @@ function argList(value: unknown, where: string): string[] {
   return args;
 }
 
+function isSafeEnvName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    ENV_NAME.test(value) &&
+    !LITERAL_CREDENTIAL.test(value) &&
+    !EMBEDDED_CREDENTIAL_TOKEN.test(value)
+  );
+}
+
 function envNameOf(value: unknown, where: string): string {
-  if (
-    typeof value !== 'string' ||
-    !ENV_NAME.test(value) ||
-    LITERAL_CREDENTIAL.test(value)
-  ) {
+  if (!isSafeEnvName(value)) {
     throw new ValueError(`${where} must match ^[A-Z][A-Z0-9_]*$ — credential names only, never values`);
   }
   return value;
@@ -367,7 +433,7 @@ const HOST_PORT =
 const PRIVATE_HOST =
   /\b(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))\b/i;
 const REF_CREDENTIAL_ASSIGNMENT =
-  /\b[A-Za-z0-9_-]*(?:api[-_]?key|apikey|token|access[-_]?token|refresh[-_]?token|auth|authorization|bearer|secret|client[-_]?secret|password|passwd|pwd|credential|credentials|private[-_]?key|session[-_]?id|jwt|pat)\b[`"']?\s*[=:]\s*\S+/i;
+  /\b[A-Za-z0-9_-]*(?:api[-_]?key|apikey|token|access[-_]?token|refresh[-_]?token|auth|authorization|bearer|secret|client[-_]?secret|password|passwd|pwd|credential|credentials|private[-_]?key|session[-_]?id|jwt|pat)\b[`"'\])}>]*\s*[=:]\s*\S+/i;
 
 function isSafeProjectText(value: unknown): value is string {
   return (
@@ -399,8 +465,8 @@ function isSafeCommandRef(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     COMMAND_REF.test(value) &&
-    !LITERAL_CREDENTIAL.test(value) &&
-    !EMBEDDED_CREDENTIAL_TOKEN.test(value)
+    isSafeProjectText(value) &&
+    !LITERAL_CREDENTIAL.test(value)
   );
 }
 
@@ -432,7 +498,10 @@ function purePosixAsPosix(reference: string): string {
 }
 
 function normalizedRepoPath(value: string): boolean {
-  if ([...value].some((c) => (c.codePointAt(0) ?? 0) < 32)) return false;
+  if ([...value].some((c) => {
+    const cp = c.codePointAt(0) ?? 0;
+    return cp < 32 || cp === 127;
+  })) return false;
   if (value.includes('\\') || WINDOWS_DRIVE.test(value)) return false;
   return (
     !value.startsWith('/') &&
@@ -783,6 +852,27 @@ export function parseAddSpec(input: unknown): AddSpec {
   return out;
 }
 
+function looksLikeCredentialSegment(segment: string): boolean {
+  if (LITERAL_CREDENTIAL.test(segment) || EMBEDDED_CREDENTIAL_TOKEN.test(segment)) {
+    return true;
+  }
+  if (/^(?:(?:[a-z]+-)?v\d+(?:\.\d+)?|oauth2|oidc|mcp|sse|rpc|ws|api)$/i.test(segment)) {
+    return false;
+  }
+  if (
+    /(?:secret|seekret|token|passwd|password|apikey|api[_-]?key|credential|bearer)/i.test(
+      segment,
+    )
+  ) {
+    return true;
+  }
+  if (/[\d_+=]/.test(segment)) return true;
+  if (/[A-Z]/.test(segment) && segment.length >= 6) return true;
+  if (/^[A-Z]{4,}$/.test(segment)) return true;
+  if (!segment.includes('-') && segment.length >= 20) return true;
+  return false;
+}
+
 function pathSegmentsContainCredential(segments: readonly string[]): boolean {
   for (const [index, segment] of segments.entries()) {
     if (LITERAL_CREDENTIAL.test(segment) || EMBEDDED_CREDENTIAL_TOKEN.test(segment)) {
@@ -795,13 +885,22 @@ function pathSegmentsContainCredential(segments: readonly string[]): boolean {
     if (sepIndex > 0 && sepIndex < segment.length - 1) {
       const left = segment.slice(0, sepIndex);
       const right = segment.slice(sepIndex + 1);
-      if (CREDENTIAL_PARAM_KEY.test(left) || LITERAL_CREDENTIAL.test(right)) {
+      if (
+        CREDENTIAL_PARAM_KEY.test(left) ||
+        CAMEL_CREDENTIAL_KEY.test(left) ||
+        STRICT_CAMEL_CREDENTIAL_KEY.test(left) ||
+        LITERAL_CREDENTIAL.test(right) ||
+        EMBEDDED_CREDENTIAL_TOKEN.test(right)
+      ) {
         return true;
       }
     }
     if (CREDENTIAL_PARAM_KEY.test(segment) && index + 1 < segments.length) {
       const next = segments[index + 1];
-      if (GENERIC_ROUTE_PREFIX.test(segment) && SAFE_AUTH_ROUTE_NEXT.test(next)) {
+      if (
+        GENERIC_ROUTE_PREFIX.test(segment) &&
+        (next.toLowerCase() === 'token' || !looksLikeCredentialSegment(next))
+      ) {
         continue;
       }
       if (/^token$/i.test(segment) && TOKEN_ROUTE_NEXT.test(next)) {
@@ -816,7 +915,7 @@ function pathSegmentsContainCredential(segments: readonly string[]): boolean {
 /**
  * Whether either the raw unnormalized pathname or the WHATWG URL pathname
  * carries credential-shaped segments or token literals, while allowing
- * ordinary route forms such as `/auth/mcp` or `/auth/v1/mcp`.
+ * ordinary route forms such as `/auth/product/mcp` or `/auth/v1/mcp`.
  */
 function hasCredentialUrlPath(url: string): boolean {
   const paths: string[] = [];
@@ -831,8 +930,8 @@ function hasCredentialUrlPath(url: string): boolean {
     pathSegmentsContainCredential(
       pathname
         .split('/')
-        .filter((segment) => segment.length > 0)
-        .map(uriDecoded),
+        .flatMap((segment) => uriDecodedFully(segment).split('/'))
+        .filter((segment) => segment.length > 0),
     ),
   );
 }
@@ -1265,7 +1364,16 @@ export function redactPersonalSelection(entry: PersonalServiceSelection): JsonOb
       url: redactedEndpointUrl(endpointReport(entry.url)) ?? '<redacted-url>',
       clients,
     };
-    if (entry.auth !== undefined) out.auth = structuredClone(entry.auth);
+    if (entry.auth !== undefined) {
+      const authCopy = structuredClone(entry.auth) as JsonObject;
+      if (
+        typeof authCopy.credential_ref === 'string' &&
+        !isSafeEnvName(authCopy.credential_ref)
+      ) {
+        authCopy.credential_ref = '<redacted-credential-ref>';
+      }
+      out.auth = authCopy;
+    }
     return out;
   }
   return {
@@ -1341,8 +1449,20 @@ function redactManifestDocument(doc: JsonObject): JsonObject {
     ) {
       copy.verification.description = '<redacted-verification>';
     }
+    if (Array.isArray(copy.credential_refs)) {
+      copy.credential_refs = copy.credential_refs.map((entry) =>
+        isSafeEnvName(entry) ? entry : '<redacted-credential-ref>',
+      );
+    }
     const connection = copy.connection;
     if (!isObject(connection)) return copy;
+    if (
+      isObject(connection.auth) &&
+      typeof connection.auth.credential_ref === 'string' &&
+      !isSafeEnvName(connection.auth.credential_ref)
+    ) {
+      (connection.auth as JsonObject).credential_ref = '<redacted-credential-ref>';
+    }
     if (
       connection.type === 'remote' &&
       typeof connection.url === 'string' &&
@@ -1513,7 +1633,13 @@ export function buildMcpAdd(options: {
     service = {
       id: spec.id,
       layer: 'personal',
-      ...(spec.purpose !== undefined ? { purpose: spec.purpose } : {}),
+      ...(spec.purpose !== undefined
+        ? {
+            purpose: isSafeProjectText(spec.purpose)
+              ? spec.purpose
+              : '<redacted-purpose>',
+          }
+        : {}),
       selection: redactPersonalSelection(entry),
       clients: stepClients,
     };
@@ -1651,13 +1777,24 @@ export function withAddLocks<T>(
   const safeSelectionsPath = assertOutsideCheckout(root, selectionsPath);
   const selectionsDir = dirname(safeSelectionsPath);
   const manifestLock = manifestLockPath(root);
-  mkdirSync(selectionsDir, { recursive: true });
-  mkdirSync(dirname(manifestLock), { recursive: true });
-  const selectionsLock = join(
-    realpathSync(selectionsDir),
-    `${basename(safeSelectionsPath)}.lock`,
-  );
-  const locks = [selectionsLock, manifestLock];
+  const lockRefusal = (): never => {
+    throw new ValueError(
+      'unable to acquire confirmation lock for MCP selections or manifest; verify directory permissions outside every checkout — no files written',
+    );
+  };
+  let selectionsLock: string;
+  try {
+    mkdirSync(selectionsDir, { recursive: true });
+    mkdirSync(dirname(manifestLock), { recursive: true });
+    selectionsLock = join(
+      realpathSync(selectionsDir),
+      `${basename(safeSelectionsPath)}.lock`,
+    );
+  } catch (error) {
+    if (error instanceof ValueError) throw error;
+    lockRefusal();
+  }
+  const locks = [selectionsLock!, manifestLock];
   const acquired: string[] = [];
   try {
     for (const lock of locks) {
@@ -1670,13 +1807,17 @@ export function withAddLocks<T>(
             'another mcp_configure add or adoption confirmation is in progress; retry after reviewing a fresh preview — no files written',
           );
         }
-        throw error;
+        lockRefusal();
       }
     }
     return fn();
   } finally {
     for (const lock of acquired.slice().reverse()) {
-      rmdirSync(lock);
+      try {
+        rmdirSync(lock);
+      } catch {
+        // Best-effort unlock cleanup; never replace the original outcome with an OS path.
+      }
     }
   }
 }

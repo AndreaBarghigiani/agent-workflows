@@ -2422,3 +2422,308 @@ test('inaccessible manifest parent and selections parent refuse without echoing 
     chmodSync(lockedDir, 0o755);
   }
 });
+
+test('sentence-ending tokens, bracketed assignments and private host command_ref refuse', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinels = [
+    'ghp_1234567890abcdef',
+    'github_pat_1234567890abcdef',
+    'sk-secret123456',
+    'SEEKRET-999',
+    'service.internal',
+    'nas.ts.net',
+  ];
+
+  const badSpecs: Array<[Record<string, unknown>, RegExp]> = [
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: 'Use ghp_1234567890abcdef.' },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      projectRemoteSpec({
+        purpose: 'Query internal endpoint using sk-secret123456.',
+      }),
+      /purpose must not contain/,
+    ],
+    [
+      projectRemoteSpec({
+        verification: 'Inspect read status with github_pat_1234567890abcdef.',
+      }),
+      /verification must not contain/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: 'Set [token] = SEEKRET-999 in env.' },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      projectRemoteSpec({
+        purpose: 'Configure (api_key): SEEKRET-999 locally.',
+      }),
+      /purpose must not contain/,
+    ],
+    [
+      projectRemoteSpec({
+        id: 'local-cmd',
+        connection: { type: 'stdio', command_ref: 'service.internal' },
+      }),
+      /command_ref/,
+    ],
+    [
+      projectRemoteSpec({
+        id: 'local-cmd-ts',
+        connection: { type: 'stdio', command_ref: 'nas.ts.net' },
+      }),
+      /command_ref/,
+    ],
+  ];
+
+  for (const [spec, pattern] of badSpecs) {
+    const error = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      pattern,
+    );
+    for (const sentinel of sentinels) assert.ok(!error.message.includes(sentinel));
+  }
+});
+
+test('personal purpose and legacy manifest credential refs are redacted in preview only', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+
+  // Personal purpose carrying a private endpoint + local path never leaks into preview.
+  const privatePurpose = 'Connect to http://127.0.0.1:8443/mcp via /private/tmp/app';
+  const builtPersonal = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec({ purpose: privatePurpose }),
+    selections,
+  });
+  noLeak(builtPersonal.preview, ['127.0.0.1', '8443', '/private/tmp/app'], 'personal preview');
+  assert.equal(get(get(builtPersonal.preview, 'service'), 'purpose'), '<redacted-purpose>');
+
+  // Existing manifest entry carrying an AWS-key-shaped credential_ref(s) is redacted in
+  // preview.manifest.document while leaving the existing manifest entry on disk untouched.
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  writeFileSync(
+    join(root, '.agents', 'mcp-requirements.json'),
+    `${JSON.stringify(
+      {
+        version: 1,
+        services: [
+          {
+            id: 'legacy-key',
+            purpose: 'Legacy remote service.',
+            required: false,
+            workflows: ['*'],
+            guidance: ['AGENTS.md'],
+            credential_refs: ['AKIAIOSFODNN7EXAMPLE'],
+            connection: {
+              type: 'remote',
+              url: 'https://legacy.example.test/mcp',
+              auth: { mechanism: 'api-key', credential_ref: 'AKIAIOSFODNN7EXAMPLE' },
+            },
+            verification: { description: 'Read one item.', read_only: true },
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const appended = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'fresh-service' }),
+    selections,
+  });
+  noLeak(appended.preview, ['AKIAIOSFODNN7EXAMPLE'], 'project preview');
+  const writeServices = get(appended.writeManifestDocument, 'services') as Array<Record<string, unknown>>;
+  assert.deepEqual(writeServices[0].credential_refs, ['AKIAIOSFODNN7EXAMPLE']);
+  assert.equal(
+    ((writeServices[0].connection as Record<string, unknown>).auth as Record<string, unknown>).credential_ref,
+    'AKIAIOSFODNN7EXAMPLE',
+  );
+});
+
+test('camelCase credential flags and encoded quoted query tokens refuse without echo', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'tool');
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinels = ['SEEKRET-999', 'sk-secret123456', 'ghp_1234567890abcdef'];
+
+  for (const spec of [
+    {
+      version: 1,
+      id: 'camel-flag',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--accessToken', 'SEEKRET-999'] },
+      clients: ['claude'],
+    },
+    {
+      version: 1,
+      id: 'camel-inline',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--clientSecret=SEEKRET-999'] },
+      clients: ['claude'],
+    },
+    {
+      version: 1,
+      id: 'camel-split',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--mcp'] },
+      clients: ['claude'],
+      client_args: { claude: ['--apiKey', 'SEEKRET-999'] },
+    },
+    {
+      version: 1,
+      id: 'url-arg-encoded',
+      layer: 'personal',
+      connection: {
+        type: 'stdio',
+        command: [exe, 'https://private.example.test/mcp?note=%22sk-secret123456%22'],
+      },
+      clients: ['claude'],
+    },
+  ]) {
+    const error = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      /literal credentials/,
+    );
+    for (const sentinel of sentinels) assert.ok(!error.message.includes(sentinel));
+  }
+
+  for (const url of [
+    'https://private.example.test/mcp?note=%22sk-secret123456%22',
+    'https://private.example.test/mcp?q=%60ghp_1234567890abcdef%60',
+    'https://private.example.test/mcp#frag=%22Bearer%20SEEKRET-999%22',
+    'https://private.example.test/mcp?accessToken=SEEKRET-999',
+  ]) {
+    const error = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      /literal credentials/,
+    );
+    for (const sentinel of sentinels) assert.ok(!error.message.includes(sentinel));
+  }
+});
+
+test('ordinary nested auth routes pass while DEL control chars and %5c segments refuse', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+
+  for (const url of [
+    'https://mcp.example.com/auth/product/mcp',
+    'https://mcp.example.com/auth/billing-service/mcp',
+    'https://mcp.example.com/auth/token',
+    'https://mcp.example.com/session/workspace/mcp',
+  ]) {
+    const proj = buildMcpAdd({
+      root,
+      spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+      selections,
+    });
+    assert.equal(get(get(get(proj.preview, 'service'), 'connection'), 'url'), url);
+    const pers = buildMcpAdd({
+      root,
+      spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+      selections,
+    });
+    assert.equal(get(get(pers.preview, 'service'), 'id'), 'paper-remote');
+  }
+
+  // Credential segments directly under /auth/token/... continue to refuse.
+  const authTokenLeak = throwsRefusal(
+    () =>
+      buildMcpAdd({
+        root,
+        spec: projectRemoteSpec({
+          connection: { type: 'remote', url: 'https://mcp.example.com/auth/token/SEEKRET-999' },
+        }),
+        selections,
+      }),
+    /embed credentials in its path/,
+  );
+  assert.ok(!authTokenLeak.message.includes('SEEKRET-999'));
+
+  for (const [url, pattern] of [
+    ['https://mcp.example.com/mcp\x7f', /whitespace or control characters/],
+    ['https://mcp.example.com/v1/%5c/mcp', /canonical path without/],
+    ['https://mcp.example.com/v1/%5C/mcp', /canonical path without/],
+  ] as const) {
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      pattern,
+    );
+    throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      pattern,
+    );
+  }
+});
+
+test('read-only selections directory refuses --confirm lock and writes without echoing paths', () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+
+  const root = makeRoot();
+  const base = temp();
+  const roDir = join(base, 'readonly-sel');
+  mkdirSync(roDir, { recursive: true });
+  const selectionsPath = join(roDir, 'mcp-selections.json');
+  const specPath = specFile(root, personalRemoteSpec());
+
+  const [prevCode, prevOut, prevErr] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+  ]);
+  assert.equal(prevCode, 0, prevErr);
+  const digest = get(pyJsonLoads(prevOut), 'preview_digest') as string;
+  assert.equal(typeof digest, 'string');
+
+  chmodSync(roDir, 0o555);
+  try {
+    const [confirmCode, confirmOut, confirmErr] = runCli([
+      'add',
+      '--root',
+      root,
+      '--spec',
+      specPath,
+      '--selections-file',
+      selectionsPath,
+      '--confirm',
+      '--preview-digest',
+      digest,
+    ]);
+    assert.equal(confirmCode, 1);
+    assert.match(confirmErr, /unable to acquire confirmation lock/);
+    assert.ok(!`${confirmOut}${confirmErr}`.includes(roDir));
+    assert.ok(!`${confirmOut}${confirmErr}`.includes(selectionsPath));
+
+    assert.throws(
+      () => writeSelections(selectionsPath, emptySelections()),
+      (error: Error) =>
+        error instanceof ValueError &&
+        /Unable to write MCP selections file/.test(error.message) &&
+        !error.message.includes(roDir) &&
+        !error.message.includes(selectionsPath),
+    );
+  } finally {
+    chmodSync(roDir, 0o755);
+  }
+});

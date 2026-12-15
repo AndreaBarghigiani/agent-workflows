@@ -396,7 +396,14 @@ export function readSelections(path: string): McpSelections {
 export function writeSelections(path: string, selections: McpSelections): void {
   const safePath = resolvePhysicalSelectionsPath(path);
   const validated = validateSelections(selections);
-  atomicWrite(safePath, `${pyJson(validated, 2)}\n`);
+  try {
+    atomicWrite(safePath, `${pyJson(validated, 2)}\n`);
+  } catch (error) {
+    if (error instanceof ValueError) throw error;
+    throw new ValueError(
+      'Unable to write MCP selections file; verify directory and file permissions outside every checkout',
+    );
+  }
 }
 
 /** Whether this exact client registration already has a declined choice. */
@@ -531,7 +538,10 @@ function resolvePhysicalSelectionsPath(
     current = realpathSync(process.cwd());
     rest = rawPath;
   }
-  const parts = rest.split(/[/\\]+/).filter((part) => part !== '');
+  const splitPattern = sep === '\\' ? /[/\\]+/ : /\/+/;
+  const trailingSep = sep === '\\' ? /[/\\]$/ : /\/$/;
+  const trailingDot = sep === '\\' ? /(?:^|[/\\])\.{1,2}$/ : /(?:^|\/)\.{1,2}$/;
+  const parts = rest.split(splitPattern).filter((part) => part !== '');
   for (const [index, part] of parts.entries()) {
     if (part === '.') continue;
     if (part === '..') {
@@ -594,8 +604,8 @@ function resolvePhysicalSelectionsPath(
   }
   if (
     parts.length === 0 ||
-    /[/\\]$/.test(rawPath) ||
-    /(?:^|[/\\])\.{1,2}$/.test(rawPath) ||
+    trailingSep.test(rawPath) ||
+    trailingDot.test(rawPath) ||
     safeLstat(current)?.isDirectory() === true
   ) {
     throw new ValueError(
