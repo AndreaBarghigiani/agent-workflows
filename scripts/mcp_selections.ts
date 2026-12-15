@@ -573,12 +573,28 @@ function resolvePhysicalSelectionsPath(
   return current;
 }
 
+function hasGitCheckoutAncestor(safePath: string): boolean {
+  let dir = dirname(safePath);
+  for (;;) {
+    if (
+      basename(dir) === '.git' ||
+      lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined
+    ) {
+      return true;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
 /**
  * Refuse a machine-local output path inside the checkout — lexically,
- * through any intermediate symlink, and through a `..` that collapses
- * back into it — then return the resolved physical selections path that
- * every read, write, lock and digest must share so no caller can operate
- * on a divergent lexical spelling.
+ * through any intermediate symlink, through a `..` that collapses
+ * back into it, and inside any Git checkout or sibling worktree — then
+ * return the resolved physical selections path that every read, write,
+ * lock and digest must share so no caller can operate on a divergent
+ * lexical spelling.
  */
 export function assertOutsideCheckout(root: string, path: string): string {
   const resolvedRoot = resolve(root);
@@ -602,6 +618,11 @@ export function assertOutsideCheckout(root: string, path: string): string {
     isInside(canonRoot, canonicalPath(safePath))
   ) {
     refuse();
+  }
+  if (hasGitCheckoutAncestor(safePath)) {
+    throw new ValueError(
+      'MCP selections file is inside a Git checkout or worktree; it must stay machine-local outside every checkout',
+    );
   }
   return safePath;
 }

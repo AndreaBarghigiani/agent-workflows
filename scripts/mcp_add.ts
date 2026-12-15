@@ -156,18 +156,18 @@ function clientOf(value: unknown, where: string): SelectionClient {
 const CREDENTIAL_PARAM_KEY =
   /^(?:.*[_-])?(?:api[_-]?key|apikey|token|access[_-]?token|refresh[_-]?token|auth|authorization|bearer|secret|client[_-]?secret|password|passwd|pwd|credential|credentials|private[_-]?key|session(?:[_-]?id)?|jwt|pat|key)$/i;
 const LITERAL_CREDENTIAL =
-  /^(?:bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
+  /^(?:bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 const ARG_CREDENTIAL_INLINE =
   /^--?[A-Za-z0-9_-]*(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|auth|authorization|bearer|credential|private[-_]?key|pat|jwt)[=:].+/i;
 const ARG_CREDENTIAL_FLAG =
-  /^--?[A-Za-z0-9_-]*(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|authorization|bearer|credential|private[-_]?key|pat|jwt)$/i;
+  /^--?[A-Za-z0-9_-]*(?:token|api[-_]?key|apikey|secret|password|passwd|pwd|auth|authorization|bearer|credential|private[-_]?key|pat|jwt)$/i;
 const HEADER_CREDENTIAL_NAME = /^(?:authorization|x-api-key|api-key)\s*:/i;
 const HEADER_CREDENTIAL_INLINE =
   /^--header[=:](?:authorization|x-api-key|api-key)\s*:/i;
 const HEADER_CREDENTIAL_VALUE =
   /^(?:authorization|x-api-key|api-key)\s*:\s*\S+/i;
 const ENV_CREDENTIAL =
-  /^[A-Za-z_][A-Za-z0-9_]*(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD)?|AUTH|CREDENTIAL|PRIVATE_?KEY|PAT|JWT)=.+/i;
+  /^(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|API_?KEY|SECRET|PASS(?:WORD)?|AUTH|CREDENTIAL|PRIVATE_?KEY|PAT|JWT)=.+/i;
 
 function uriDecoded(text: string): string {
   try {
@@ -279,6 +279,10 @@ const HOST_PORT =
   /[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:\d{1,5}(?:\/|[^A-Za-z0-9_-]|$)/;
 const PRIVATE_HOST =
   /\b(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:local|lan|internal|home|corp|ts\.net|localhost))\b/i;
+const REF_CREDENTIAL_ASSIGNMENT =
+  /\b[A-Za-z0-9_-]*(?:api[-_]?key|apikey|token|access[-_]?token|refresh[-_]?token|auth|authorization|bearer|secret|client[-_]?secret|password|passwd|pwd|credential|credentials|private[-_]?key|session[-_]?id|jwt|pat)\b\s*[=:]\s*\S+/i;
+const REF_LITERAL_CREDENTIAL =
+  /(?:^|\s)(?:bearer\s+\S+|sk-[A-Za-z0-9_-]{8,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?=\s|$)/i;
 
 function isSafeLocalConfigRef(value: unknown): value is string {
   return (
@@ -296,7 +300,9 @@ function isSafeLocalConfigRef(value: unknown): value is string {
     !IPV4_LITERAL.test(value) &&
     !IPV6_LITERAL.test(value) &&
     !HOST_PORT.test(value) &&
-    !PRIVATE_HOST.test(value)
+    !PRIVATE_HOST.test(value) &&
+    !REF_CREDENTIAL_ASSIGNMENT.test(value) &&
+    !REF_LITERAL_CREDENTIAL.test(value)
   );
 }
 
@@ -305,8 +311,8 @@ function localConfigRefOf(value: unknown, where: string): string {
     throw new ValueError(
       `${where} must be a non-empty machine-independent pointer, not an ` +
         'absolute or machine-specific path, URL, IP literal, host:port ' +
-        'endpoint or private hostname; describe where the separately ' +
-        'configured local connection details live instead',
+        'endpoint, private hostname or literal credential; describe where the ' +
+        'separately configured local connection details live instead',
     );
   }
   return value;
@@ -659,6 +665,38 @@ export function parseAddSpec(input: unknown): AddSpec {
   return out;
 }
 
+/** Whether a URL pathname carries credential-shaped segments or token literals. */
+function hasCredentialUrlPath(url: string): boolean {
+  let pathname: string;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    return false;
+  }
+  const segments = pathname
+    .split('/')
+    .filter((segment) => segment.length > 0)
+    .map(uriDecoded);
+  for (const [index, segment] of segments.entries()) {
+    if (LITERAL_CREDENTIAL.test(segment)) return true;
+    const eq = segment.indexOf('=');
+    const colon = segment.indexOf(':');
+    const sepIndex =
+      eq >= 0 && (colon < 0 || eq < colon) ? eq : colon;
+    if (sepIndex > 0 && sepIndex < segment.length - 1) {
+      const left = segment.slice(0, sepIndex);
+      const right = segment.slice(sepIndex + 1);
+      if (CREDENTIAL_PARAM_KEY.test(left) || LITERAL_CREDENTIAL.test(right)) {
+        return true;
+      }
+    }
+    if (CREDENTIAL_PARAM_KEY.test(segment) && index + 1 < segments.length) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Validate one remote URL for a project manifest entry. Runs before any
  * `mcpRequirements.diagnostics` call so raw URLs — which may carry a pasted
@@ -698,6 +736,11 @@ function manifestRemoteUrl(value: unknown, where: string): string {
       `(${redacted}) does not resolve to a public endpoint; private, loopback and link-local endpoints stay machine-local — use 'local_config_ref' or layer 'personal' instead`,
     );
   }
+  if (hasCredentialUrlPath(url)) {
+    refuse(
+      `(${redacted}) must not embed credentials in its path; use 'auth' with a credential_ref naming an environment variable or OAuth instead`,
+    );
+  }
   return url;
 }
 
@@ -721,6 +764,11 @@ function personalRemoteUrl(value: unknown, where: string, notes: string[]): stri
   if (report.userinfo_redacted) {
     refuse(
       `(${redacted}) must not embed credentials; use auth with a credential_ref naming the environment variable instead`,
+    );
+  }
+  if (hasCredentialUrlPath(url)) {
+    refuse(
+      `(${redacted}) must not embed credentials in its path; use auth with a credential_ref naming an environment variable or OAuth instead`,
     );
   }
   // A literal credential hiding in a query or fragment parameter refuses
@@ -998,11 +1046,12 @@ function manifestSnapshot(root: string): { path: string; document: JsonObject | 
       throw new ValueError('mcp_configure add requires a regular checkout manifest and directory');
     }
   }
-  const bytes = lstatSync(path, { throwIfNoEntry: false }) ? readFileSync(path) : null;
+  let bytes: Buffer | null = null;
   let document: JsonObject | null = null;
-  if (bytes !== null) {
+  if (lstatSync(path, { throwIfNoEntry: false })) {
     let loaded: unknown;
     try {
+      bytes = readFileSync(path);
       loaded = mcpRequirements.loadManifest(root);
     } catch {
       throw new ValueError(
@@ -1100,6 +1149,7 @@ function manifestUrlSafe(url: string): boolean {
     !report.userinfo_redacted &&
     !report.query_redacted &&
     !report.fragment_redacted &&
+    !hasCredentialUrlPath(url) &&
     MANIFEST_URL.test(url) &&
     report.host_class === 'public'
   );

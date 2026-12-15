@@ -1870,3 +1870,185 @@ test('a malformed existing manifest carrying a credential URL refuses without ec
   assert.ok(!`${out}${err}`.includes('SEEKRET-999'));
   assert.ok(!`${out}${err}`.includes('private.example'));
 });
+
+test('project remote URL paths and local_config_ref refuse literal credentials without echo', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+
+  for (const [url, sentinels] of [
+    ['https://api.example.test/mcp/token/SEEKRET-999', ['SEEKRET-999']],
+    ['https://api.example.test/mcp/sk-test1234567890', ['sk-test1234567890']],
+    ['https://api.example.test/mcp/token=SEEKRET-999', ['SEEKRET-999']],
+    ['https://api.example.test/mcp/api-key:SEEKRET-999', ['SEEKRET-999']],
+  ] as Array<[string, string[]]>) {
+    const error = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      /embed credentials in its path/,
+    );
+    for (const s of sentinels) assert.ok(!error.message.includes(s));
+  }
+
+  for (const [ref, sentinels] of [
+    ['profile token=SEEKRET-999', ['SEEKRET-999']],
+    ['profile api_key: SEEKRET-999', ['SEEKRET-999']],
+    ['Authorization: Bearer SEEKRET-999', ['SEEKRET-999']],
+    ['profile Bearer SEEKRET-999', ['SEEKRET-999']],
+    ['profile sk-test1234567890', ['sk-test1234567890']],
+  ] as Array<[string, string[]]>) {
+    const error = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({
+            connection: { type: 'remote', local_config_ref: ref },
+          }),
+          selections,
+        }),
+      /literal credential/,
+    );
+    for (const s of sentinels) assert.ok(!error.message.includes(s));
+  }
+
+  // Valid descriptive local_config_ref remains accepted.
+  const ok = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({
+      id: 'basic-memory',
+      connection: {
+        type: 'remote',
+        local_config_ref:
+          'machine-local profile $XDG_CONFIG_HOME/agent-workflows/memory-connection.toml (endpoint and bearer-token env-var name)',
+      },
+    }),
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'basic-memory');
+});
+
+test('personal URL paths, bare TOKEN=val and --auth val refuse without echo', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'tool');
+  const root = makeRoot();
+  const selectionsPath = selectionsPathFor(root);
+  const selections = emptySelections();
+
+  for (const url of [
+    'https://private.example.test/mcp/token/SEEKRET-999',
+    'https://private.example.test/mcp/sk-test1234567890',
+    'https://private.example.test/mcp/token=SEEKRET-999',
+  ]) {
+    const error = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      /embed credentials in its path/,
+    );
+    assert.ok(!error.message.includes('SEEKRET-999'));
+    assert.ok(!error.message.includes('sk-test1234567890'));
+  }
+
+  // Harmless non-credential query values such as ?topic=auth remain allowed.
+  const harmless = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec({
+      connection: { type: 'remote', url: 'https://private.example.test/mcp?topic=auth' },
+    }),
+    selections,
+  });
+  assert.equal(get(get(harmless.preview, 'service'), 'id'), 'paper-remote');
+
+  for (const spec of [
+    {
+      version: 1,
+      id: 'tool-env',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, 'TOKEN=SEEKRET-999'] },
+      clients: ['claude'],
+    },
+    {
+      version: 1,
+      id: 'tool-auth-a',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--mcp'] },
+      clients: ['claude'],
+      client_args: { claude: ['--auth', 'SEEKRET-999'] },
+    },
+    {
+      version: 1,
+      id: 'tool-auth-b',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--mcp'] },
+      clients: { claude: { args: ['--auth', 'SEEKRET-999'] } },
+    },
+  ]) {
+    const error = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      /literal credentials/,
+    );
+    assert.ok(!error.message.includes('SEEKRET-999'));
+  }
+  assert.equal(existsSync(selectionsPath), false);
+});
+
+test('selections file inside a sibling Git worktree is refused with zero writes', () => {
+  const root = makeRoot();
+  const base = temp();
+  const mainRepo = join(base, 'main-repo');
+  mkdirSync(mainRepo, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: mainRepo }).status, 0);
+  writeFileSync(join(mainRepo, 'README.md'), 'hi\n');
+  assert.equal(spawnSync('git', ['add', 'README.md'], { cwd: mainRepo }).status, 0);
+  assert.equal(
+    spawnSync(
+      'git',
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'init'],
+      { cwd: mainRepo },
+    ).status,
+    0,
+  );
+  const siblingWorktree = join(base, 'sibling-wt');
+  assert.equal(
+    spawnSync('git', ['worktree', 'add', '-q', siblingWorktree], { cwd: mainRepo }).status,
+    0,
+  );
+
+  const inSibling = join(siblingWorktree, '.agents', 'mcp-selections.json');
+  const specPath = specFile(root, personalRemoteSpec());
+  const [code, out, err] = runCli([
+    'add', '--root', root, '--spec', specPath, '--selections-file', inSibling,
+  ]);
+  assert.equal(code, 1);
+  assert.match(err, /Git checkout or worktree/);
+  assert.ok(!`${out}${err}`.includes(siblingWorktree));
+  assert.equal(existsSync(inSibling), false);
+});
+
+test('an unreadable existing manifest refuses without echoing its absolute path', () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  const root = makeRoot();
+  const manifestPath = join(root, '.agents', 'mcp-requirements.json');
+  mkdirSync(dirname(manifestPath), { recursive: true });
+  writeFileSync(manifestPath, '{"version": 1, "services": []}\n');
+  chmodSync(manifestPath, 0o000);
+  try {
+    const specPath = specFile(root, projectRemoteSpec());
+    const selectionsPath = selectionsPathFor(root);
+    const [code, out, err] = runCli([
+      'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+    ]);
+    assert.equal(code, 1);
+    assert.match(err, /invalid or unreadable/);
+    assert.ok(!`${out}${err}`.includes(root));
+    assert.ok(!`${out}${err}`.includes(manifestPath));
+  } finally {
+    chmodSync(manifestPath, 0o644);
+  }
+});

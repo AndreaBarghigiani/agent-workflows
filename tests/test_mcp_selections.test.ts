@@ -1,5 +1,6 @@
 // Machine-local MCP selections schema and reader/writer tests (issue #10).
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -384,4 +385,25 @@ test('reads and writes follow the physical path, not the lexical .. spelling', (
   assert.equal(existsSync(join(base, 'real', 'mcp-selections.json')), true);
   assert.equal(existsSync(join(base, 'mcp-selections.json')), false);
   assert.deepEqual(readSelections(smuggled), emptySelections());
+});
+
+test('a selections destination inside another Git checkout or worktree is refused', () => {
+  const root = join(temp(), 'project-a');
+  mkdirSync(root, { recursive: true });
+  const other = join(temp(), 'project-b');
+  mkdirSync(other, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: other }).status, 0);
+  assert.throws(
+    () => assertOutsideCheckout(root, join(other, '.agents', 'mcp-selections.json')),
+    /Git checkout or worktree/,
+  );
+
+  // Linked worktrees have a `.git` regular file rather than a directory.
+  const linked = join(temp(), 'linked-wt');
+  mkdirSync(linked, { recursive: true });
+  writeFileSync(join(linked, '.git'), 'gitdir: /somewhere/else\n');
+  assert.throws(
+    () => assertOutsideCheckout(root, join(linked, 'mcp-selections.json')),
+    /Git checkout or worktree/,
+  );
 });
