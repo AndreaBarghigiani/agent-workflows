@@ -64,6 +64,19 @@ import type {
 import { runGit } from './lib/git.ts';
 import { pyDecodeUtf8, readText } from './lib/pyio.ts';
 import {
+  BLOCK,
+  END,
+  PREVIOUS_BLOCK,
+  START,
+  agents_routing_block,
+  detectLegacyV2Artifacts,
+  inspect_agents_memory_block,
+  parseScopeList,
+  validate_vault_routing,
+  vaultRoutingEqual,
+} from './lib/memory_routing.ts';
+import type { VaultRouting } from './lib/memory_routing.ts';
+import {
   osErrorName,
   UnicodeDecodeError,
   ValueError,
@@ -395,21 +408,23 @@ function errorText(error: unknown): string {
 }
 
 // --- Module constants -----------------------------------------------------------
+//
+// The managed AGENTS.md block markers, the legacy generated pointer
+// texts and the tracked vault-routing renderer live in
+// lib/memory_routing.ts so t3_readiness, update_plan, memory_preflight
+// and mcp_advisory share one classification (issue #93); this module
+// re-exports the spellings callers and tests already import from here.
 
-export const START = '<!-- agent-workflows:memory:start -->';
-export const END = '<!-- agent-workflows:memory:end -->';
-const PREVIOUS_BLOCK =
-  START +
-  '\n## Development memory\n\nRead `.agents/memory/config.md` before using' +
-  ' Basic Memory in this checkout.\n' +
-  END;
-export const BLOCK =
-  START +
-  '\n## Development memory\n\nSave project decisions, findings, and handoffs' +
-  ' to Basic Memory. Read `.agents/memory/config.md` before saving. If Basic' +
-  ' Memory is unavailable, report the note as unsaved in the handoff and do' +
-  ' not fall back to client-native memory.\n' +
-  END;
+export {
+  START,
+  END,
+  BLOCK,
+  agents_routing_block,
+  inspect_agents_memory_block,
+  validate_vault_routing,
+};
+export type { VaultRouting };
+
 export const DEFAULT_SKILLS = [...MEMORY_SKILLS];
 // The capture paragraph generated while the library vendored upstream skills.
 // Recognized only so setup can replace exactly that generated text.
@@ -760,6 +775,136 @@ export function parse_routing(content: string, origin: string): Dict {
   }
 }
 
+/**
+ * The `VaultRouting` inside validated legacy v2 `data` — its [memory]
+ * scopes re-checked under the same rules the AGENTS.md block applies.
+ */
+export function vault_routing_of(data: Dict): VaultRouting {
+  const memory = dictGet(data, 'memory') as Dict;
+  return validate_vault_routing({
+    write_project: dictGet(memory, 'write_project') as string,
+    search_projects: [...(dictGet(memory, 'search_projects') as string[])],
+    related_projects: [...(dictGet(memory, 'related_projects') as string[])],
+  });
+}
+
+/**
+ * Validated `data` a leftover `.agents/memory/config.toml` parses to, or
+ * null when the path is absent. A present-but-invalid leftover fails with
+ * the same reviewed-routing diagnostic setup uses elsewhere.
+ */
+function legacy_v2_data(root: string, target: string): Dict | null {
+  if (!existsSync(target)) return null;
+  const origin = '.agents/memory/config.toml';
+  const parsed = parse_routing(readText(target), origin);
+  try {
+    return config_data(parsed) as Dict;
+  } catch (error) {
+    if (!(error instanceof ValueError)) throw error;
+    throw new ValueError(routing_diagnostic(origin, error));
+  }
+}
+
+/**
+ * `existing` AGENTS.md text carrying `blockText` as its managed memory
+ * block: an existing block span is replaced in place, an absent one is
+ * appended with the usual blank-line separation. Callers have already
+ * classified the block, so markers here are well-formed or absent.
+ */
+function write_agents_routing_block(
+  existing: string,
+  blockText: string,
+): string {
+  const start = existing.indexOf(START);
+  if (start >= 0) {
+    const end = existing.indexOf(END) + END.length;
+    return existing.slice(0, start) + blockText + existing.slice(end);
+  }
+  return existing + (existing.endsWith('\n') ? '\n' : '\n\n') + blockText + '\n';
+}
+
+/**
+ * Non-destructive notices for a tracked-AGENTS.md routing consumer that
+ * still carries legacy v2 files: the preserved artifacts for owner
+ * review, plus the leftover tables whose handling moved (`[claude]` and
+ * `[server]`) or stays on the legacy layout (`[connection]` until its
+ * own slice).
+ */
+function legacy_v2_leftover_notices(
+  root: string,
+  parsed: Dict | null,
+): string[] {
+  const notes: string[] = [];
+  const artifacts = detectLegacyV2Artifacts(root);
+  if (artifacts.length) {
+    notes.push(
+      'Legacy v2 routing files are preserved untouched for owner' +
+        ' review (remove them only after verifying the tracked' +
+        ` AGENTS.md routing): ${artifacts.map((n) => `\`${n}\``).join(', ')}`,
+    );
+  }
+  if (parsed !== null) {
+    if (dictHas(parsed, 'connection')) {
+      notes.push(
+        '[connection] in .agents/memory/config.toml stays the reviewed' +
+          ' source for project-scope client files;' +
+          ' setup_memory_connections reads it directly (the tracked' +
+          ' AGENTS.md block carries no connection marker), so the table' +
+          ' reaches a worktree only when config.toml is tracked — until' +
+          ' the connection slice lands',
+      );
+    }
+    if (dictHas(parsed, 'claude')) {
+      notes.push(
+        '[claude] in .agents/memory/config.toml is superseded: the Claude' +
+          ' auto-memory opt-out is now a direct `autoMemoryEnabled: false`' +
+          ' setting in `.claude/settings.json` (tracked) or' +
+          ' `.claude/settings.local.json` (per-checkout)',
+      );
+    }
+    if (dictHas(parsed, 'server')) {
+      notes.push(
+        '[server] in .agents/memory/config.toml records the server' +
+          ' release; once config.toml is retired, pass --server-release' +
+          ' to memory_preflight to keep recording it',
+      );
+    }
+  }
+  return notes;
+}
+
+/**
+ * The notice a tracked-AGENTS.md routing consumer gets when its
+ * `.agent-workflows-t3.json` still copies a routing source file: the
+ * tracked block needs no copy, so the recorded choice should be
+ * re-recorded with `memory.routing_source: null`.
+ */
+function t3_routing_source_notice(root: string): string | null {
+  const path = join(root, '.agent-workflows-t3.json');
+  if (!isFile(path)) return null;
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(readText(path));
+  } catch {
+    return null;
+  }
+  if (!isDict(manifest) || dictGet(manifest, 'choice') !== 'enabled') {
+    return null;
+  }
+  const memory = dictGetOr(manifest, 'memory', undefined);
+  const recorded = isDict(memory)
+    ? dictGet(memory, 'routing_source')
+    : undefined;
+  if (typeof recorded !== 'string' || recorded === '') return null;
+  return (
+    '.agent-workflows-t3.json still names memory.routing_source' +
+    ` ${pyRepr(recorded)}; the tracked AGENTS.md routing needs no` +
+    ' copy — record the enabled choice again with a reviewed' +
+    ' --config-file carrying memory.routing_source: null and' +
+    ' --replace-choice'
+  );
+}
+
 export function policy(data: Dict): string {
   const memory = dictGet(data, 'memory') as Dict;
   let text = `# Development memory for ${dictGet(dictGet(data, 'project') as Dict, 'id')}
@@ -940,15 +1085,38 @@ export function expected_instructions(root: string): [string, string] {
  * `.agents/memory/config.md` marker carries the same reviewed selection.
  * Callers combine a missing marker with ignore-entry evidence and the
  * ownership record to distinguish stale routing from deselected leftovers.
+ *
+ * On a tracked-AGENTS.md consumer there is no generated `config.md`, so
+ * the `[connection]` table and `mcp_server` are read from the preserved
+ * `config.toml` directly; an ignored `config.toml` does not reach
+ * worktrees, where no selection is reported until the connection slice
+ * moves the opt-in.
  */
 export function connection_selection(
   root: string,
   _reconcile?: string | null,
 ): [string[], string, string] | null {
   const instructions = join(root, '.agents/memory/config.md');
+  const routingToml = join(root, '.agents/memory/config.toml');
+  const agents = join(root, 'AGENTS.md');
+  const block = inspect_agents_memory_block(
+    existsSync(agents) ? readText(agents) : '',
+  );
+  if (block.state === 'vault_routing') {
+    if (!existsSync(routingToml)) return null;
+    const data = legacy_v2_data(root, routingToml);
+    if (data === null) return null;
+    const clients = connectionClients(data) as string[];
+    if (!clients.length) return null;
+    return [
+      clients,
+      dictGet(dictGet(data, 'memory') as Dict, 'mcp_server') as string,
+      'reviewed routing (.agents/memory/config.toml)',
+    ];
+  }
   let content: string | null = null;
   let origin: string | undefined;
-  if (existsSync(join(root, '.agents/memory/config.toml'))) {
+  if (existsSync(routingToml)) {
     const [, state] = expected_instructions(root);
     if (state !== 'current') {
       throw new ValueError(
@@ -1030,14 +1198,25 @@ export function run_connections(
         ? connectionIgnoreEvidence(root)
         : [];
     if (evidence.length) {
-      const routingRepair = nullRoutingSource(root)
-        ? 'refresh and commit the tracked generated routing' +
-          ' .agents/memory/config.md from the main checkout (null' +
-          ' memory.routing_source) and commit .gitignore before' +
-          ' creating worktrees'
-        : 'reconcile and commit the tracked routing source from the main' +
-          ` checkout (\`${reconcile ?? DEFAULT_RECONCILE}\`) and commit` +
-          ' .gitignore before creating worktrees';
+      const agentsPath = join(root, 'AGENTS.md');
+      const trackedRouting =
+        inspect_agents_memory_block(
+          existsSync(agentsPath) ? readText(agentsPath) : '',
+        ).state === 'vault_routing';
+      const routingRepair = trackedRouting
+        ? 'unignore and commit .agents/memory/config.toml in the main' +
+          ' checkout — the reviewed [connection] selection lives there' +
+          ' and reaches worktrees only when the file is tracked (the' +
+          ' tracked AGENTS.md vault routing carries no connection' +
+          ' marker until the connection slice lands)'
+        : nullRoutingSource(root)
+          ? 'refresh and commit the tracked generated routing' +
+            ' .agents/memory/config.md from the main checkout (null' +
+            ' memory.routing_source) and commit .gitignore before' +
+            ' creating worktrees'
+          : 'reconcile and commit the tracked routing source from the main' +
+            ` checkout (\`${reconcile ?? DEFAULT_RECONCILE}\`) and commit` +
+            ' .gitignore before creating worktrees';
       throw new ValueError(
         'This checkout carries the generated connection ignore' +
           ' entries ' +
@@ -1214,6 +1393,14 @@ export interface SetupOptions {
   claude_auto_memory?: string | null;
   profile?: string | null;
   home?: string | null;
+  /** Reviewed write vault for a fresh tracked-AGENTS.md routing block. */
+  write_project?: string | null;
+  /** Default read scopes; `[write_project]` when omitted. */
+  search_projects?: string[] | null;
+  /** Related read scopes; `[]` when omitted. */
+  related_projects?: string[] | null;
+  /** Non-destructive v2 -> tracked AGENTS.md routing migration. */
+  migrate_to_agents_md?: boolean;
 }
 
 export interface SetupPreflightOptions extends SetupOptions {
@@ -1231,11 +1418,19 @@ export interface SetupPreflightOptions extends SetupOptions {
 export interface SetupPreflight {
   source: string;
   root: string;
-  target: string;
-  instructions: string;
-  content: string;
+  /** The routing layout this run manages: tracked AGENTS.md vault
+   * routing ('agents-md') or the legacy v2 config.toml + generated
+   * config.md pair ('legacy-v2'). */
+  mode: 'agents-md' | 'legacy-v2';
+  /** The tracked AGENTS.md vault routing in 'agents-md' mode. */
+  vaultRouting: VaultRouting | null;
+  /** The reviewed routing TOML and its generated instructions — null in
+   * 'agents-md' mode, which never creates or reads `.agents/memory/*`. */
+  target: string | null;
+  instructions: string | null;
+  content: string | null;
   data: Dict;
-  generated: string;
+  generated: string | null;
   currentInstructions: string | null;
   agents: string;
   existing: string;
@@ -1301,6 +1496,10 @@ export function setup_preflight(
     claude_auto_memory = null,
     profile = null,
     home = null,
+    write_project = null,
+    search_projects = null,
+    related_projects = null,
+    migrate_to_agents_md = false,
     library_has = (name: string) =>
       isFile(join(source, '.agents/skills', name, 'SKILL.md')),
   } = options;
@@ -1329,58 +1528,55 @@ export function setup_preflight(
         ' docs/memory/migration.md',
     );
   }
-  const target = contained(root, join(root, '.agents/memory/config.toml'));
-  const instructions = contained(root, join(root, '.agents/memory/config.md'));
-  let content: string;
-  let origin: string;
+  const routingTarget = contained(
+    root,
+    join(root, '.agents/memory/config.toml'),
+  );
+  const routingInstructions = contained(
+    root,
+    join(root, '.agents/memory/config.md'),
+  );
+  const agents = join(root, 'AGENTS.md');
+  const existing = readText(agents);
   const notices: string[] = [];
-  if (existsSync(target)) {
-    content = readText(target);
-    origin = relative(root, target);
-    if (
-      portable !== null &&
-      !pyDictEq(
-        parse_routing(content, origin),
-        parse_routing(portable, 'the supplied --portable input'),
-      )
-    ) {
-      throw new ValueError(
-        `Existing routing in ${relative(root, target)} differs from the` +
-          ' supplied --portable input; preserve and review an explicit edit',
-      );
-    }
-  } else if (portable !== null) {
-    content = portable;
-    origin = 'the supplied --portable input';
-    const portableParsed = parse_routing(content, origin);
-    if (!dictHas(portableParsed, 'server')) {
-      const restored = server_release_selection(root);
-      if (restored !== null && restored.origin === '.agents/memory/config.md') {
-        content +=
-          (content.endsWith('\n') ? '\n' : '\n\n') +
-          serverReleaseToml(restored);
-        origin +=
-          ' plus the server release recorded in .agents/memory/config.md';
-        notices.push(
-          `The --portable input has no [server] table; restored release` +
-            ` ${restored.release} (confirmed on ${restored.confirmed_on})` +
-            ' from .agents/memory/config.md',
-        );
-      }
-    }
-  } else {
+  // Option combinations that can never describe one consistent routing.
+  if (
+    portable !== null &&
+    (write_project !== null ||
+      search_projects !== null ||
+      related_projects !== null ||
+      migrate_to_agents_md)
+  ) {
     throw new ValueError(
-      `Missing ${relative(root, target)}; the enabled Basic Memory` +
-        ' capability expects reviewed v2 routing. Setup requires reviewed' +
-        ' routing input: rerun with --portable <reviewed-config.toml>; do' +
-        ' not invent routing (see docs/memory/configuration.md and' +
-        ' migration.md). Local artifact state only; this does not assess' +
-        ' MCP connectivity.',
+      '--portable cannot be combined with --write-project,' +
+        ' --search-projects, --related-projects or' +
+        ' --migrate-to-agents-md; the portable input applies only to the' +
+        ' legacy v2 layout',
     );
   }
-  // --claude-auto-memory off records the opt-in in the reviewed routing
-  // itself so update reruns keep it: append the [claude] table unless it
-  // is already recorded. It applies only with the Claude adapter.
+  if (
+    migrate_to_agents_md &&
+    (write_project !== null ||
+      search_projects !== null ||
+      related_projects !== null)
+  ) {
+    throw new ValueError(
+      '--migrate-to-agents-md cannot be combined with --write-project,' +
+        ' --search-projects or --related-projects; the migration derives' +
+        ' routing from the reviewed config.toml',
+    );
+  }
+  if (
+    write_project === null &&
+    (search_projects !== null || related_projects !== null)
+  ) {
+    throw new ValueError(
+      '--search-projects and --related-projects require --write-project',
+    );
+  }
+  // --claude-auto-memory off is validated here for both modes; the
+  // legacy v2 path additionally records the opt-in in the reviewed
+  // routing itself so update reruns keep it.
   if (claude_auto_memory !== null) {
     if (claude_auto_memory !== 'off') {
       throw new ValueError(
@@ -1394,39 +1590,6 @@ export function setup_preflight(
           ' applies only to a consumer that selects the Claude adapter',
       );
     }
-    if (!dictHas(parse_routing(content, origin), 'claude')) {
-      content +=
-        (content.endsWith('\n') ? '\n' : '\n\n') +
-        '[claude]\nauto_memory = "off"\n';
-    }
-  }
-  const parsed = parse_routing(content, origin);
-  let data: Dict;
-  try {
-    data = config_data(parsed) as Dict;
-  } catch (error) {
-    if (!(error instanceof ValueError)) throw error;
-    throw new ValueError(routing_diagnostic(origin, error));
-  }
-  // The result is printed as JSON, so carry the date as plain text.
-  const recordedServer = server_release_record(data);
-  if (recordedServer !== null) {
-    data = dictSpread(data, 'server', recordedServer);
-  }
-  const generated = policy(data);
-  const currentInstructions = existsSync(instructions)
-    ? readText(instructions)
-    : null;
-  if (
-    currentInstructions !== null &&
-    !replaceable_generated(data, currentInstructions).includes(
-      currentInstructions,
-    )
-  ) {
-    throw new ValueError(
-      `Customized memory instructions in ${relative(root, instructions)};` +
-        ' preserve and review an explicit edit',
-    );
   }
   // Old hooks cannot be carried forward into the native flow silently.
   for (const name of [
@@ -1443,13 +1606,245 @@ export function setup_preflight(
       );
     }
   }
-  const agents = join(root, 'AGENTS.md');
-  const existing = readText(agents);
-  const updated = memory_agents_policy(existing, relative(root, agents));
+  // Old lifecycle instructions cannot be carried forward silently either —
+  // the same refusal memory_agents_policy raises in the legacy path,
+  // checked before the managed block is touched in either mode.
+  if (
+    existing.includes('workflow-memory-milestone') ||
+    existing.includes('reviewed Codex/T3 Stop capture hook')
+  ) {
+    throw new ValueError(
+      `Retire old lifecycle instructions in ${relative(root, agents)}` +
+        ' before setup; see docs/memory/migration.md',
+    );
+  }
+  const block = inspect_agents_memory_block(existing, relative(root, agents));
+  const customizedBlockRefusal = (): ValueError =>
+    new ValueError(
+      `Existing memory policy block in ${relative(root, agents)}` +
+        ` (markers \`${START}\`/\`${END}\`) needs reviewed migration;` +
+        ' see docs/memory/migration.md',
+    );
+
+  let mode: 'agents-md' | 'legacy-v2';
+  let vaultRouting: VaultRouting | null = null;
+  let content: string | null = null;
+  let origin = '';
+  let data: Dict = new Map<string, unknown>();
+  let generated: string | null = null;
+  let currentInstructions: string | null = null;
+  let updated: string;
+  if (migrate_to_agents_md) {
+    // Non-destructive v2 -> tracked AGENTS.md migration: the reviewed
+    // routing TOML and its generated artifacts stay untouched while the
+    // scopes move into the managed AGENTS.md block.
+    mode = 'agents-md';
+    if (!existsSync(routingTarget)) {
+      throw new ValueError(
+        '--migrate-to-agents-md requires the reviewed v2 routing in' +
+          ` ${relative(root, routingTarget)}; nothing to migrate (see` +
+          ' docs/memory/migration.md)',
+      );
+    }
+    content = readText(routingTarget);
+    origin = relative(root, routingTarget);
+    const parsed = parse_routing(content, origin);
+    let migrated: Dict;
+    try {
+      migrated = config_data(parsed) as Dict;
+    } catch (error) {
+      if (!(error instanceof ValueError)) throw error;
+      throw new ValueError(routing_diagnostic(origin, error));
+    }
+    vaultRouting = vault_routing_of(migrated);
+    if (block.state === 'customized') throw customizedBlockRefusal();
+    if (
+      block.state === 'vault_routing' &&
+      !vaultRoutingEqual(block.routing, vaultRouting)
+    ) {
+      throw new ValueError(
+        'The tracked AGENTS.md vault routing disagrees with' +
+          ` ${relative(root, routingTarget)}` +
+          ` (write_project ${pyRepr(block.routing.write_project)} vs` +
+          ` ${pyRepr(vaultRouting.write_project)}); preserve and review an` +
+          ' explicit edit',
+      );
+    }
+    updated = write_agents_routing_block(
+      existing,
+      agents_routing_block(vaultRouting),
+    );
+    notices.push(...legacy_v2_leftover_notices(root, migrated));
+    const t3Notice = t3_routing_source_notice(root);
+    if (t3Notice !== null) notices.push(t3Notice);
+  } else if (write_project !== null) {
+    // Fresh tracked AGENTS.md setup: the reviewed routing input comes
+    // from the options, never from an invented default.
+    mode = 'agents-md';
+    vaultRouting = validate_vault_routing({
+      write_project,
+      search_projects: search_projects ?? [write_project],
+      related_projects: related_projects ?? [],
+    });
+    if (block.state === 'customized') throw customizedBlockRefusal();
+    if (
+      block.state === 'vault_routing' &&
+      !vaultRoutingEqual(block.routing, vaultRouting)
+    ) {
+      throw new ValueError(
+        'Existing vault routing in AGENTS.md differs from the supplied' +
+          ' routing input; preserve and review an explicit edit',
+      );
+    }
+    const migrated = legacy_v2_data(root, routingTarget);
+    if (migrated !== null) {
+      if (!vaultRoutingEqual(vault_routing_of(migrated), vaultRouting)) {
+        throw new ValueError(
+          'The supplied routing input disagrees with the existing' +
+            ` ${relative(root, routingTarget)}; preserve and review an` +
+            ' explicit edit or migrate with --migrate-to-agents-md',
+        );
+      }
+      notices.push(...legacy_v2_leftover_notices(root, migrated));
+    }
+    updated = write_agents_routing_block(
+      existing,
+      agents_routing_block(vaultRouting),
+    );
+  } else if (portable === null && block.state === 'vault_routing') {
+    // Idempotent rerun and --check: the tracked block is the routing.
+    mode = 'agents-md';
+    vaultRouting = block.routing;
+    const migrated = legacy_v2_data(root, routingTarget);
+    if (migrated !== null) {
+      if (!vaultRoutingEqual(vault_routing_of(migrated), vaultRouting)) {
+        throw new ValueError(
+          'Contradictory routing between AGENTS.md and legacy' +
+            ` ${relative(root, routingTarget)}; preserve and review an` +
+            ' explicit edit',
+        );
+      }
+      notices.push(...legacy_v2_leftover_notices(root, migrated));
+    } else if (detectLegacyV2Artifacts(root).length) {
+      notices.push(...legacy_v2_leftover_notices(root, null));
+    }
+    updated = existing;
+  } else if (existsSync(routingTarget) || portable !== null) {
+    if (block.state === 'vault_routing' && portable !== null) {
+      throw new ValueError(
+        'Tracked vault routing is already configured in AGENTS.md;' +
+          ' --portable applies only to legacy v2 config.toml setups',
+      );
+    }
+    mode = 'legacy-v2';
+    if (existsSync(routingTarget)) {
+      content = readText(routingTarget);
+      origin = relative(root, routingTarget);
+      if (
+        portable !== null &&
+        !pyDictEq(
+          parse_routing(content, origin),
+          parse_routing(portable, 'the supplied --portable input'),
+        )
+      ) {
+        throw new ValueError(
+          `Existing routing in ${relative(root, routingTarget)} differs from the` +
+            ' supplied --portable input; preserve and review an explicit edit',
+        );
+      }
+    } else {
+      content = portable as string;
+      origin = 'the supplied --portable input';
+      const portableParsed = parse_routing(content, origin);
+      if (!dictHas(portableParsed, 'server')) {
+        const restored = server_release_selection(root);
+        if (restored !== null && restored.origin === '.agents/memory/config.md') {
+          content +=
+            (content.endsWith('\n') ? '\n' : '\n\n') +
+            serverReleaseToml(restored);
+          origin +=
+            ' plus the server release recorded in .agents/memory/config.md';
+          notices.push(
+            `The --portable input has no [server] table; restored release` +
+              ` ${restored.release} (confirmed on ${restored.confirmed_on})` +
+              ' from .agents/memory/config.md',
+          );
+        }
+      }
+    }
+    // --claude-auto-memory off records the opt-in in the reviewed routing
+    // itself so update reruns keep it: append the [claude] table unless
+    // it is already recorded. It applies only with the Claude adapter.
+    if (
+      claude_auto_memory === 'off' &&
+      !dictHas(parse_routing(content, origin), 'claude')
+    ) {
+      content +=
+        (content.endsWith('\n') ? '\n' : '\n\n') +
+        '[claude]\nauto_memory = "off"\n';
+    }
+    const parsed = parse_routing(content, origin);
+    try {
+      data = config_data(parsed) as Dict;
+    } catch (error) {
+      if (!(error instanceof ValueError)) throw error;
+      throw new ValueError(routing_diagnostic(origin, error));
+    }
+    // The result is printed as JSON, so carry the date as plain text.
+    const recordedServer = server_release_record(data);
+    if (recordedServer !== null) {
+      data = dictSpread(data, 'server', recordedServer);
+    }
+    generated = policy(data);
+    currentInstructions = existsSync(routingInstructions)
+      ? readText(routingInstructions)
+      : null;
+    if (
+      currentInstructions !== null &&
+      !replaceable_generated(data, currentInstructions).includes(
+        currentInstructions,
+      )
+    ) {
+      throw new ValueError(
+        `Customized memory instructions in` +
+          ` ${relative(root, routingInstructions)};` +
+          ' preserve and review an explicit edit',
+      );
+    }
+    updated = memory_agents_policy(existing, relative(root, agents));
+    notices.push(
+      'This consumer still uses the legacy v2 Basic Memory routing' +
+        ` layout (${detectLegacyV2Artifacts(root)
+          .map((name) => `\`${name}\``)
+          .join(', ')}). Non-destructive migration to tracked AGENTS.md` +
+        ' routing: `setup_memory --project . [--claude-skills]' +
+        ' --migrate-to-agents-md`; see docs/memory/migration.md',
+    );
+  } else if (block.state === 'customized') {
+    throw customizedBlockRefusal();
+  } else {
+    throw new ValueError(
+      'Missing reviewed routing: no managed vault routing block in' +
+        ` ${relative(root, agents)} and no` +
+        ` ${relative(root, routingTarget)}. Setup requires reviewed` +
+        ' routing input: rerun with --write-project <vault>' +
+        ' [--search-projects <vault>,<shared>] [--related-projects' +
+        ' <other>] for tracked AGENTS.md routing (see' +
+        ' docs/memory/configuration.md — a public repository may' +
+        ' instead opt out or keep a local note), or --portable' +
+        ' <reviewed-config.toml> for the legacy v2 layout (see' +
+        ' docs/memory/migration.md); do not invent routing.' +
+        ' Local artifact state only; this does not assess MCP' +
+        ' connectivity.',
+    );
+  }
+  const target = mode === 'legacy-v2' ? routingTarget : null;
+  const instructions = mode === 'legacy-v2' ? routingInstructions : null;
   const ignorePath = contained(root, join(root, '.gitignore'));
   const ignore = existsSync(ignorePath) ? readText(ignorePath) : '';
   let updatedIgnore = ignore;
   if (
+    mode === 'legacy-v2' &&
     !share_config &&
     !pySplitlines(ignore).includes('/.agents/memory/')
   ) {
@@ -1458,7 +1853,30 @@ export function setup_preflight(
   }
   const names = [...DEFAULT_SKILLS];
   const memoryOptions = claude_skills ? ['--claude-skills'] : [];
-  if (share_config) memoryOptions.push('--share-config');
+  if (mode === 'legacy-v2' && share_config) {
+    memoryOptions.push('--share-config');
+  }
+  if (mode === 'agents-md' && vaultRouting !== null) {
+    // Repair commands reproduce the tracked routing from the block's own
+    // scopes, with the optional lists spelled out only past their
+    // defaults.
+    memoryOptions.push('--write-project', vaultRouting.write_project);
+    if (
+      vaultRouting.search_projects.length !== 1 ||
+      vaultRouting.search_projects[0] !== vaultRouting.write_project
+    ) {
+      memoryOptions.push(
+        '--search-projects',
+        vaultRouting.search_projects.join(','),
+      );
+    }
+    if (vaultRouting.related_projects.length) {
+      memoryOptions.push(
+        '--related-projects',
+        vaultRouting.related_projects.join(','),
+      );
+    }
+  }
   const memoryRepair = repair_command(source, root, 'setup_memory.py', memoryOptions);
   const connRepair = repair_command(source, root, 'setup_memory_connections.py');
   const reconcileRepair = repair_command(
@@ -1470,16 +1888,23 @@ export function setup_preflight(
   // Project-scope client connections are opt-in through [connection] in the
   // reviewed routing. Preflight the whole operation — ownership records,
   // leftovers, profile, plans and shadowing — before any write so a refusal
-  // never leaves a half-configured checkout behind.
+  // never leaves a half-configured checkout behind. Tracked AGENTS.md
+  // routing carries no [connection] table; a leftover config.toml's stays
+  // setup_memory_connections' reviewed source until its own slice, so the
+  // 'agents-md' mode skips this preflight entirely.
   const clients = connectionClients(data) as string[];
-  const serverName = dictGet(dictGet(data, 'memory') as Dict, 'mcp_server') as string;
+  const serverName =
+    mode === 'legacy-v2'
+      ? (dictGet(dictGet(data, 'memory') as Dict, 'mcp_server') as string)
+      : '';
   let connection:
     | [string[], string, Dict | null, Plan[], Dict]
     | null = null;
   const [connState] = readState(root);
   if (
-    dictHas(data, 'connection') ||
-    pyTruthy(dictGet(connState, 'entries'))
+    mode === 'legacy-v2' &&
+    (dictHas(data, 'connection') ||
+      pyTruthy(dictGet(connState, 'entries')))
   ) {
     const [leftoverFailures] = leftoverDiagnostics(
       root,
@@ -1586,7 +2011,11 @@ export function setup_preflight(
   const autoMemoryReport = claude_skills
     ? inspectClaudeAutoMemory(root, home ?? undefined)
     : null;
-  const autoMemoryPlan = autoMemoryOff ? planClaudeAutoMemory(root) : null;
+  const autoMemoryPlan = autoMemoryOff
+    ? planClaudeAutoMemory(root, {
+        legacyConfigToml: mode === 'legacy-v2',
+      })
+    : null;
   const autoMemoryRepair = repair_command(
     source,
     root,
@@ -1602,9 +2031,9 @@ export function setup_preflight(
     if (check) {
       // Identify the exact missing or stale artifact before link checks so a
       // suggested repair never assumes unconfigured routing.
-      if (!existsSync(target)) {
+      if (mode === 'legacy-v2' && !existsSync(target as string)) {
         throw new ValueError(
-          `Missing memory routing: ${relative(root, target)}; the` +
+          `Missing memory routing: ${relative(root, target as string)}; the` +
             ' enabled Basic Memory capability expects reviewed v2 routing.' +
             ' Repair requires reviewed routing input:' +
             ` \`${memoryRepair} --portable <reviewed-config.toml>\`; do not` +
@@ -1613,11 +2042,15 @@ export function setup_preflight(
             ' connectivity.',
         );
       }
-      if (currentInstructions !== generated) {
+      if (
+        mode === 'legacy-v2' &&
+        currentInstructions !== generated
+      ) {
         const state = currentInstructions === null ? 'Missing' : 'Stale';
         throw new ValueError(
           `${state} generated instructions:` +
-            ` ${relative(root, instructions)}; expected content generated` +
+            ` ${relative(root, instructions as string)}; expected content` +
+            ' generated' +
             ' from the reviewed routing. Repair from the consumer root:' +
             ` \`${memoryRepair}\`. Local artifact state only; this check` +
             ' does not assess MCP connectivity.',
@@ -1637,7 +2070,7 @@ export function setup_preflight(
             ` \`${memoryRepair}\``,
         );
       }
-      if (updatedIgnore !== ignore) {
+      if (mode === 'legacy-v2' && updatedIgnore !== ignore) {
         const added = pySplitlines(updatedIgnore).filter(
           (line) => !pySplitlines(ignore).includes(line),
         );
@@ -1682,6 +2115,8 @@ export function setup_preflight(
   return {
     source,
     root,
+    mode,
+    vaultRouting,
     target,
     instructions,
     content,
@@ -1735,9 +2170,28 @@ export function setup(
   const ownWarnings = [
     ...pre.notices,
     ...(pre.autoMemoryReport !== null && (pre.autoMemoryOff || check)
-      ? claudeAutoMemoryWarnings(pre.autoMemoryReport, pre.autoMemoryOff)
+      ? claudeAutoMemoryWarnings(pre.autoMemoryReport, pre.autoMemoryOff, {
+          legacyConfigToml: pre.mode === 'legacy-v2',
+        })
       : []),
   ];
+  const routingResult = (): Record<string, unknown> =>
+    pre.mode === 'agents-md'
+      ? {
+          root: pre.root,
+          routing_mode: 'agents-md',
+          memory: {
+            write_project: (pre.vaultRouting as VaultRouting).write_project,
+            search_projects: (pre.vaultRouting as VaultRouting)
+              .search_projects,
+            related_projects: (pre.vaultRouting as VaultRouting)
+              .related_projects,
+          },
+        }
+      : {
+          root: pre.root,
+          ...Object.fromEntries(dictItems(pre.data)),
+        };
   if (check) {
     install(pre.source, pre.root, {
       skills: pre.names,
@@ -1745,22 +2199,22 @@ export function setup(
       claude_skills,
       memory_options: pre.memoryOptions,
     });
-    const checked: Record<string, unknown> = {
-      root: pre.root,
-      ...Object.fromEntries(dictItems(pre.data)),
-    };
+    const checked = routingResult();
     if (ownWarnings.length) checked['warnings'] = ownWarnings;
     return checked;
   }
   if (pre.updatedIgnore !== pre.ignore) {
     atomic(pre.ignorePath, pre.updatedIgnore);
   }
-  const currentRouting = existsSync(pre.target)
-    ? readText(pre.target)
-    : null;
-  if (currentRouting !== pre.content) atomic(pre.target, pre.content);
-  if (pre.currentInstructions !== pre.generated) {
-    atomic(pre.instructions, pre.generated);
+  if (pre.mode === 'legacy-v2') {
+    const target = pre.target as string;
+    const currentRouting = existsSync(target) ? readText(target) : null;
+    if (currentRouting !== pre.content) {
+      atomic(target, pre.content as string);
+    }
+    if (pre.currentInstructions !== pre.generated) {
+      atomic(pre.instructions as string, pre.generated as string);
+    }
   }
   if (pre.updated !== pre.existing) atomic(pre.agents, pre.updated);
   if (
@@ -1770,13 +2224,10 @@ export function setup(
     atomic(pre.autoMemoryPlan.path, pre.autoMemoryPlan.content as string);
   }
   install(pre.source, pre.root, { skills: pre.names, claude_skills });
-  if (pre.connection === null) {
+  if (pre.connection === null && pre.mode === 'legacy-v2') {
     pruneCleanedOwnership(pre.root, [], pre.connState, true);
   }
-  const outcome: Record<string, unknown> = {
-    root: pre.root,
-    ...Object.fromEntries(dictItems(pre.data)),
-  };
+  const outcome = routingResult();
   if (pre.connection !== null) {
     const [written, warnings] = renderConnections(
       pre.root,
@@ -1805,6 +2256,8 @@ export function setup(
 const PROG = 'agent-workflows.ts setup_memory';
 const USAGE =
   `usage: ${PROG} [-h] --project PROJECT [--portable PORTABLE] [--check]\n` +
+  '                       [--write-project PROJECT] [--search-projects LIST]\n' +
+  '                       [--related-projects LIST] [--migrate-to-agents-md]\n' +
   '                       [--claude-skills] [--claude-auto-memory off]\n' +
   '                       [--share-config] [--profile PROFILE]';
 
@@ -1819,15 +2272,29 @@ const HELP_TEXT =
   '  --project PROJECT\n' +
   '  --portable PORTABLE\n' +
   '  --check\n' +
+  '  --write-project PROJECT\n' +
+  '                       Reviewed Basic Memory write vault for fresh\n' +
+  '                       tracked AGENTS.md routing\n' +
+  '  --search-projects LIST\n' +
+  '                       Comma-separated default read scopes for tracked\n' +
+  '                       AGENTS.md routing (default: the write project)\n' +
+  '  --related-projects LIST\n' +
+  '                       Comma-separated related read scopes, "" for none\n' +
+  '                       (default: none)\n' +
+  '  --migrate-to-agents-md\n' +
+  '                       Move the reviewed v2 config.toml routing into the\n' +
+  '                       tracked AGENTS.md block; legacy files stay\n' +
+  '                       preserved for owner review\n' +
   '  --claude-skills      Also link the memory capability into .claude/skills\n' +
   '  --claude-auto-memory off\n' +
-  '                       Record the Claude auto-memory opt-out in\n' +
-  '                       .agents/memory/config.toml and merge\n' +
-  '                       "autoMemoryEnabled": false into the untracked\n' +
-  '                       .claude/settings.local.json (requires\n' +
+  '                       Merge "autoMemoryEnabled": false into the\n' +
+  '                       untracked .claude/settings.local.json; for the\n' +
+  '                       legacy v2 layout the opt-out is also recorded in\n' +
+  '                       .agents/memory/config.toml (requires\n' +
   '                       --claude-skills)\n' +
-  '  --share-config       Do not add the local memory directory ignore; never\n' +
-  '                       stages files or removes existing ignores\n' +
+  '  --share-config       Legacy v2 only: do not add the local memory\n' +
+  '                       directory ignore; never stages files or removes\n' +
+  '                       existing ignores\n' +
   '  --profile PROFILE    Machine connection profile override (default:\n' +
   '                       $XDG_CONFIG_HOME/agent-workflows/memory-\n' +
   '                       connection.toml)\n';
@@ -1849,7 +2316,8 @@ function parserError(message: string): never {
 interface OptionSpec {
   names: string[];
   dest: 'help' | 'project' | 'portable' | 'check' | 'claude_skills' |
-    'claude_auto_memory' | 'share_config' | 'profile';
+    'claude_auto_memory' | 'share_config' | 'profile' | 'write_project' |
+    'search_projects' | 'related_projects' | 'migrate_to_agents_md';
   takesValue: boolean;
 }
 
@@ -1858,6 +2326,18 @@ const OPTIONS: OptionSpec[] = [
   { names: ['--project'], dest: 'project', takesValue: true },
   { names: ['--portable'], dest: 'portable', takesValue: true },
   { names: ['--check'], dest: 'check', takesValue: false },
+  { names: ['--write-project'], dest: 'write_project', takesValue: true },
+  { names: ['--search-projects'], dest: 'search_projects', takesValue: true },
+  {
+    names: ['--related-projects'],
+    dest: 'related_projects',
+    takesValue: true,
+  },
+  {
+    names: ['--migrate-to-agents-md'],
+    dest: 'migrate_to_agents_md',
+    takesValue: false,
+  },
   { names: ['--claude-skills'], dest: 'claude_skills', takesValue: false },
   {
     names: ['--claude-auto-memory'],
@@ -2030,6 +2510,35 @@ function runMain(argv: string[]): number {
   ) {
     parserError('argument --claude-auto-memory: requires --claude-skills');
   }
+  const routingOptions =
+    values.write_project !== undefined ||
+    values.search_projects !== undefined ||
+    values.related_projects !== undefined;
+  if (
+    values.portable !== undefined &&
+    (routingOptions || values.migrate_to_agents_md === true)
+  ) {
+    parserError(
+      'argument --portable: cannot be combined with --write-project,' +
+        ' --search-projects, --related-projects or --migrate-to-agents-md',
+    );
+  }
+  if (values.migrate_to_agents_md === true && routingOptions) {
+    parserError(
+      'argument --migrate-to-agents-md: cannot be combined with' +
+        ' --write-project, --search-projects or --related-projects',
+    );
+  }
+  if (
+    values.write_project === undefined &&
+    (values.search_projects !== undefined ||
+      values.related_projects !== undefined)
+  ) {
+    parserError(
+      'argument --search-projects/--related-projects:' +
+        ' requires --write-project',
+    );
+  }
   try {
     const result = setup(libraryRoot(), values.project as string, {
       portable:
@@ -2047,6 +2556,19 @@ function runMain(argv: string[]): number {
         values.profile !== undefined
           ? purePath(values.profile as string)
           : null,
+      write_project:
+        values.write_project !== undefined
+          ? (values.write_project as string)
+          : null,
+      search_projects:
+        values.search_projects !== undefined
+          ? parseScopeList(values.search_projects as string, false)
+          : null,
+      related_projects:
+        values.related_projects !== undefined
+          ? parseScopeList(values.related_projects as string, true)
+          : null,
+      migrate_to_agents_md: values.migrate_to_agents_md === true,
     });
     console.log(jsonDumps(result));
     return 0;

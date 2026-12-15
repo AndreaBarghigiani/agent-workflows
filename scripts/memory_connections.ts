@@ -62,6 +62,7 @@ import {
 } from './lib/pyerrors.ts';
 import { pyFloatRepr, pyRepr, pyStrRepr, pyTypeName } from './lib/pyrepr.ts';
 import { pyUrlsplit } from './lib/pyurl.ts';
+import { inspect_agents_memory_block } from './lib/memory_routing.ts';
 import type { InspectEntry } from './mcp_configure.ts';
 
 // --- Python value semantics ----------------------------------------------------
@@ -2254,7 +2255,10 @@ function disableAutoMemoryInJson(text: string): string {
  * unparseable JSON, a non-object document and an explicit
  * `autoMemoryEnabled: true`, which is the owner's own recorded choice.
  */
-export function planClaudeAutoMemory(root: string): {
+export function planClaudeAutoMemory(
+  root: string,
+  { legacyConfigToml = true }: { legacyConfigToml?: boolean } = {},
+): {
   state: string;
   path: string;
   content: string | null;
@@ -2266,8 +2270,12 @@ export function planClaudeAutoMemory(root: string): {
       `${CLAUDE_LOCAL_SETTINGS} is tracked by Git; the Claude auto-memory` +
         ' opt-in writes only the untracked local file — untrack it' +
         ' (`git rm --cached .claude/settings.local.json` and keep it' +
-        ' ignored), or remove the [claude] table from' +
-        ' .agents/memory/config.toml',
+        ' ignored), ' +
+        (legacyConfigToml
+          ? 'or remove the [claude] table from' +
+            ' .agents/memory/config.toml'
+          : 'or set `autoMemoryEnabled: false` directly in' +
+            ' `.claude/settings.json` for a tracked project-wide opt-out'),
     );
   }
   const parentName = basename(path);
@@ -2295,9 +2303,12 @@ export function planClaudeAutoMemory(root: string): {
   if (dictGet(doc, 'autoMemoryEnabled') === true) {
     throw new ValueError(
       `${parentName} sets \`autoMemoryEnabled: true\` — an explicit` +
-        ' owner choice the opt-in never overrides; remove the [claude]' +
-        ' table from .agents/memory/config.toml or change the file' +
-        ' yourself',
+        ' owner choice the opt-in never overrides; ' +
+        (legacyConfigToml
+          ? 'remove the [claude] table from .agents/memory/config.toml' +
+            ' or change the file yourself'
+          : 'edit the file yourself or rerun without' +
+            ' `--claude-auto-memory off`'),
     );
   }
   if (dictGet(doc, 'autoMemoryEnabled') === false) {
@@ -2429,6 +2440,7 @@ export function claudeAutoMemoryEffective(
 export function claudeAutoMemoryWarnings(
   report: ClaudeAutoMemoryReport,
   optedIn: boolean,
+  { legacyConfigToml = true }: { legacyConfigToml?: boolean } = {},
 ): string[] {
   const warnings: string[] = [];
   const mainLocal = report.layers.find(
@@ -2448,10 +2460,16 @@ export function claudeAutoMemoryWarnings(
         (mainKeepsItOn
           ? `To turn it off, change ${CLAUDE_MAIN_LOCAL_SETTINGS}: its` +
             " value overrides the worktree's"
-          : 'To turn it off for this checkout only, opt in with' +
-            ' `setup_memory --project . --claude-skills' +
-            ' --claude-auto-memory off` — recorded in' +
-            ' .agents/memory/config.toml') +
+          : legacyConfigToml
+            ? 'To turn it off for this checkout only, opt in with' +
+              ' `setup_memory --project . --claude-skills' +
+              ' --claude-auto-memory off` — recorded in' +
+              ' .agents/memory/config.toml'
+            : 'To turn it off, set `"autoMemoryEnabled": false` in' +
+              ' `.claude/settings.local.json` (untracked per-checkout)' +
+              ' or `.claude/settings.json` (tracked project-wide), or run' +
+              ' `setup_memory --project . --claude-skills' +
+              ' --claude-auto-memory off`') +
         '. The interactive /memory toggle' +
         ' writes ~/.claude/settings.json and disables it in every' +
         ' project',
@@ -3232,6 +3250,16 @@ function routingSourceRemedy(root: string, reconcile: string): string {
 export function routingSourceDrift(root: string): string | null {
   const config = join(root, T3_CONFIG);
   if (!isFile(config)) return null;
+  // Tracked AGENTS.md routing carries no connection marker and needs no
+  // source reconciliation — t3_readiness verifies the committed block.
+  const agents = join(root, 'AGENTS.md');
+  if (
+    inspect_agents_memory_block(
+      isFile(agents) ? readText(agents) : '',
+    ).state === 'vault_routing'
+  ) {
+    return null;
+  }
   let sourceName: unknown;
   try {
     const data = jsonLoads(readText(config));
@@ -3342,16 +3370,29 @@ export function checkConnectionIgnores(
   if (generated.length && !gitConnectionState(root, CONNECTION_STATE)[1]) {
     missing.push([CONNECTION_STATE_IGNORE, CONNECTION_STATE]);
   }
+  const agentsPath = join(root, 'AGENTS.md');
+  const trackedRouting =
+    isFile(agentsPath) &&
+    inspect_agents_memory_block(readText(agentsPath)).state ===
+      'vault_routing';
   for (const [line, relativePath] of missing) {
     throw new ValueError(
       `${relativePath} is not git-ignored; generated connection files must` +
-        ' stay uncommitted. The ignore entries live in the tracked' +
-        ' .gitignore, which `setup_memory` manages — and that helper' +
-        ' needs the reviewed routing input present only in the main' +
-        ` checkout: add the entries there (\`${repair}\`), commit` +
-        ' .gitignore, then bring the commit into this worktree or' +
-        ` recreate it. For this checkout alone, add \`${line}\` to the` +
-        " repository's `.git/info/exclude` instead",
+        ' stay uncommitted. ' +
+        (trackedRouting
+          ? 'Tracked AGENTS.md routing means `setup_memory` does not' +
+            ' manage .gitignore: add the entries to the tracked' +
+            ' .gitignore in the main checkout, commit it, then bring' +
+            ' the commit into this worktree or recreate it. For this' +
+            ` checkout alone, add \`${line}\` to the repository's` +
+            ' `.git/info/exclude` instead'
+          : 'The ignore entries live in the tracked' +
+            ' .gitignore, which `setup_memory` manages — and that helper' +
+            ' needs the reviewed routing input present only in the main' +
+            ` checkout: add the entries there (\`${repair}\`), commit` +
+            ' .gitignore, then bring the commit into this worktree or' +
+            ` recreate it. For this checkout alone, add \`${line}\` to the` +
+            " repository's `.git/info/exclude` instead"),
     );
   }
 }

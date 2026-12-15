@@ -2,9 +2,64 @@
 
 This revision removes `scripts/memory.py`, `memory_mcp.py` and
 `memory_lifecycle.py`, their runtime tests, and the custom capture/replay workflow.
-The `workflow-memory` skill is also removed; routing lives in the consumer's
-`.agents/memory/config.md`. Basic Memory's own skills are [installed from upstream](upstream-skills.md) by each project.
+The `workflow-memory` skill is also removed. Basic Memory's own skills are
+[installed from upstream](upstream-skills.md) by each project.
 Existing consumers do not update themselves, and their shared notes are preserved.
+
+## Move v2 routing into tracked AGENTS.md
+
+New consumers record the reviewed vault routing in a managed
+`<!-- agent-workflows:memory:start/end -->` block in `AGENTS.md`; the tracked
+block travels with the checkout, so fresh worktrees — including T3 ones with
+`memory.routing_source: null` — have the routing from the first prompt and no
+generated `.agents/memory/` artifacts exist. A v2 consumer migrates
+non-destructively:
+
+```bash
+node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
+  [--claude-skills] --migrate-to-agents-md
+node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check
+```
+
+The run reads `.agents/memory/config.toml`, validates it with the usual v2
+rules, and writes the equivalent routing block into `AGENTS.md`. It refuses a
+customized managed block and a block whose vaults disagree with `config.toml`
+— reconcile the difference in review, never by re-running with different
+flags. Nothing under `.agents/memory/` or in `.gitignore` is created,
+modified or deleted: the preserved `config.toml`, `config.md` and any tracked
+`.agents/memory-routing.md` stay for the owner to remove after verifying the
+tracked routing. The run's notices name each preserved file.
+
+Leftover tables keep working where their owning mechanism still reads them:
+
+- `[connection]` stays the reviewed source for `setup_memory_connections` and
+  generated client connection files until the connection slice retires it.
+  The command reads the table from `config.toml` directly — the tracked
+  `AGENTS.md` block carries no connection marker — so worktrees see the
+  selection only when `config.toml` itself is tracked (see
+  [project-scope client connections](connections.md)).
+- `[server]` still supplies `memory_preflight`; if `config.toml` is removed,
+  pass `--server-release` explicitly instead.
+- `[claude]` is superseded by a direct `autoMemoryEnabled: false` in
+  `.claude/settings.json` (tracked) or `.claude/settings.local.json`
+  (per-checkout); see [Claude auto memory](../claude.md#claude-auto-memory).
+
+For an enabled T3 readiness consumer, retire the copying mechanics by
+re-recording the choice with `memory.routing_source: null`:
+
+```bash
+node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . \
+  --record-choice enabled --replace-choice --config-file <reviewed.json>
+```
+
+where the reviewed JSON carries `"memory": {"routing_source": null}`.
+`t3_readiness` reports the mixed state — a tracked block while
+`memory.routing_source` still names a source — with the same advice, and a
+worktree refuses to prepare until the committed `AGENTS.md` carries the
+block. See [the T3 worktree setup guide](../t3-checkout-readiness.md).
+
+The sections below cover the older migrations: the custom checkpoint workflow
+and the `--skills` installation model.
 
 ## Migrate from --skills-based installations
 

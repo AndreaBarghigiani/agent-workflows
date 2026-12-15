@@ -901,3 +901,137 @@ clients = ["claude"]
     },
   });
 });
+
+test('tracked AGENTS.md memory consumer bootstraps worktrees without generated routing', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('enabled'));
+
+  // Issue #93: the reviewed vault routing goes straight into the
+  // tracked AGENTS.md block — no .agents/memory/ artifacts and no
+  // /.agents/memory/ ignore entry are produced at all.
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.',
+    '--write-project', 'pilot',
+    '--search-projects', 'pilot,shared-engineering',
+    '--claude-skills',
+  ]);
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--check', '--claude-skills',
+  ]);
+  assert.ok(!existsSync(join(fixture.root, '.agents/memory')));
+  assert.match(
+    readText(join(fixture.root, 'AGENTS.md')),
+    /`write_project`: `pilot`/,
+  );
+  assert.ok(
+    !readText(join(fixture.root, '.gitignore')).includes('/.agents/memory/'),
+  );
+  gitOk(fixture.root, ['add', '-A']);
+  commit(fixture.root, 'install toolkit and configure tracked memory');
+
+  const reviewedInputs = join(fixture.tmp, 'reviewed-t3-inputs.json');
+  writeText(reviewedInputs, JSON.stringify({
+    choice: 'enabled',
+    library: LIBRARY,
+    base: fixture.initialHead,
+    profiles: ['issue-implementer.toml', 'issue-reviewer.toml'],
+    memory: { routing_source: null },
+  }, null, 2) + '\n');
+  toolkitOk(fixture, [
+    't3_readiness', '--project', '.',
+    '--record-choice', 'enabled', '--config-file', reviewedInputs,
+  ]);
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--configure-action']);
+  gitOk(fixture.root, ['add', '-A']);
+  commit(fixture.root, 'configure T3 readiness');
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--check']);
+  const routingStatus = toolkitOk(fixture, [
+    't3_readiness', '--project', '.', '--check-routing-source',
+  ]);
+  assert.match(routingStatus.stdout, /tracked in AGENTS\.md/);
+  const reconcile = toolkitOk(fixture, [
+    't3_readiness', '--project', '.', '--reconcile-routing-source',
+  ]);
+  assert.match(reconcile.stdout, /no routing-source reconciliation needed/);
+
+  // A fresh worktree inherits the exact vault routing from HEAD and
+  // the launcher prepares it without any generated routing file.
+  const worktree = join(fixture.tmp, 'fresh-worktree');
+  gitOk(fixture.root, ['worktree', 'add', '--detach', worktree, 'HEAD'], {
+    GIT_ALLOW_PROTOCOL: 'file',
+  });
+  const bootstrap = run(
+    process.execPath,
+    [join(worktree, BOOTSTRAP_T3)],
+    { cwd: worktree, env: { GIT_ALLOW_PROTOCOL: 'file' } },
+  );
+  assertRun(bootstrap, 'fresh worktree bootstrap');
+  assert.ok(existsSync(join(worktree, '.agents/skills/shape-issue')));
+  assert.match(
+    readText(join(worktree, 'AGENTS.md')),
+    /`write_project`: `pilot`/,
+  );
+  assert.ok(!existsSync(join(worktree, '.agents/memory')));
+
+  // A reviewed pin refresh keeps the tracked routing untouched.
+  advancePin(fixture);
+  toolkitOk(fixture, installArgs());
+  toolkitOk(fixture, installArgs(undefined, true));
+  toolkitOk(fixture, ['t3_readiness', '--project', '.', '--check']);
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--check', '--claude-skills',
+  ]);
+  assertRefreshProbe(fixture);
+  assert.match(
+    readText(join(fixture.root, 'AGENTS.md')),
+    /`write_project`: `pilot`/,
+  );
+  assert.ok(!existsSync(join(fixture.root, '.agents/memory')));
+});
+
+test('legacy v2 consumer migrates routing into tracked AGENTS.md non-destructively', (t) => {
+  const fixture = consumerFixture(t);
+  toolkitOk(fixture, installArgs('enabled'));
+
+  const routingInput = join(fixture.tmp, 'reviewed-memory.toml');
+  writeText(routingInput, `schema_version = 2
+[project]
+id = "pilot"
+[memory]
+write_project = "pilot"
+search_projects = ["pilot"]
+related_projects = []
+mcp_server = "basic_memory"
+`);
+  toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--portable', routingInput,
+  ]);
+  assert.ok(existsSync(join(fixture.root, '.agents/memory/config.toml')));
+  assert.ok(
+    readText(join(fixture.root, '.gitignore')).includes('/.agents/memory/'),
+  );
+  const before = snapshotPaths(fixture.root, [
+    '.agents/memory/config.toml',
+    '.agents/memory/config.md',
+    '.gitignore',
+  ]);
+
+  const migrated = toolkitOk(fixture, [
+    'setup_memory', '--project', '.', '--migrate-to-agents-md',
+  ]);
+  assert.match(migrated.stdout, /agents-md/);
+  assert.match(
+    readText(join(fixture.root, 'AGENTS.md')),
+    /`write_project`: `pilot`/,
+  );
+  // Non-destructive: every legacy v2 artifact and the ignore entry
+  // stay byte-for-byte until the owner removes them.
+  assertSnapshot(fixture.root, before);
+  assert.ok(
+    readText(join(fixture.root, '.gitignore')).includes('/.agents/memory/'),
+  );
+
+  // The tracked layout checks out cleanly and reruns idempotently.
+  toolkitOk(fixture, ['setup_memory', '--project', '.', '--check']);
+  toolkitOk(fixture, ['setup_memory', '--project', '.']);
+});

@@ -140,7 +140,8 @@ Client MCP configuration and project routing are separate concerns:
   `read_note` returned a note by exact permalink. Neither call needed an
   explicit `project` argument — scoping resolved from the harness-configured
   server, because the fixture consumer declares no routing of its own.
-- Consumer project routing (`.agents/memory/config.md` and the manifest's
+- Consumer project routing (the managed `AGENTS.md` vault block, or the
+  legacy `.agents/memory/config.md` and the manifest's
   `memory.routing_source`) is a library artifact and stays independent of
   the Devin client connection. Memory setup follows the shared connection
   reference; no Devin-specific memory steps were required. The

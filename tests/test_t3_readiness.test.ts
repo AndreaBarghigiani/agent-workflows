@@ -2485,3 +2485,226 @@ test('test_managed_action_classification', () => {
   assert.equal(readiness.legacy_id_action(unrelated), false);
 });
 
+
+// ---------------------------------------------------------------------------
+// Tracked AGENTS.md vault routing (issue #93): memory.routing_source stays
+// null, no .agents/memory/* is ever produced, and the committed block is
+// what a fresh worktree receives.
+// ---------------------------------------------------------------------------
+
+/**
+ * Enable memory through the tracked AGENTS.md model: the pinned
+ * `setup_memory` records the managed vault-routing block and no
+ * `.agents/memory/` artifact exists. `commit` decides whether the
+ * routing propagates to fresh worktrees.
+ */
+async function enableTrackedMemory(
+  f: Fixture,
+  writeProject = 'demo',
+): Promise<void> {
+  const setupMem = await memoryModule(f.library);
+  (f.install.write_capabilities as CallableFunction)(f.root, 'enabled');
+  captureStdout(() =>
+    (setupMem.setup as CallableFunction)(f.library, f.root, {
+      write_project: writeProject,
+    }),
+  );
+}
+
+test('test_tracked_agents_md_routing_needs_no_copy_or_source', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableTrackedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'tracked AGENTS.md vault routing');
+
+  // The whole readiness surface works with zero .agents/memory
+  // artifacts.
+  await readiness.assess(f.root);
+  await readiness.restore_missing(f.root);
+  assert.equal(existsSync(join(f.root, '.agents/memory')), false);
+  for (const mode of ['--check', '--prepare']) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`);
+  }
+  const status = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /tracked in AGENTS\.md/);
+  assert.match(status.stdout, /not needed/);
+  const reports = await readiness.reconcile_routing_source(f.root);
+  assert.match(reports[0], /tracked in AGENTS\.md/);
+  assert.match(reports[0], /no routing-source reconciliation needed/);
+  assert.equal(existsSync(join(f.root, '.agents/memory')), false);
+
+  // A fresh worktree receives the same routing from HEAD and the
+  // launcher prepares without generating config.md.
+  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'file' };
+  const worktree = join(f.tmp, 'tracked-worktree');
+  const add = spawnSync(
+    'git',
+    ['-C', f.root, 'worktree', 'add', '-b', 'tracked', worktree, 'HEAD'],
+    { encoding: 'utf8', env },
+  );
+  assert.equal(statusOf(add), 0, add.stderr);
+  const agentsText = readFileSync(join(worktree, 'AGENTS.md'), 'utf8');
+  assert.match(agentsText, /`write_project`: `demo`/);
+  const bootstrapped = spawnSync(
+    process.execPath,
+    [join(worktree, BOOTSTRAP_MJS_NAME)],
+    { cwd: worktree, encoding: 'utf8', env },
+  );
+  assert.equal(statusOf(bootstrapped), 0, bootstrapped.stderr);
+  assert.equal(
+    existsSync(join(worktree, '.agents/memory/config.md')),
+    false,
+  );
+});
+
+test('test_tracked_agents_md_uncommitted_block_fails_checks', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableTrackedMemory(f);
+  // AGENTS.md is already committed without the block: an
+  // uncommitted or staged-but-uncommitted routing cannot propagate to
+  // a fresh worktree, so every check refuses.
+  for (const mode of ['--check', '--prepare', '--check-routing-source']) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 1, mode);
+    assert.match(
+      result.stderr,
+      /memory block in HEAD differs from the working tree/,
+    );
+  }
+  runGit(f.root, ['add', '-A']);
+  // Staged-but-uncommitted is still not propagated.
+  for (const mode of ['--check', '--check-routing-source']) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 1, mode);
+    assert.match(
+      result.stderr,
+      /memory block in HEAD differs from the working tree/,
+    );
+  }
+  commit(f.root, 'tracked AGENTS.md vault routing');
+  for (const mode of ['--check', '--check-routing-source']) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`);
+  }
+});
+
+test('test_tracked_agents_md_head_block_drift_fails_unrelated_edits_pass', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableTrackedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'tracked AGENTS.md vault routing');
+
+  // Edits outside the managed block do not disturb the routing.
+  const agents = join(f.root, 'AGENTS.md');
+  writeText(
+    agents,
+    readFileSync(agents, 'utf8') + '\n## Local section\nLocal note.\n',
+  );
+  for (const mode of ['--check', '--check-routing-source']) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`);
+  }
+
+  // A block edit changes the routing a fresh worktree would not see.
+  // Renaming every vault keeps the routing valid so the block still
+  // classifies as vault_routing.
+  writeText(
+    agents,
+    readFileSync(agents, 'utf8').replace(/`demo`/g, '`other`'),
+  );
+  const result = runCli(['--project', f.root, '--check']);
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /memory block in HEAD differs from the working tree/,
+  );
+  const status = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(status.status, 1);
+  assert.match(
+    status.stderr,
+    /memory block in HEAD differs from the working tree/,
+  );
+});
+
+test('test_tracked_agents_md_legacy_consumer_gets_migration_note', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableGeneratedMemory(f);
+  const lines = await readiness.assess(f.root);
+  assert.match(lines[0], /Checkout prerequisites ready/);
+  assert.ok(
+    lines.some(
+      (line) =>
+        line.includes('NOTE:') &&
+        line.includes('--migrate-to-agents-md'),
+    ),
+    lines.join('\n'),
+  );
+});
+
+test('test_tracked_agents_md_lists_preserved_legacy_files', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableTrackedMemory(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'tracked AGENTS.md vault routing');
+  // Preserved legacy files under a tracked consumer are surfaced for
+  // owner review, never deleted.
+  writeText(
+    join(f.root, '.agents/memory-routing.md'),
+    '# reviewed legacy copy\n',
+  );
+  const lines = await readiness.assess(f.root);
+  assert.ok(
+    lines.some(
+      (line) =>
+        line.includes('NOTE:') &&
+        line.includes('.agents/memory-routing.md'),
+    ),
+    lines.join('\n'),
+  );
+  const status = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /\.agents\/memory-routing\.md/);
+});
+
+test('test_tracked_agents_md_stale_nonnull_source_is_explained', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  await enableGeneratedMemory(f);
+  // Migrate the block into AGENTS.md while the manifest still names
+  // the now-removed tracked source.
+  const setupMem = await memoryModule(f.library);
+  captureStdout(() =>
+    (setupMem.setup as CallableFunction)(f.library, f.root, {
+      migrate_to_agents_md: true,
+    }),
+  );
+  unlinkSync(join(f.root, RELOCATED));
+  await rejectsRegex(
+    () => readiness.assess(f.root),
+    /memory\.routing_source[\s\S]*still names missing[\s\S]*routing_source: null/,
+  );
+  await rejectsRegex(
+    () => readiness.restore_missing(f.root),
+    /still names missing/,
+  );
+  // Re-recording the enabled choice with routing_source null clears it.
+  dictSet(
+    dictGet(f.config, 'memory') as Dict,
+    'routing_source',
+    null,
+  );
+  save(f);
+  runGit(f.root, ['add', '-A']);
+  commit(f.root, 'tracked AGENTS.md vault routing');
+  await readiness.assess(f.root);
+  const status = runCli(['--project', f.root, '--check-routing-source']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /tracked in AGENTS\.md/);
+});

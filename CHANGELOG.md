@@ -9,6 +9,10 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Added
+
+- Memory-enabled consumers now store Basic Memory vault routing in a managed, tracked `AGENTS.md` block. `setup_memory --write-project <vault> [--search-projects …] [--related-projects …]` writes `write_project`, `search_projects`, `related_projects` and the short memory policy into `AGENTS.md`, producing no `.agents/memory/` artifacts; `t3_readiness` verifies the committed block and needs no `memory.routing_source` copy or `--reconcile-routing-source` step (`routing_source: null`). The legacy v2 `--portable` TOML input still works, and `setup_memory --migrate-to-agents-md` migrates an existing v2 consumer non-destructively, preserving `config.toml`/`config.md`/`memory-routing.md` for owner review and naming leftover `[connection]`, `[server]` and `[claude]` tables — `setup_memory_connections` reads `[connection]` from the preserved `config.toml` directly. Public repositories that prefer not to commit vault names may opt out or keep a local note. See [issue #93](https://github.com/AndreaBarghigiani/agent-workflows/issues/93).
+
 ## [0.5.0] - 2026-12-15
 
 Reliable Claude approvals, sturdier MCP setup and new update plan checks.

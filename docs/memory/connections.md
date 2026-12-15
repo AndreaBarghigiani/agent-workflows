@@ -1,7 +1,9 @@
 # Project-scope client connections
 
-Routing (`.agents/memory/config.toml`) records which Basic Memory project a
-checkout uses. A **connection** is how a client reaches the service at all:
+Routing records which Basic Memory project a checkout uses — the managed
+`AGENTS.md` vault-routing block on a tracked consumer, or the legacy v2
+`.agents/memory/config.toml`. A **connection** is how a client reaches the
+service at all:
 a server name mapped to an endpoint and authentication. This library can
 generate project-scope connection files so a consumer's memory tools work in
 every checkout of that project — including harness-created worktrees —
@@ -35,12 +37,17 @@ authorized procedure in the
   `Bearer {env:VAR}` for OpenCode, `bearer_token_env_var` for Codex — and the
   client resolves the value at runtime. The helpers never read the variable's
   value, and an endpoint with embedded credentials (userinfo) is rejected.
-- **A selection that survives worktrees.** The reviewed client selection is
+- **A selection that survives worktrees.** On a legacy v2 consumer the
+  reviewed client selection is
   embedded in the generated `.agents/memory/config.md` as a comment marker;
   tracked routing carries it to every worktree — either the explicit T3
   routing-source copy or, in the shared-routing null model, that generated
   file itself — as long as the tracked routing is refreshed and committed
   **after** opting in (see [Keeping worktrees current](#keeping-worktrees-current)).
+  On a tracked-AGENTS.md consumer there is no generated marker, so
+  `setup_memory_connections` reads the `[connection]` table from
+  `config.toml` directly — which reaches a worktree only when the file
+  itself is tracked (unignored and committed).
 - **Ownership, not shape.** The helper records the entries it generated in a
   git-ignored `.agents/memory/connections.json` inside each checkout. Only a
   recorded entry is regenerated on a profile change; a hand-written or
@@ -158,8 +165,9 @@ authorized procedure in the
 
 `setup_memory_connections.ts` renders and checks the same files from the
 selection recorded in the generated `.agents/memory/config.md` — the artifact
-T3 readiness restores into every worktree — so it works even where the
-reviewed `config.toml` itself is git-ignored and absent:
+T3 readiness restores into every legacy v2 worktree — or, on a
+tracked-AGENTS.md consumer, from the `[connection]` table in `config.toml`
+itself; in either case it works where the reviewed selection is readable:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts setup_memory_connections --project .
@@ -197,7 +205,12 @@ routing. In the default ignored-memory model the marker lives in the ignored
 generated `config.md`, and T3 readiness restores it from the tracked explicit
 routing source; `config.toml`, the ownership record and the rendered client
 files are ignored too. In the shared-routing null model the generated
-`config.md` itself is tracked and already present. So after opting in (or
+`config.md` itself is tracked and already present. On a tracked-AGENTS.md
+consumer the selection lives only in `config.toml` — which is git-ignored
+by default, so a worktree reports no selection until the file is unignored
+and committed (remove the `/.agents/memory/` entry, commit `config.toml`
+and `.gitignore`) or until the connection slice moves the opt-in. So after
+opting in (or
 changing the selection), refresh the generated routing, then reconcile and
 commit the explicit source or commit the generated file for a null source —
 in both cases together with `.gitignore` — **before** creating worktrees:
@@ -295,7 +308,9 @@ moved, overwritten or deleted automatically. The gradual path, per client:
   rendered or checked; the standalone command exits doing nothing.
 - **A consumer that shares `.agents/memory/`:** routing input is tracked, so
   worktrees carry it too; the standalone command still derives the same
-  selection and renders identically.
+  selection and renders identically. On a tracked-AGENTS.md consumer sharing
+  `config.toml` is the only way `[connection]` reaches worktrees until the
+  connection slice moves the opt-in.
 - **New worktree recovery:** the setup action restores routing and renders
   connections. If the profile is missing on that machine the command fails
   naming the exact path; create it and rerun. Codex inherits the main

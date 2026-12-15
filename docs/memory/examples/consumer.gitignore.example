@@ -1,1 +1,5 @@
+# Legacy v2 routing only: keeps the ignored routing input and generated
+# instructions out of Git. Tracked-AGENTS.md consumers keep no
+# .agents/memory/ entry — the managed vault-routing block in AGENTS.md is
+# committed instead.
 /.agents/memory/

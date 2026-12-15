@@ -82,8 +82,9 @@ reviewed step (`update-agent-workflows`); this procedure does not change it.
    a different value is refused. Then run the same command with `--check`.
 4. For an existing memory-enabled consumer with reviewed routing, also run:
    `node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-skills`
-   and repeat with `--check`. Preserve an existing `--share-config` choice.
-   New memory setup still requires the reviewed portable routing input described
+   and repeat with `--check`. Preserve an existing `--share-config` choice
+   (legacy v2 only).
+   New memory setup still requires the reviewed routing scopes described
    in `setup-basic-memory`. These commands create local links only; configure
    Claude's MCP connection separately under the consumer's existing authorization.
 5. Review the result. Expected changes are new symlinks under `.claude/skills/`
@@ -136,7 +137,8 @@ to the bounded scanner are likewise reported before writes.
 ## Basic Memory connection and verification
 
 For a memory-enabled consumer, retain `.agent-workflows-capabilities.json`
-and the reviewed routing in `.agents/memory/config.toml` and `config.md`.
+and the reviewed routing — the managed `AGENTS.md` vault block, or the
+legacy `.agents/memory/config.toml` and `config.md`.
 Do not infer a project from the checkout name or another client's default.
 Run local memory setup and validation from the consumer root:
 
@@ -145,7 +147,8 @@ node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-s
 node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-skills --check
 ```
 
-Preserve `--share-config` on both commands when previously selected. Initial
+Preserve `--share-config` on both commands when previously selected (legacy
+v2 only). Initial
 routing setup still needs reviewed input; these refresh commands cannot supply
 it. Memory declined means this procedure is not applicable.
 
@@ -300,13 +303,16 @@ node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
   --claude-skills --claude-auto-memory off
 ```
 
-The flag requires `--claude-skills` and `off` is the only value. It records
+The flag requires `--claude-skills` and `off` is the only value. On a legacy
+v2 consumer it records
 the choice as `[claude] auto_memory = "off"` in the reviewed routing
 (`.agents/memory/config.toml`), so `update-agent-workflows` reruns replay it
-without the flag — the plan notes the recorded opt-in instead — and it
+without the flag — the plan notes the recorded opt-in instead. On a
+tracked-routing consumer there is no `config.toml` table: the same flag
 merges `autoMemoryEnabled: false` into the untracked
-`.claude/settings.local.json`, preserving unrelated keys and JSON
-formatting. In a linked worktree this write still uses the worktree's own
+`.claude/settings.local.json` directly, preserving unrelated keys and JSON
+formatting — or use `.claude/settings.json` for a tracked, project-wide
+setting. In a linked worktree this write still uses the worktree's own
 local file. It refuses, before any write, when the file is tracked (untrack
 it and keep it ignored; the helper adds no ignore entry), when its JSON is
 unparseable or not an object, and when it already sets

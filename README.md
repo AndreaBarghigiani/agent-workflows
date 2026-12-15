@@ -41,7 +41,7 @@ to pin exact SHAs. See the [release versioning policy](docs/skill-distribution.m
 | Skills | Instructions an agent loads for a specific task. | This repository's `.agents/skills`. |
 | Development workflow | The sequence from issue definition through delivery, review and post-merge reconciliation. | The skills plus your project's rules. |
 | Workspaces | Fresh-checkout setup only; the harness owns workspace binding and lifecycle. | [`docs/worktrees.md`](docs/worktrees.md) |
-| Memory routing | Select project scope and retain development context. | The consumer's `.agents/memory/config.md`. |
+| Memory routing | Select project scope and retain development context. | The consumer's managed `AGENTS.md` vault-routing block (legacy v2: `.agents/memory/config.md`). |
 | Capture and resume | Structure notes, save thread context and retrieve it later. | Basic Memory's own skills, installed by the project at its server's release. |
 | MCP tools | Operations such as searching, reading and writing notes. | The connected Basic Memory service. |
 
@@ -323,28 +323,29 @@ shared [connection reference](.agents/skills/setup-basic-memory/references/clien
 
 ### 2. Optionally configure native memory
 
-Review the project identity, scopes and client server name in a [v2 example](docs/memory/examples), then run:
+Review the project identity and scopes, then run:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
-  --portable <reviewed-config.toml>
+  --write-project <vault-name> \
+  --search-projects <vault-name>[,<vault-name>...]
 node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check
 ```
 
-Run this only when Basic Memory is selected or added later. Setup links `setup-basic-memory`; install Basic Memory's own skills separately, [pinned to the server's release](docs/memory/upstream-skills.md). Inspect and read back the `Decision` and `Pattern` schema notes when MCP is available. Creating a missing schema is a remote write and requires existing explicit write authorization for that Basic Memory project; routing alone does not authorize it. If MCP or write authorization is unavailable, report memory readiness as incomplete while retaining the valid workflow installation. The `setup_memory.ts` script writes local routing and instructions under `.agents/memory/` and adds a reference in `AGENTS.md`. It does not install worktree lifecycle policy or access Basic Memory. Omit `--portable` once configuration exists. Customized instructions or differing routing require a reviewed edit.
+Run this only when Basic Memory is selected or added later. Setup links `setup-basic-memory`; install Basic Memory's own skills separately, [pinned to the server's release](docs/memory/upstream-skills.md). Inspect and read back the `Decision` and `Pattern` schema notes when MCP is available. Creating a missing schema is a remote write and requires existing explicit write authorization for that Basic Memory project; routing alone does not authorize it. If MCP or write authorization is unavailable, report memory readiness as incomplete while retaining the valid workflow installation. The `setup_memory.ts` script writes a managed vault-routing block into `AGENTS.md` — commit it; it is the tracking artifact and produces no `.agents/memory/` files. It does not install worktree lifecycle policy or access Basic Memory. Rerunning with the same scopes is idempotent; a differing block or leftover routing input is refused rather than overwritten. The legacy v2 `--portable` TOML input remains for consumers still on `.agents/memory/` routing; `--migrate-to-agents-md` moves them non-destructively.
 
-Generated instructions tell agents to use the configured project scopes without
-asking for project selection again. Updating from the previous unmodified v2
-instructions adds this guidance on the next setup run; `--check` identifies the
-stale file and never edits anything. Customized instructions stay protected.
-Check failures in both helpers name the missing, stale, customized or
+The managed block tells agents to use the configured project scopes without
+asking for project selection again. Check failures in both helpers name the
+missing, stale, customized or
 conflicting artifact and either print a deterministic repair command or
 identify the reviewed input still needed; a local check failure is not evidence
 about memory connectivity.
 
-Local setup files stay uncommitted until the user stages them. Authorized schema setup does not overwrite existing project schemas. `--share-config` skips adding the memory-directory ignore but never removes existing ignore rules or stages files. Setup preserves existing issue skills and connects clients only through the explicitly enabled project-connection option. It never authenticates, deploys a server or installs hooks.
+Local setup files stay uncommitted until the user stages them — except the tracked `AGENTS.md` vault-routing block, which is committed as the routing artifact. Authorized schema setup does not overwrite existing project schemas. On legacy v2 consumers, `--share-config` skips adding the memory-directory ignore but never removes existing ignore rules or stages files. Setup preserves existing issue skills and connects clients only through the explicitly enabled project-connection option. It never authenticates, deploys a server or installs hooks.
 
-Optionally, a reviewed `[connection] clients = [...]` routing table makes
+Optionally, a reviewed `[connection] clients = [...]` routing table — kept
+in the preserved `.agents/memory/config.toml` on tracked-routing consumers —
+makes
 setup render git-ignored project-scope connection files (`.mcp.json`,
 `.codex/config.toml`, `opencode.json`) from a machine-local profile holding
 the endpoint and a credential env-var name — never a value — so memory works
@@ -470,9 +471,9 @@ service. Routine updates do not create or change schema notes. Avoid automatic
 | `.agents/mcp-requirements.json` | Optional consumer-owned [MCP service requirements](docs/mcp-requirements.md); consumer-authored. `configure-mcp` may create a missing manifest only through per-entry confirmation of an exact diff, or amend/create one for explicitly accepted [catalog recipes](docs/mcp-catalog.md); install and update never create or populate it. | User chooses what to track or ignore; preserved byte-for-byte by install and update. |
 | `$XDG_CONFIG_HOME/agent-workflows/mcp-selections.json` | Machine-local [MCP selections](docs/mcp-selections.md) for declined registrations, catalog dispositions and personal services. | Owner-confirmed machine state outside every checkout; never committed. |
 | `.agents/skills/`, `.codex/agents/` | Selected links and optional profiles. | User chooses what to track or ignore; preserve overrides. |
-| `.agents/memory/config.toml` | Project routing and native client server name. | Ignored by default; user may choose to share. |
-| `.agents/memory/config.md` | Local memory instructions. | Same memory-directory choice. |
-| `AGENTS.md` | Consumer rules, collaboration guidance and optional memory reference. | Tracked edits stay visible to Git. |
+| `.agents/memory/config.toml` | Legacy v2 routing input; preserved after migration for `[connection]`/`[server]`/`[claude]` tables. | Ignored by default; user may choose to share. |
+| `.agents/memory/config.md` | Legacy v2 local memory instructions. | Same memory-directory choice; removed at owner's discretion after migration. |
+| `AGENTS.md` | Consumer rules, collaboration guidance and the managed memory vault-routing block. | Tracked edits stay visible to Git; the routing block is committed. |
 | Generated memory connection entries | Opted-in Claude, Codex and OpenCode project connections. | Ignored; generated from the machine profile, preserving unrelated settings. |
 | `.agents/memory/connections.json` | Ownership of helper-written entries. | Ignored; helper-managed, never evidence of permission for remote writes. |
 | Machine connection profile | Endpoint and authentication variable name. | Owner-managed outside the checkout; never committed. |

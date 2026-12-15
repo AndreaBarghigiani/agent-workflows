@@ -27,7 +27,11 @@ follows the generic steps until integrated.
 ## Inputs
 
 Take the server name, project scopes, and service endpoint from
-`.agents/memory/config.toml`. The `mcp_server` value is the name every client
+`.agents/memory/config.toml` when it exists (legacy v2 routing, or the
+preserved file on a tracked consumer that opted into `[connection]`); a
+tracked consumer's vault scopes live in the managed `AGENTS.md` block and
+its server name comes from the connection setup itself. The `mcp_server`
+value is the name every client
 uses; keep it even when it differs from the shared example (`basic_memory`).
 Do not rename an existing connection; renaming is a separate owner-authorized
 migration covered by the

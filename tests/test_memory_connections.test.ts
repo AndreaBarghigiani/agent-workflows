@@ -1614,6 +1614,38 @@ test('test_null_routing_source_drift_tracks_generated_file_state', withConsumer(
   assert.ok(warning?.includes('declare a reviewed non-secret memory.routing_source'));
 }));
 
+test('test_tracked_agents_md_routing_reports_no_source_drift', withConsumer((c) => {
+  // A tracked-AGENTS.md consumer has no generated config.md at all: the
+  // connections routing-source drift checks must not invent one.
+  writeFile(
+    join(c.root, '.agent-workflows-t3.json'),
+    JSON.stringify({ choice: 'enabled', memory: { routing_source: null } }),
+  );
+  const block = setupMemory.agents_routing_block({
+    write_project: 'pilot',
+    search_projects: ['pilot'],
+    related_projects: [],
+  });
+  writeFile(
+    join(c.root, 'AGENTS.md'),
+    readText(join(c.root, 'AGENTS.md')) + '\n' + block + '\n',
+  );
+  assert.equal(connections.routingSourceDrift(c.root), null);
+  assert.equal(
+    connections.routingSourceWarning(c.root, 'example-reconcile-command'),
+    null,
+  );
+  // An explicit stale source record does not reintroduce the v2 checks.
+  writeFile(
+    join(c.root, '.agent-workflows-t3.json'),
+    JSON.stringify({
+      choice: 'enabled',
+      memory: { routing_source: 'routing.md' },
+    }),
+  );
+  assert.equal(connections.routingSourceDrift(c.root), null);
+}));
+
 test('test_nonobject_t3_config_is_diagnostic', withConsumer((c) => {
   writeFile(join(c.root, '.agent-workflows-t3.json'), '[]');
   assert.ok(connections.routingSourceDrift(c.root)?.includes('JSON object'));

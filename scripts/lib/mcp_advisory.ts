@@ -6,9 +6,11 @@
  * place the toolkit doesn't read, so a missing entry is `unknown`, never
  * "not registered".
  */
+import { existsSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CAPABILITIES_FILE, read_capabilities } from '../install.ts';
+import { inspect_agents_memory_block } from './memory_routing.ts';
 import {
   discoverMcpRegistrations,
   mcpPathState,
@@ -160,7 +162,33 @@ function inspectManifest(
 
 /** The configured memory server name, or why it can't be used. */
 function memoryServer(root: string): { server: string } | { problem: string } {
-  const routing = readToml(join(root, '.agents/memory/config.toml'));
+  const configToml = join(root, '.agents/memory/config.toml');
+  let configPresent = false;
+  try {
+    lstatSync(configToml);
+    configPresent = true;
+  } catch {
+    configPresent = false;
+  }
+  if (!configPresent) {
+    // Tracked AGENTS.md vault routing (issue #93) carries no
+    // config.toml; the server name is the toolkit's only supported
+    // server. A malformed or absent block falls through to the
+    // config.toml-driven report unchanged.
+    const agentsPath = join(root, 'AGENTS.md');
+    try {
+      if (
+        existsSync(agentsPath) &&
+        inspect_agents_memory_block(readText(agentsPath), 'AGENTS.md')
+          .state === 'vault_routing'
+      ) {
+        return { server: 'basic-memory' };
+      }
+    } catch {
+      // Fall through to the config.toml-driven problem report.
+    }
+  }
+  const routing = readToml(configToml);
   const server = dictGet(dictGet(routing, 'memory'), 'mcp_server');
   if (typeof server !== 'string') {
     return { problem: 'the memory server name could not be read' };

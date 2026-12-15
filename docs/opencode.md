@@ -12,7 +12,9 @@ If an expected MCP tool is missing, use the shared [missing-tool checklist](../.
 ## Register the connection
 
 Follow the shared [client connection reference](../.agents/skills/setup-basic-memory/references/client-connection.md)
-for the inspect, reuse, conflict and reporting rules. Read `.agents/memory/config.toml`
+for the inspect, reuse, conflict and reporting rules. Read the managed
+`AGENTS.md` vault-routing block (or, on a legacy v2 consumer,
+`.agents/memory/config.toml`)
 and confirm the already agreed server name, project scopes, service endpoint and
 authentication mode. Use the consumer's deployment documentation for the endpoint.
 A mounted NAS share does not prove that the MCP endpoint is reachable.
@@ -223,7 +225,8 @@ memory tool to suppress prompts.
 
 ## Use the configured project without repeated selection
 
-Read `.agents/memory/config.md` before memory work. Pass the configured write
+Read the managed `AGENTS.md` vault-routing block (or, on a legacy v2
+consumer, `.agents/memory/config.md`) before memory work. Pass the configured write
 project explicitly on scoped write tools and use the configured default read
 projects in order; related reads require the configured task-specific reason.
 Do not ask the user to choose an already configured project again, and do not

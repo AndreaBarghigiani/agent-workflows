@@ -1,4 +1,4 @@
-# Consumer routing input: setup writes .agents/memory/config.toml
+# Legacy v2 consumer routing input (--portable): setup writes .agents/memory/config.toml
 schema_version = 2
 
 [project]

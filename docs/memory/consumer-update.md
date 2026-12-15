@@ -49,7 +49,9 @@ Record these and keep them with the update handoff:
 - the recorded memory choice in `.agent-workflows-capabilities.json`;
 - the reviewed server-release record in `.agents/memory/config.toml`, when
   `[server]` is present, including its confirmation date;
-- whether `.agents/memory/config.md` is customized. `setup_memory.ts --check`
+- whether `.agents/memory/config.md` is customized (legacy v2 only — a
+  tracked consumer's routing lives in the managed `AGENTS.md` block).
+  `setup_memory.ts --check`
   reports it. Copy a customized file somewhere safe; it is usually ignored by
   Git, so Git cannot restore it.
 
@@ -153,8 +155,10 @@ owner can record it again later.
 Step 4 matters: without it the older setup stops before it links the vendored
 skills, and the consumer is left with none.
 
-Both directions rewrite `.agents/memory/config.md`. A consumer that tracks a
-copy of it through T3 readiness (`memory.routing_source`) must run that
+Both directions rewrite `.agents/memory/config.md` on a legacy v2 consumer;
+a tracked consumer's managed `AGENTS.md` block is not touched by a server or
+upstream-skill change. A consumer that tracks a
+copy of `config.md` through T3 readiness (`memory.routing_source`) must run that
 routing-source check afterwards, as in any update.
 
 A pin of 0.2.1 or older only works with a pre-1.0 server. If the server has

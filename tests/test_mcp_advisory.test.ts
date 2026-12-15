@@ -22,6 +22,7 @@ import {
   renderMcpAdvisoryLines,
   type McpAdvisory,
 } from '../scripts/lib/mcp_advisory.ts';
+import { agents_routing_block } from '../scripts/lib/memory_routing.ts';
 import * as connections from '../scripts/memory_connections.ts';
 import { fileTree } from './testlib/tree.ts';
 
@@ -218,6 +219,43 @@ describe('McpAdvisoryTests', () => {
     const advisory = build();
     assert.equal(advisory.finding_count, 0);
     assert.match(text(advisory), /No harness was detected/);
+  });
+
+  test('tracked AGENTS.md routing supplies the toolkit server name', () => {
+    // Issue #93: a tracked-routing consumer carries no config.toml;
+    // the managed AGENTS.md block implies the toolkit's only
+    // supported server name.
+    project('.agent-workflows-capabilities.json', {
+      schema_version: 1,
+      memory: 'enabled',
+    });
+    project(
+      'AGENTS.md',
+      '# Consumer\n\n' +
+        agents_routing_block({
+          write_project: 'consumer',
+          search_projects: ['consumer'],
+          related_projects: [],
+        }) +
+        '\n',
+    );
+    trusted();
+    project('.codex/config.toml', CODEX_ENTRY);
+    const advisory = build();
+    assert.equal(advisory.memory.server, 'basic-memory');
+    const found = row(advisory, 'codex');
+    assert.equal(found.status, 'registered', found.reason);
+  });
+
+  test('an enabled consumer without any routing keeps the old report', () => {
+    project('.agent-workflows-capabilities.json', {
+      schema_version: 1,
+      memory: 'enabled',
+    });
+    project('AGENTS.md', '# Consumer\n');
+    const advisory = build();
+    assert.equal(advisory.memory.server, null);
+    assert.match(text(advisory), /server name could not be read/);
   });
 
   test('a missing entry is unknown and names what may supply it', () => {

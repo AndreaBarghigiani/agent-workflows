@@ -451,6 +451,36 @@ test('test_record_reports_instruction_state_and_writes_nothing', withConsumer((c
   );
 }));
 
+test('test_tracked_agents_md_consumer_has_no_generated_instructions', withConsumer((c) => {
+  // Issue #93: a tracked-routing consumer carries no config.toml and
+  // no generated config.md to classify at all.
+  unlinkSync(join(c.root, '.agents/memory/config.toml'));
+  const agents = join(c.root, 'AGENTS.md');
+  writeText(
+    agents,
+    readText(agents) +
+      '\n' +
+      setup.agents_routing_block({
+        write_project: 'consumer',
+        search_projects: ['consumer'],
+        related_projects: [],
+      }) +
+      '\n',
+  );
+  const record = preflight.preflight(c.root, '1.0.0');
+  assert.equal(
+    record['generated_instructions'],
+    'not applicable (tracked in AGENTS.md)',
+  );
+  // Without the routing block, the missing config.toml is still the
+  // reviewed-input diagnostic, not a hidden fallback.
+  writeText(agents, '# Consumer\n');
+  assert.match(
+    preflight.preflight(c.root)['generated_instructions'] as string,
+    /^unavailable: /,
+  );
+}));
+
 test('test_cli_exit_codes_and_unreadable_lock', withConsumer((c) => {
   const run = (...args: string[]) =>
     spawnSync(

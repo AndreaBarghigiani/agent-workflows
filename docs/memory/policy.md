@@ -1,10 +1,13 @@
 # Consumer memory policy
 
 Save project decisions, findings and handoffs to Basic Memory, not to
-client-native memory. Server selection and note structure stay on demand in
-`.agents/memory/config.md` and Basic Memory's own skills.
+client-native memory. The managed `AGENTS.md` block carries the reviewed
+vault routing on every checkout; note structure stays on demand in Basic
+Memory's own skills. A legacy v2 consumer keeps the same policy in the
+generated `.agents/memory/config.md` referenced from its `AGENTS.md` block.
 
-Read `.agents/memory/config.md` before native MCP operations. Use Basic Memory's
+On a legacy v2 consumer, read `.agents/memory/config.md` before native MCP
+operations. Use Basic Memory's
 own note, capture and resume skills when the project has installed them from the
 release matching its server, applying project routing to every scoped call even
 when upstream examples omit it. Tool names come from the deployed tool schemas.

@@ -57,7 +57,9 @@ doesn't move the submodule either; `git submodule status` shows no leading `+`
 once it matches. Each worktree has its own submodule checkout, so a pull in one
 worktree moves only that worktree's submodule.
 
-Each checkout has its own links and local routing. A clean clone can initialize
+Each checkout has its own links. Tracked `AGENTS.md` vault routing travels
+with the commit; a legacy v2 consumer keeps local `.agents/memory/` routing
+per checkout. A clean clone can initialize
 the pin and repeat the consumer's selected setup; it should not copy credentials
 or client-local configuration from another checkout.
 

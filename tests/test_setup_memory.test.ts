@@ -664,11 +664,13 @@ test('test_memory_setup_migrates_exact_legacy_worktree_policy', withConsumer((c)
 }));
 
 test('test_check_identifies_each_missing_memory_artifact', withConsumer((c) => {
-  // Missing routing requires reviewed input, never an invented one.
+  // Missing routing requires reviewed input, never an invented one;
+  // the tracked AGENTS.md flags lead the repair text and the legacy
+  // --portable input stays documented.
   let before = snapshot(c.root);
   throwsRegex(
     () => apply(c, { check: true }),
-    /Missing \.agents\/memory\/config\.toml.*--portable <reviewed-config\.toml>.*do not invent routing/,
+    /Missing reviewed routing.*--write-project <vault>.*--portable <reviewed-config\.toml>.*do not invent routing/,
   );
   assertTreeEqual(snapshot(c.root), before);
   apply(c, { portable: CONFIG });
@@ -1802,3 +1804,458 @@ test('test_claude_auto_memory_flag_errors_at_cli', withConsumer((c) => {
   }
   assert.ok(!existsSync(join(c.root, '.agents/memory')));
 }));
+
+// ---------------------------------------------------------------------------
+// Tracked AGENTS.md vault routing (issue #93): fresh --write-project setup,
+// idempotent rerun/--check, non-destructive --migrate-to-agents-md, and the
+// refusal matrix shared by the CLI parser and setup_preflight.
+// ---------------------------------------------------------------------------
+
+test(
+  'test_tracked_agents_md_setup_writes_only_agents_md',
+  withConsumer((c) => {
+    const before = snapshot(c.root);
+    const result = apply(c, { write_project: 'pilot' });
+    assert.equal(result['routing_mode'], 'agents-md');
+    assert.deepEqual(result['memory'], {
+      write_project: 'pilot',
+      search_projects: ['pilot'],
+      related_projects: [],
+    });
+    const agents = join(c.root, 'AGENTS.md');
+    const text = readText(agents);
+    assert.ok(text.includes(setup.START));
+    assert.ok(text.includes('- `write_project`: `pilot`'));
+    assert.ok(text.includes('- `search_projects`: `pilot`'));
+    assert.ok(text.includes('- `related_projects`: (none)'));
+    // No legacy v2 artifacts and no .gitignore entry are ever created.
+    assert.ok(!existsSync(join(c.root, '.agents/memory')));
+    assert.equal(
+      readText(join(c.root, '.gitignore')),
+      'existing-ignore\n',
+    );
+    // The skill links do land.
+    assert.ok(
+      existsSync(
+        join(c.root, '.agents/skills', setup.DEFAULT_SKILLS[0], 'SKILL.md'),
+      ),
+    );
+    // The reruns are idempotent: the stored block classifies as
+    // vault routing and the check reports the tracked mode.
+    const mid = snapshot(c.root);
+    assert.deepEqual(
+      (mid.get('AGENTS.md') as Buffer).toString('utf8'),
+      readText(agents),
+    );
+    const rerun = apply(c);
+    assert.equal(rerun['routing_mode'], 'agents-md');
+    assertTreeEqual(snapshot(c.root), mid);
+    const checked = apply(c, { check: true });
+    assert.equal(checked['routing_mode'], 'agents-md');
+    assert.deepEqual(checked['memory'], {
+      write_project: 'pilot',
+      search_projects: ['pilot'],
+      related_projects: [],
+    });
+    assert.ok(before.size <= mid.size);
+  }),
+);
+
+test(
+  'test_tracked_agents_md_setup_with_default_and_related_scopes',
+  withConsumer((c) => {
+    const result = apply(c, {
+      write_project: 'pilot',
+      search_projects: ['pilot', 'shared-engineering'],
+      related_projects: ['other-project', 'lab'],
+    });
+    assert.deepEqual(result['memory'], {
+      write_project: 'pilot',
+      search_projects: ['pilot', 'shared-engineering'],
+      related_projects: ['other-project', 'lab'],
+    });
+    const text = readText(join(c.root, 'AGENTS.md'));
+    assert.ok(
+      text.includes(
+        '- `search_projects`: `pilot`, `shared-engineering`',
+      ),
+    );
+    assert.ok(
+      text.includes('- `related_projects`: `other-project`, `lab`'),
+    );
+    apply(c, { check: true });
+  }),
+);
+
+test(
+  'test_tracked_agents_md_none_vault_stays_unambiguous',
+  withConsumer((c) => {
+    // A vault literally named `none` renders backticked, so the
+    // generated `(none)` empty-list spelling can never alias it.
+    apply(c, { write_project: 'none' });
+    const text = readText(join(c.root, 'AGENTS.md'));
+    assert.ok(text.includes('- `write_project`: `none`'));
+    assert.ok(text.includes('- `related_projects`: (none)'));
+    assert.ok(!text.includes('`related_projects`: `none`'));
+    const inspected = setup.inspect_agents_memory_block(text);
+    assert.equal(inspected.state, 'vault_routing');
+    if (inspected.state === 'vault_routing') {
+      assert.equal(inspected.routing.write_project, 'none');
+      assert.deepEqual(inspected.routing.related_projects, []);
+    }
+    apply(c, { check: true });
+    // The generated empty-list spelling is `(none)`, never `none`.
+    const bare = text.replace('`related_projects`: (none)', '`related_projects`: none');
+    assert.notEqual(bare, text);
+    const handEdited = setup.inspect_agents_memory_block(bare);
+    assert.equal(handEdited.state, 'customized');
+  }),
+);
+
+test(
+  'test_tracked_agents_md_refuses_conflicting_and_invalid_input',
+  withConsumer((c) => {
+    let before = snapshot(c.root);
+    // Invalid scopes refuse before any write.
+    for (const options of [
+      { write_project: 'Bad_Name' },
+      { write_project: 'pilot', search_projects: [] as string[] },
+      {
+        write_project: 'pilot',
+        search_projects: ['shared'],
+      },
+      {
+        write_project: 'pilot',
+        search_projects: ['pilot'],
+        related_projects: ['pilot'],
+      },
+      {
+        write_project: 'pilot',
+        search_projects: ['pilot', 'pilot'],
+      },
+    ] as setup.SetupOptions[]) {
+      throwsRegex(() => apply(c, options));
+      assertTreeEqual(snapshot(c.root), before);
+    }
+    // Option-combination refusals.
+    throwsRegex(
+      () => apply(c, { write_project: 'pilot', portable: CONFIG }),
+      /cannot be combined/,
+    );
+    throwsRegex(
+      () =>
+        apply(c, {
+          write_project: 'pilot',
+          migrate_to_agents_md: true,
+        }),
+      /cannot be combined/,
+    );
+    throwsRegex(
+      () =>
+        apply(c, { search_projects: ['pilot'] }),
+    );
+    assertTreeEqual(snapshot(c.root), before);
+
+    // An existing block with different vaults refuses to be overwritten.
+    apply(c, { write_project: 'pilot' });
+    before = snapshot(c.root);
+    throwsRegex(
+      () => apply(c, { write_project: 'other' }),
+      /Existing vault routing in AGENTS\.md differs/,
+    );
+    assertTreeEqual(snapshot(c.root), before);
+
+    // A hand-edited managed block is never rewritten.
+    const agents = join(c.root, 'AGENTS.md');
+    writeText(
+      agents,
+      readText(agents).replace(
+        '`write_project`: `pilot`',
+        '`write_project`: `pilot` — do not touch',
+      ),
+    );
+    throwsRegex(
+      () => apply(c, { write_project: 'pilot' }),
+      /needs reviewed migration/,
+    );
+    assert.equal(readText(agents), snapshot(c.root).get('AGENTS.md')!.toString('utf8'));
+  }),
+);
+
+test(
+  'test_tracked_agents_md_migrates_existing_v2_consumer',
+  withConsumer((c) => {
+    apply(c, { portable: CONFIG });
+    const legacyRouting = readText(
+      join(c.root, '.agents/memory/config.toml'),
+    );
+    const result = apply(c, { migrate_to_agents_md: true });
+    assert.equal(result['routing_mode'], 'agents-md');
+    assert.deepEqual(result['memory'], {
+      write_project: 'pilot',
+      search_projects: ['pilot', 'shared-engineering'],
+      related_projects: ['other-project'],
+    });
+    const text = readText(join(c.root, 'AGENTS.md'));
+    assert.ok(text.includes('- `write_project`: `pilot`'));
+    assert.ok(
+      text.includes(
+        '- `search_projects`: `pilot`, `shared-engineering`',
+      ),
+    );
+    assert.ok(text.includes('- `related_projects`: `other-project`'));
+    // Non-destructive: the legacy artifacts stay for owner review.
+    assert.equal(
+      readText(join(c.root, '.agents/memory/config.toml')),
+      legacyRouting,
+    );
+    assert.ok(
+      existsSync(join(c.root, '.agents/memory/config.md')),
+    );
+    const notices = (result['warnings'] ?? []) as string[];
+    assert.ok(
+      notices.some((line) => line.includes('config.toml')),
+      notices.join('\n'),
+    );
+    // With the block in place the plain rerun keeps working and still
+    // does not read or write the preserved legacy files.
+    const mid = snapshot(c.root);
+    apply(c);
+    assertTreeEqual(snapshot(c.root), mid);
+    const checked = apply(c, { check: true });
+    assert.equal(checked['routing_mode'], 'agents-md');
+  }),
+);
+
+test(
+  'test_tracked_agents_md_contradictory_config_toml_refuses',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    // A leftover config.toml naming different vaults contradicts the
+    // tracked block and is a refusal, never silent migration.
+    writeText(
+      join(c.root, '.agents/memory/config.toml'),
+      CONFIG.replace('write_project = "pilot"', 'write_project = "other"')
+        .replace('search_projects = ["pilot", "shared-engineering"]', 'search_projects = ["other"]')
+        .replace('related_projects = ["other-project"]', 'related_projects = []'),
+    );
+    const before = snapshot(c.root);
+    throwsRegex(
+      () => apply(c),
+      /Contradictory routing between AGENTS\.md and legacy/,
+    );
+    assertTreeEqual(snapshot(c.root), before);
+    // A matching leftover proceeds and keeps the file untouched.
+    const matching =
+      'schema_version = 2\n[project]\nid = "pilot"\n[memory]\n' +
+      'write_project = "pilot"\nsearch_projects = ["pilot"]\n' +
+      'related_projects = []\nmcp_server = "basic_memory"\n';
+    writeText(join(c.root, '.agents/memory/config.toml'), matching);
+    const result = apply(c);
+    assert.equal(result['routing_mode'], 'agents-md');
+    assert.ok(
+      ((result['warnings'] ?? []) as string[]).some((line) =>
+        line.includes('config.toml'),
+      ),
+    );
+    assert.equal(
+      readText(join(c.root, '.agents/memory/config.toml')),
+      matching,
+    );
+  }),
+);
+
+test(
+  'test_tracked_agents_md_lost_block_needs_reviewed_input_again',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    // Removing the block loses the routing entirely: the plain rerun
+    // refuses rather than inventing scopes, and --check names the
+    // missing block with a reviewed-input repair.
+    const agents = join(c.root, 'AGENTS.md');
+    const text = readText(agents);
+    const start = text.indexOf(setup.START);
+    const end = text.indexOf(setup.END) + setup.END.length;
+    writeText(agents, text.slice(0, start) + text.slice(end));
+    let before = snapshot(c.root);
+    throwsRegex(
+      () => apply(c),
+      /Missing reviewed routing.*--write-project <vault>.*do not invent routing/,
+    );
+    assertTreeEqual(snapshot(c.root), before);
+    // An outdated generated-pointer spelling is refused the same way:
+    // it cannot name the vaults to carry forward.
+    writeText(agents, text.replace(
+      text.slice(start, end),
+      PREVIOUS_MEMORY_BLOCK,
+    ));
+    before = snapshot(c.root);
+    throwsRegex(
+      () => apply(c),
+      /Missing reviewed routing/,
+    );
+    assertTreeEqual(snapshot(c.root), before);
+    // Restoring with the same reviewed input is accepted and the
+    // check passes again.
+    apply(c, { write_project: 'pilot' });
+    apply(c, { check: true });
+  }),
+);
+
+test(
+  'test_tracked_agents_md_check_reports_drift_without_writes',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    // A deliberately older pointer block is reported as the outdated
+    // block, and --check names the repair with the routing flags the
+    // block itself recorded.
+    const agents = join(c.root, 'AGENTS.md');
+    const text = readText(agents);
+    writeText(
+      agents,
+      text.replace(
+        text.slice(
+          text.indexOf(setup.START),
+          text.indexOf(setup.END) + setup.END.length,
+        ),
+        PREVIOUS_MEMORY_BLOCK,
+      ),
+    );
+    const before = snapshot(c.root);
+    throwsRegex(
+      () => apply(c, { write_project: 'pilot', check: true }),
+      /memory policy block is outdated in AGENTS\.md/,
+    );
+    assertTreeEqual(snapshot(c.root), before);
+  }),
+);
+
+test(
+  'test_tracked_agents_md_claude_auto_memory_avoids_config_toml',
+  withConsumer((c) => {
+    const local = localSettings(c);
+    apply(c, {
+      write_project: 'pilot',
+      claude_skills: true,
+      claude_auto_memory: 'off',
+    });
+    assert.ok(!existsSync(join(c.root, '.agents/memory')));
+    assert.equal(
+      JSON.parse(readText(local))['autoMemoryEnabled'],
+      false,
+    );
+    // --check warns through the direct settings.json advice; it never
+    // names the retired [claude] config.toml table.
+    const checked = apply(c, { claude_skills: true, check: true });
+    const warnings = (checked['warnings'] ?? []) as string[];
+    for (const warning of warnings) {
+      assert.ok(!warning.includes('config.toml'), warning);
+    }
+  }),
+);
+
+test(
+  'test_tracked_agents_md_connection_reads_preserved_config_toml',
+  withConsumer((c) => {
+    apply(c, {
+      write_project: 'pilot',
+      search_projects: ['pilot', 'shared-engineering'],
+      related_projects: ['other-project'],
+    });
+    c.writeProfile();
+    c.trust();
+    mkdirSync(join(c.root, '.agents/memory'), { recursive: true });
+    writeText(
+      join(c.root, '.agents/memory/config.toml'),
+      CONN_CONFIG + CONNECTIONS,
+    );
+    writeText(
+      join(c.root, '.gitignore'),
+      readText(join(c.root, '.gitignore')) +
+        '/.mcp.json\n/.codex/config.toml\n/opencode.json\n' +
+        '/.agents/memory/connections.json\n',
+    );
+    // No generated config.md exists — and its absence does not gate the
+    // selection the way the legacy-v2 marker path required.
+    const result = runConn(c);
+    assert.deepEqual(result['clients'], ['claude', 'codex', 'opencode']);
+    assert.equal(result['mcp_server'], 'basic_memory');
+    assert.equal(
+      result['origin'],
+      'reviewed routing (.agents/memory/config.toml)',
+    );
+    assert.deepEqual(result['rendered'], ['claude', 'codex', 'opencode']);
+    const check = runConn(c, true);
+    assert.equal(check['mcp_server'], 'basic_memory');
+  }),
+);
+
+test(
+  'test_tracked_agents_md_connection_ignores_stale_config_md',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    c.writeProfile();
+    mkdirSync(join(c.root, '.agents/memory'), { recursive: true });
+    writeText(
+      join(c.root, '.agents/memory/config.toml'),
+      CONN_CONFIG + '[connection]\nclients = ["claude"]\n',
+    );
+    writeText(
+      join(c.root, '.gitignore'),
+      readText(join(c.root, '.gitignore')) +
+        '/.mcp.json\n/.agents/memory/connections.json\n',
+    );
+    // A preserved generated file whose text no longer matches the current
+    // template does not gate the selection on a tracked consumer.
+    writeText(
+      join(c.root, '.agents/memory/config.md'),
+      '# preserved v2 routing that predates this library\n',
+    );
+    const result = runConn(c);
+    assert.deepEqual(result['rendered'], ['claude']);
+  }),
+);
+
+test(
+  'test_tracked_agents_md_connection_unselected_without_config_toml',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    const result = runConn(c);
+    assert.equal(result['connections'], 'not configured');
+  }),
+);
+
+test(
+  'test_tracked_agents_md_connection_leftover_ignores_get_tracked_remedy',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    // A worktree-side view: the ignored config.toml is absent but the
+    // committed .gitignore still carries the generated connection lines.
+    writeText(
+      join(c.root, '.gitignore'),
+      readText(join(c.root, '.gitignore')) +
+        '/.mcp.json\n/.agents/memory/connections.json\n',
+    );
+    throwsRegex(
+      () => runConn(c),
+      /unignore and commit \.agents\/memory\/config\.toml/,
+    );
+  }),
+);
+
+test(
+  'test_tracked_agents_md_connection_missing_ignore_gets_tracked_remedy',
+  withConsumer((c) => {
+    apply(c, { write_project: 'pilot' });
+    c.writeProfile();
+    mkdirSync(join(c.root, '.agents/memory'), { recursive: true });
+    writeText(
+      join(c.root, '.agents/memory/config.toml'),
+      CONN_CONFIG + '[connection]\nclients = ["claude"]\n',
+    );
+    throwsRegex(
+      () => runConn(c, true),
+      /setup_memory` does not\s*manage \.gitignore/,
+    );
+  }),
+);

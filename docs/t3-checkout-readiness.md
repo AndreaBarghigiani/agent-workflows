@@ -110,8 +110,19 @@ refuses conflicting/customized assets. It does not rewrite the consumer's
 `AGENTS.md`; missing or customized managed pointers require normal reviewed setup.
 
 Memory-disabled consumers need neither memory files nor MCP access. For enabled
-memory, an existing `.agents/memory/config.md` is preserved. There are two
-reviewed propagation models. In the default model the memory directory is
+memory on the current routing model, the managed `AGENTS.md` vault-routing
+block — committed and tracked — is itself the propagation: `memory.routing_source`
+stays `null` and no file is copied at all. The tracked block already names the
+write/read scopes the worktree receives, so preparation only verifies that
+`AGENTS.md` is unignored, committed in `HEAD`, free of hidden-drift index
+flags, and that the managed block in `HEAD` is byte-identical to the working
+tree's (unrelated `AGENTS.md` edits are fine). `--check-routing-source` and
+`--reconcile-routing-source` then report that no copying or reconciliation is
+needed.
+
+Consumers still on the legacy v2 layout keep their two reviewed propagation
+models and an existing `.agents/memory/config.md` is preserved. In the default
+model the memory directory is
 ignored: `memory.routing_source` names a reviewed non-secret file relative to
 the consumer root, available in a fresh checkout, and the helper restores the
 ignored generated file from that tracked copy. This source contains routing
@@ -148,7 +159,11 @@ When the consumer opts into generated project-scope client connections
 [connections](memory/connections.md)), the setup action also renders them in
 each worktree: the generated `.agents/memory/config.md` carries the reviewed
 client selection, so one library command regenerates the ignored connection
-files from the machine-local profile. The library ships the command; the
+files from the machine-local profile. This is a legacy v2 mechanism — on the
+tracked-routing model `[connection]` lives in the ignored, preserved
+`config.toml`, which a fresh worktree does not receive; the dedicated
+connection slice retires that table and is not covered here. The library
+ships the command; the
 consumer owns the action, so compose it after the readiness launcher — only
 the first `runOnWorktreeCreate` action executes:
 
@@ -200,7 +215,13 @@ before checking or repairing; a pin-state refusal leaves this verification
 pending and is not a routing-drift verdict.
 
 
-The check is read-only. For an explicit source it reports a missing or
+The check is read-only. With `memory.routing_source: null` and a managed
+vault-routing block in `AGENTS.md`, it reports that the routing is tracked in
+`AGENTS.md` and no reconciliation applies — after the same committed-block
+verification preparation performs. If the block is tracked but the recorded
+source still names a file, preparation explains the mixed state and asks the
+owner to re-record the enabled choice with `memory.routing_source: null`
+rather than copy a legacy file. For an explicit source it reports a missing or
 mismatched recorded source — or a recorded path that cannot hold the tracked
 copy — with the exact repair command. For a null source it reports the
 generated file's ignore/tracking/cleanliness problem and still applies the

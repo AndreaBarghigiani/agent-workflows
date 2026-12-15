@@ -375,7 +375,10 @@ function buildFixture(options: FixtureOptions = {}): void {
     );
   }
   if (options.targetMemoryPolicy) {
-    const setupPath = join(ctx.upstream, 'scripts/setup_memory.ts');
+    const setupPath = join(
+      ctx.upstream,
+      'scripts/lib/memory_routing.ts',
+    );
     let text = readFileSync(setupPath, 'utf8');
     const previousDeclaration =
       'const PREVIOUS_BLOCK =\n' +
@@ -635,6 +638,23 @@ function enableMemory(
 ): void {
   writeCapabilities('enabled');
   writeRouting(instructions, clients);
+}
+
+/**
+ * The tracked AGENTS.md vault-routing block a `setup_memory
+ * --write-project consumer` run records — generated through the
+ * helper so the exact managed bytes are under test.
+ */
+const TRACKED_BLOCK = setupMemory.agents_routing_block({
+  write_project: 'consumer',
+  search_projects: ['consumer'],
+  related_projects: [],
+});
+
+function enableTrackedMemory(block = TRACKED_BLOCK): void {
+  writeCapabilities('enabled');
+  const agents = join(ctx.project, 'AGENTS.md');
+  writeText(agents, readFileSync(agents, 'utf8') + '\n' + block);
 }
 
 function followUpKinds(document: updatePlan.PlanDocument): string[] {
@@ -3113,6 +3133,150 @@ describe('FollowUpTests', () => {
     const document = plan();
     assert.equal(document.status, 'stop');
     assert.ok(stopCodes(document).includes('memory-path'));
+  });
+
+  test('test_tracked_agents_md_routing_is_ready_without_share_question', () => {
+    enableTrackedMemory();
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    // The tracked block is the routing: no legacy artifacts are
+    // planned, and the share question is legacy v2 only.
+    assert.ok(
+      !document.install.edits.some(
+        (edit) => edit.path === '.agents/memory/config.md',
+      ),
+      JSON.stringify(document.install.edits),
+    );
+    assert.ok(
+      !questionCodes(document).includes('memory-share-config'),
+      questionCodes(document).join(','),
+    );
+    const setup = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('setup_memory'),
+    );
+    assert.ok(setup, 'expected a setup_memory follow-up');
+    assert.ok(
+      !setup.commands[0].includes('--share-config'),
+      setup.commands[0],
+    );
+    assert.ok(
+      !document.notes.some((note) =>
+        note.includes('--migrate-to-agents-md'),
+      ),
+      document.notes.join('\n'),
+    );
+  });
+
+  test('test_tracked_agents_md_null_source_omits_routing_check', () => {
+    enableTrackedMemory();
+    writeT3Config({ routing_source: null });
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    assert.ok(
+      !document.follow_ups.some((entry) =>
+        entry.commands[0].includes('--check-routing-source'),
+      ),
+      JSON.stringify(document.follow_ups),
+    );
+  });
+
+  test('test_tracked_agents_md_stale_source_notes_and_keeps_check', () => {
+    enableTrackedMemory();
+    writeT3Config({ routing_source: '.agents/memory-routing.md' });
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    assert.ok(
+      document.follow_ups.some((entry) =>
+        entry.commands[0].includes('--check-routing-source'),
+      ),
+      'expected a routing-source follow-up',
+    );
+    assert.ok(
+      document.notes.some(
+        (note) =>
+          note.includes('memory.routing_source') &&
+          note.includes('null'),
+      ),
+      document.notes.join('\n'),
+    );
+  });
+
+  test('test_tracked_agents_md_connection_leftover_gets_connections_followup', () => {
+    // A migrated consumer's preserved config.toml can still carry the
+    // reviewed [connection] selection: the plan names the standalone
+    // refresh command because setup_memory skips that preflight under
+    // tracked routing.
+    enableTrackedMemory();
+    writeText(
+      join(ctx.project, '.agents/memory/config.toml'),
+      'schema_version = 2\n' +
+        '[project]\n' +
+        'id = "consumer"\n' +
+        '[memory]\n' +
+        'write_project = "consumer"\n' +
+        'search_projects = ["consumer"]\n' +
+        'related_projects = []\n' +
+        'mcp_server = "basic_memory"\n' +
+        '[connection]\n' +
+        'clients = ["claude"]\n',
+    );
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    const conn = document.follow_ups.find((entry) =>
+      entry.commands[0].includes('setup_memory_connections'),
+    );
+    assert.ok(conn, JSON.stringify(document.follow_ups));
+    assert.deepEqual(conn.commands, [
+      conn.commands[0],
+      `${conn.commands[0]} --check`,
+    ]);
+    assert.ok(
+      document.notes.some((note) =>
+        note.includes('still selects client connections'),
+      ),
+      document.notes.join('\n'),
+    );
+  });
+
+  test('test_legacy_v2_consumer_keeps_check_and_migration_note', () => {
+    enableMemory();
+    writeT3Config({ routing_source: '.agents/memory-routing.md' });
+    const document = plan();
+    assert.equal(document.status, 'ready');
+    assert.ok(
+      document.follow_ups.some((entry) =>
+        entry.commands[0].includes('--check-routing-source'),
+      ),
+      'expected a routing-source follow-up',
+    );
+    assert.ok(
+      document.notes.some(
+        (note) =>
+          note.includes('--migrate-to-agents-md') &&
+          note.includes('legacy v2'),
+      ),
+      document.notes.join('\n'),
+    );
+  });
+
+  test('test_hand_edited_managed_block_stops_memory_review', () => {
+    enableTrackedMemory(
+      TRACKED_BLOCK.replace(
+        'Save project decisions',
+        'Hand-edited project decisions',
+      ),
+    );
+    const document = plan();
+    assert.equal(document.status, 'stop');
+    assert.ok(stopCodes(document).includes('memory-review'));
+    assert.ok(
+      document.stops.some((stop) => stop.message.includes('AGENTS.md')),
+    );
+    assert.ok(
+      !document.follow_ups.some((entry) =>
+        entry.commands[0].includes('setup_memory'),
+      ),
+    );
   });
 
   test('test_missing_capabilities_is_a_question_not_a_stop', () => {

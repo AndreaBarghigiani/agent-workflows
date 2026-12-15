@@ -28,6 +28,10 @@ import {
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runGit } from './lib/git.ts';
+import {
+  detectLegacyV2Artifacts,
+  inspect_agents_memory_block,
+} from './lib/memory_routing.ts';
 import { pyDecodeUtf8 } from './lib/pyio.ts';
 import {
   pyJsonLoads,
@@ -1027,73 +1031,51 @@ async function prerequisites(
       dictGet(data, 'memory') as Dict,
       'routing_source',
     ) as string | null;
-    if (sourceName === null && checkNullRouting) {
-      const problem = nullGeneratedRoutingProblem(root);
-      if (problem !== null) throw new ValueError(problem);
-    }
-    let content: Buffer | null = null;
-    if (sourceName !== null) {
-      const source = safe_path(root, sourceName, { allowMissing: true });
-      const reconcile = (
-        install.repair_command as (
-          source: string,
-          project: string,
-          script?: string,
-          options?: string[],
-        ) => string
-      )(library, root, 't3_readiness.py', ['--reconcile-routing-source']);
-      if (!existsSync(source)) {
-        let remedy: string;
-        if (existsSync(target)) {
-          remedy =
-            'repair from the consumer root: ' +
-            `\`${reconcile}\`; it` +
-            ' writes the tracked source with the current' +
-            ' generated routing bytes';
-        } else {
-          const memoryRepair = (
-            install.repair_command as (
-              source: string,
-              project: string,
-              script?: string,
-              options?: string[],
-            ) => string
-          )(library, root, 'setup_memory.py');
-          remedy =
-            'restore the generated routing first with' +
-            ` \`${memoryRepair}\` (reviewed --portable input` +
-            ' when routing is unconfigured), then reconcile';
-        }
-        throw new ValueError(
-          `Routing source ${sourceName} recorded in ${CONFIG}` +
-            ' memory.routing_source is missing;' +
-            ` ${remedy}`,
+    // Tracked AGENTS.md vault routing (issue #93): when the managed
+    // memory block carries the vault scopes, the checkout needs no
+    // generated config.md read, write or routing-source copy at all.
+    const agentsBlock = inspect_agents_memory_block(
+      readTextErrno(instructions),
+      'AGENTS.md',
+    );
+    const trackedRouting = agentsBlock.state === 'vault_routing';
+    if (trackedRouting && sourceName === null) {
+      if (checkNullRouting) {
+        const problem = agentsTrackedRoutingProblem(
+          root,
+          agentsBlock.current,
         );
+        if (problem !== null) throw new ValueError(problem);
       }
-      if (source === target) {
-        throw new ValueError(
-          `Routing source ${sourceName} recorded in ${CONFIG}` +
-            ' memory.routing_source conflicts with the generated destination;' +
-            ` repair from the consumer root: \`${reconcile}\``,
-        );
+    } else if (
+      trackedRouting &&
+      !existsSync(
+        safe_path(root, sourceName as string, { allowMissing: true }),
+      )
+    ) {
+      // A partially migrated consumer: the block already carries the
+      // routing while the recorded source has been removed. The owner
+      // re-records the enabled choice with memory.routing_source: null
+      // rather than copying a legacy file back into place.
+      throw new ValueError(
+        'The tracked AGENTS.md memory block already carries the vault' +
+          ` routing, but memory.routing_source in ${CONFIG} still names` +
+          ` missing ${sourceName}; record the enabled choice again with` +
+          ' a reviewed --config-file carrying memory.routing_source:' +
+          ' null and --replace-choice rather than copying a legacy' +
+          ' file',
+      );
+    } else {
+      // Every other combination keeps the legacy v2 mechanics: a missing
+      // block or pointer state, or a tracked block alongside an
+      // explicitly recorded routing source that still exists.
+      if (sourceName === null && checkNullRouting) {
+        const problem = nullGeneratedRoutingProblem(root);
+        if (problem !== null) throw new ValueError(problem);
       }
-      if (!isFile(source)) {
-        throw new ValueError(
-          `Routing source ${sourceName} recorded in ${CONFIG}` +
-            ' memory.routing_source must be a separate, reviewed' +
-            ' non-secret file',
-        );
-      }
-      content = tryFs(() => readFileSync(source));
-    }
-    if (existsSync(target)) {
-      if (!isFile(target)) {
-        throw new ValueError('Memory routing conflicts with a non-file');
-      }
-      if (
-        content !== null &&
-        !tryFs(() => readFileSync(target)).equals(content)
-      ) {
+      let content: Buffer | null = null;
+      if (sourceName !== null) {
+        const source = safe_path(root, sourceName, { allowMissing: true });
         const reconcile = (
           install.repair_command as (
             source: string,
@@ -1102,23 +1084,84 @@ async function prerequisites(
             options?: string[],
           ) => string
         )(library, root, 't3_readiness.py', ['--reconcile-routing-source']);
-        throw new ValueError(
-          'Generated routing .agents/memory/config.md differs from' +
-            ` source ${sourceName} recorded in ${CONFIG}` +
-            ' memory.routing_source; repair from the consumer root:' +
-            ` \`${reconcile}\`; it rewrites the tracked source with the` +
-            ' generated bytes and refuses customized generated' +
-            ' routing, which stays reviewed setup_memory territory',
-        );
+        if (!existsSync(source)) {
+          let remedy: string;
+          if (existsSync(target)) {
+            remedy =
+              'repair from the consumer root: ' +
+              `\`${reconcile}\`; it` +
+              ' writes the tracked source with the current' +
+              ' generated routing bytes';
+          } else {
+            const memoryRepair = (
+              install.repair_command as (
+                source: string,
+                project: string,
+                script?: string,
+                options?: string[],
+              ) => string
+            )(library, root, 'setup_memory.py');
+            remedy =
+              'restore the generated routing first with' +
+              ` \`${memoryRepair}\` (reviewed --portable input` +
+              ' when routing is unconfigured), then reconcile';
+          }
+          throw new ValueError(
+            `Routing source ${sourceName} recorded in ${CONFIG}` +
+              ' memory.routing_source is missing;' +
+              ` ${remedy}`,
+          );
+        }
+        if (source === target) {
+          throw new ValueError(
+            `Routing source ${sourceName} recorded in ${CONFIG}` +
+              ' memory.routing_source conflicts with the generated destination;' +
+              ` repair from the consumer root: \`${reconcile}\``,
+          );
+        }
+        if (!isFile(source)) {
+          throw new ValueError(
+            `Routing source ${sourceName} recorded in ${CONFIG}` +
+              ' memory.routing_source must be a separate, reviewed' +
+              ' non-secret file',
+          );
+        }
+        content = tryFs(() => readFileSync(source));
       }
-    } else if (content === null) {
-      throw new ValueError(
-        'Memory routing missing and memory.routing_source is null in' +
-          ` ${CONFIG}; declare an explicit reviewed non-secret` +
-          ' routing_source (see docs/t3-checkout-readiness.md)',
-      );
-    } else {
-      writes.push([target, 'file', content]);
+      if (existsSync(target)) {
+        if (!isFile(target)) {
+          throw new ValueError('Memory routing conflicts with a non-file');
+        }
+        if (
+          content !== null &&
+          !tryFs(() => readFileSync(target)).equals(content)
+        ) {
+          const reconcile = (
+            install.repair_command as (
+              source: string,
+              project: string,
+              script?: string,
+              options?: string[],
+            ) => string
+          )(library, root, 't3_readiness.py', ['--reconcile-routing-source']);
+          throw new ValueError(
+            'Generated routing .agents/memory/config.md differs from' +
+              ` source ${sourceName} recorded in ${CONFIG}` +
+              ' memory.routing_source; repair from the consumer root:' +
+              ` \`${reconcile}\`; it rewrites the tracked source with the` +
+              ' generated bytes and refuses customized generated' +
+              ' routing, which stays reviewed setup_memory territory',
+          );
+        }
+      } else if (content === null) {
+        throw new ValueError(
+          'Memory routing missing and memory.routing_source is null in' +
+            ` ${CONFIG}; declare an explicit reviewed non-secret` +
+            ' routing_source (see docs/t3-checkout-readiness.md)',
+        );
+      } else {
+        writes.push([target, 'file', content]);
+      }
     }
   }
   if (writes.length && !allowMissing) {
@@ -1815,11 +1858,43 @@ export async function assess(root: string): Promise<string[]> {
       'T3 readiness declined; no T3 configuration or connectivity required',
     ];
   }
-  await prerequisites(resolved, data);
-  return [
+  const [library] = await prerequisites(resolved, data);
+  const lines = [
     'Checkout prerequisites ready; action registration, execution, ' +
       'discovery and MCP are separate observations',
   ];
+  const install = await installer(library);
+  const recorded = (
+    install.read_capabilities as (project: string) => string | null
+  )(resolved);
+  if (recorded === 'enabled') {
+    const sourceName = dictGet(
+      dictGet(data, 'memory') as Dict,
+      'routing_source',
+    ) as string | null;
+    const agentsPath = join(resolved, 'AGENTS.md');
+    const block = inspect_agents_memory_block(
+      existsSync(agentsPath) ? readTextErrno(agentsPath) : '',
+      'AGENTS.md',
+    );
+    if (block.state !== 'vault_routing' || sourceName !== null) {
+      lines.push(
+        'NOTE: Basic Memory vault routing can move into a tracked' +
+          ' AGENTS.md block; run `setup_memory --project .' +
+          ' --migrate-to-agents-md` and record memory.routing_source:' +
+          ` null in ${CONFIG}; see docs/memory/migration.md`,
+      );
+    } else {
+      const leftover = detectLegacyV2Artifacts(resolved);
+      if (leftover.length) {
+        lines.push(
+          'NOTE: preserved legacy v2 routing files remain for owner' +
+            ` review: ${leftover.join(', ')}; remove them when reviewed`,
+        );
+      }
+    }
+  }
+  return lines;
 }
 
 export async function configure(root: string): Promise<void> {
@@ -2012,6 +2087,90 @@ function nullGeneratedRoutingProblem(root: string): string | null {
   return null;
 }
 
+/**
+ * Whether the tracked AGENTS.md memory block can propagate its vault
+ * routing to a fresh worktree. The file itself is the tracked copy in
+ * that configuration, so it must be unignored and committed in HEAD,
+ * and HEAD's copy must already contain the exact block the working
+ * tree carries — unrelated edits elsewhere in AGENTS.md are allowed,
+ * but a fresh worktree must receive the same routing bytes.
+ */
+function agentsTrackedRoutingProblem(
+  root: string,
+  workingBlock: string,
+): string | null {
+  const remedy =
+    'commit the current AGENTS.md memory block or restore the' +
+    ' committed routing bytes before relying on tracked AGENTS.md' +
+    ' vault routing';
+  const agents = safe_path(root, 'AGENTS.md', { allowMissing: true });
+  if (!existsSync(agents)) {
+    return `AGENTS.md is missing while its memory block carries the` +
+      ` vault routing; ${remedy}`;
+  }
+  const ignored = runGit(root, [
+    'check-ignore',
+    '-q',
+    '--no-index',
+    '--',
+    'AGENTS.md',
+  ]);
+  if (ignored.status === 0) {
+    return (
+      'AGENTS.md is ignored while its memory block carries the vault' +
+      ` routing; make it unignored and tracked in HEAD, or ${remedy}`
+    );
+  }
+  if (ignored.status !== 1) {
+    throw new ValueError(
+      pyStrip(ignored.stderr) || 'git check-ignore failed',
+    );
+  }
+  const inHead = runGit(root, [
+    'cat-file',
+    '-e',
+    'HEAD:AGENTS.md',
+  ]).status === 0;
+  if (!inHead) {
+    const inIndex = runGit(root, [
+      'ls-files',
+      '--error-unmatch',
+      '--',
+      'AGENTS.md',
+    ]).status === 0;
+    return (
+      'AGENTS.md is ' +
+      (inIndex
+        ? 'staged but not committed in HEAD'
+        : 'untracked') +
+      ` while its memory block carries the vault routing; ${remedy}`
+    );
+  }
+  const hidden = hiddenDriftFlag(root, 'AGENTS.md');
+  if (hidden !== null) {
+    return (
+      `AGENTS.md is marked ${hidden}; these index flags can hide` +
+      ' working-tree drift from git diff — clear or review the flag' +
+      ' before relying on tracked AGENTS.md vault routing'
+    );
+  }
+  const headResult = runGit(root, ['show', 'HEAD:AGENTS.md']);
+  if (headResult.status !== 0) {
+    throw new ValueError(
+      pyStrip(headResult.stderr) || 'git show HEAD:AGENTS.md failed',
+    );
+  }
+  if (!headResult.stdout.includes(workingBlock)) {
+    return (
+      'The AGENTS.md memory block in HEAD differs from the working' +
+      ' tree while it carries the vault routing; commit the current' +
+      ' block or restore the committed routing bytes before relying' +
+      ' on tracked AGENTS.md vault routing'
+    );
+  }
+  return null;
+}
+
 export async function routing_source_status(
   root: string,
 ): Promise<string[]> {
@@ -2050,6 +2209,37 @@ export async function routing_source_status(
     dictGet(data, 'memory') as Dict,
     'routing_source',
   ) as string | null;
+  // Tracked AGENTS.md vault routing (issue #93): the managed memory
+  // block already carries the routing, so copying and reconciliation
+  // mechanics do not apply.
+  const agentsStatusPath = join(resolved, 'AGENTS.md');
+  const agentsBlock = inspect_agents_memory_block(
+    existsSync(agentsStatusPath)
+      ? readTextErrno(agentsStatusPath)
+      : '',
+    'AGENTS.md',
+  );
+  const trackedRouting = agentsBlock.state === 'vault_routing';
+  if (sourceName === null && trackedRouting) {
+    const problem = agentsTrackedRoutingProblem(
+      resolved,
+      agentsBlock.current,
+    );
+    if (problem !== null) throw new ValueError(problem);
+    const tracked = [
+      'Basic Memory vault routing is tracked in AGENTS.md;' +
+        ' memory.routing_source copying and' +
+        ' --reconcile-routing-source are not needed',
+    ];
+    const leftover = detectLegacyV2Artifacts(resolved);
+    if (leftover.length) {
+      tracked.push(
+        'NOTE: preserved legacy v2 routing files remain for owner' +
+          ` review: ${leftover.join(', ')}; remove them when reviewed`,
+      );
+    }
+    return tracked;
+  }
   if (sourceName === null) {
     const problem = nullGeneratedRoutingProblem(resolved);
     if (problem !== null) throw new ValueError(problem);
@@ -2100,42 +2290,58 @@ export async function routing_source_status(
   const generated = tryFs(() =>
     readFileSync(safe_path(resolved, '.agents/memory/config.md')),
   );
+  let status: string[];
   if (sourceName === null) {
-    return [
+    status = [
       `Generated routing ${GENERATED_ROUTING} is tracked in HEAD, clean` +
         ' and current; null memory.routing_source needs no separate' +
         ' routing source',
     ];
+  } else {
+    const source = safe_path(resolved, sourceName, { allowMissing: true });
+    if (existsSync(source) && !isFile(source)) {
+      throw new ValueError(
+        `Routing source ${sourceName} recorded in ${CONFIG}` +
+          ' memory.routing_source is not a file; preserve and review',
+      );
+    }
+    const drift: string[] = [];
+    if (source_must_move(resolved, relative_path(sourceName))) {
+      drift.push(
+        'the recorded path cannot hold the tracked routing copy',
+      );
+    }
+    if (!existsSync(source)) {
+      drift.push('the named file is missing');
+    } else if (!tryFs(() => readFileSync(source)).equals(generated)) {
+      drift.push('the named file differs from .agents/memory/config.md');
+    }
+    if (drift.length) {
+      throw new ValueError(
+        `Routing source ${sourceName} recorded in ${CONFIG}` +
+          ` memory.routing_source drifted: ${drift.join('; ')}; repair` +
+          ` from the consumer root: \`${reconcile}\`; it writes the` +
+          ' exact generated routing bytes and repoints the manifest' +
+          ' only when the path must move',
+      );
+    }
+    status = [
+      `Routing source ${sourceName} matches .agents/memory/config.md;` +
+        ' no reconciliation needed',
+    ];
   }
-  const source = safe_path(resolved, sourceName, { allowMissing: true });
-  if (existsSync(source) && !isFile(source)) {
-    throw new ValueError(
-      `Routing source ${sourceName} recorded in ${CONFIG}` +
-        ' memory.routing_source is not a file; preserve and review',
+  // A consumer still carrying legacy v2 routing gets a non-destructive
+  // pointer to the tracked AGENTS.md model.
+  if (!trackedRouting || sourceName !== null) {
+    status.push(
+      'NOTE: Basic Memory vault routing can move into a tracked' +
+        ' AGENTS.md block; run' +
+        ` \`${memoryRepair} --migrate-to-agents-md\`, then record` +
+        ` memory.routing_source: null in ${CONFIG}; see` +
+        ' docs/memory/migration.md',
     );
   }
-  const drift: string[] = [];
-  if (source_must_move(resolved, relative_path(sourceName))) {
-    drift.push('the recorded path cannot hold the tracked routing copy');
-  }
-  if (!existsSync(source)) {
-    drift.push('the named file is missing');
-  } else if (!tryFs(() => readFileSync(source)).equals(generated)) {
-    drift.push('the named file differs from .agents/memory/config.md');
-  }
-  if (drift.length) {
-    throw new ValueError(
-      `Routing source ${sourceName} recorded in ${CONFIG}` +
-        ` memory.routing_source drifted: ${drift.join('; ')}; repair from` +
-        ` the consumer root: \`${reconcile}\`; it writes the exact generated` +
-        ' routing bytes and repoints the manifest only when the path must' +
-        ' move',
-    );
-  }
-  return [
-    `Routing source ${sourceName} matches .agents/memory/config.md;` +
-      ' no reconciliation needed',
-  ];
+  return status;
 }
 
 export async function reconcile_routing_source(
@@ -2170,6 +2376,27 @@ export async function reconcile_routing_source(
     dictGet(data, 'memory') as Dict,
     'routing_source',
   ) as string | null;
+  const agentsReconcilePath = join(resolved, 'AGENTS.md');
+  const agentsBlock = inspect_agents_memory_block(
+    existsSync(agentsReconcilePath)
+      ? readTextErrno(agentsReconcilePath)
+      : '',
+    'AGENTS.md',
+  );
+  if (sourceName === null && agentsBlock.state === 'vault_routing') {
+    // Tracked AGENTS.md vault routing (issue #93): nothing to
+    // reconcile, but the working-tree block must still be the one a
+    // fresh worktree receives.
+    const problem = agentsTrackedRoutingProblem(
+      resolved,
+      agentsBlock.current,
+    );
+    if (problem !== null) throw new ValueError(problem);
+    return [
+      'Basic Memory vault routing is tracked in AGENTS.md; no' +
+        ' routing-source reconciliation needed',
+    ];
+  }
   if (sourceName === null) {
     throw new ValueError(
       `memory.routing_source is null in ${CONFIG}; declaring a reviewed` +

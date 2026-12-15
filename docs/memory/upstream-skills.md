@@ -4,7 +4,8 @@ This library does not ship Basic Memory's skills. Each memory-enabled project
 installs them from the [Basic Memory repository](https://github.com/basicmachines-co/basic-memory/tree/main/skills),
 at the release that matches the server the project connects to. The library
 supplies routing and setup guidance only: `setup-basic-memory` and the
-generated `.agents/memory/config.md`.
+managed `AGENTS.md` vault-routing block (legacy v2 used the generated
+`.agents/memory/config.md`).
 
 ## Why the release must match
 
@@ -83,8 +84,10 @@ past that version:
    installer removes those links when they are broken and point into the
    pinned library. It prints one `retired:` line per link. It does not touch a
    real directory or a link that points anywhere else.
-2. Setup replaces the generated `.agents/memory/config.md` when it is the
-   unmodified earlier text. A customized file is reported and kept.
+2. On a legacy v2 consumer, setup replaces the generated
+   `.agents/memory/config.md` when it is the
+   unmodified earlier text. A customized file is reported and kept. Tracked
+   consumers have no generated file.
 3. Install the upstream skills with the command above.
 
 Do step 3 after the library update, not before: while the old links still

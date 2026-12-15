@@ -3,8 +3,9 @@
 Use the consumer's active checkout as the project boundary. Read its root
 `AGENTS.md`, applicable path rules, engineering/check documentation, and the
 current and destination library instructions. If configured, retrieve relevant
-Basic Memory context using the consumer's existing route. Missing
-`.agents/memory/config.md` means routing is unavailable: disclose that and
+Basic Memory context using the consumer's existing route. A consumer with no
+managed `AGENTS.md` vault-routing block and no `.agents/memory/config.md`
+means routing is unavailable: disclose that and
 continue from repository evidence without inventing routing or writing memory.
 
 ## Plan before changing
@@ -56,11 +57,13 @@ reports:
   Claude selection adds to `CLAUDE.md`; a refusal must be resolved before
   the flag is added. Selecting Claude adds
   `--claude-skills` to both `install` commands and, for a memory-enabled
-  consumer, to both `setup_memory` commands. When `.gitignore` lacks the
+  consumer, to both `setup_memory` commands. On a legacy v2 consumer, when
+  `.gitignore` lacks the
   memory directory entry and nothing there is tracked, the plan asks
   whether the consumer intentionally shares the directory; only on that
   answer add `--share-config` to both `setup_memory` commands, otherwise
-  the helper adds the ignore entry. Existing ignore rules are never
+  the helper adds the ignore entry. The tracked `AGENTS.md` routing adds no
+  ignore entry and asks no share question. Existing ignore rules are never
   removed.
 - `notes`: facts to carry into the handoff.
 
@@ -154,7 +157,11 @@ embedded in the consumer's `AGENTS.md`.
 Follow-up results that still need the owner:
 
 - `t3_readiness --check-routing-source` runs after the update's scoped
-  commit (the plan's `after the owner commits the pin`). A pin-state refusal
+  commit (the plan's `after the owner commits the pin`) — but only on a
+  legacy v2 consumer that recorded a routing source. A consumer with the
+  tracked `AGENTS.md` block and `routing_source: null` has no source check:
+  the plan omits the command and T3 readiness verifies the committed block
+  instead. A stale non-null record is named as a note. A pin-state refusal
   is not a routing verdict: on a local-only update report the check as
   pending and the update as unverified.
   Its printed repair (`--reconcile-routing-source`) runs only with owner
@@ -191,7 +198,10 @@ Follow-up results that still need the owner:
   (`.mcp.json`, `.codex/config.toml`, `opencode.json`) and their ownership
   record, and requires the machine-local profile
   (`~/.config/agent-workflows/memory-connection.toml`) to exist and stay
-  valid. Show the owner those files among the planned edits. A missing
+  valid. On a consumer whose vault routing moved to tracked `AGENTS.md`, the
+  table lives in the preserved `config.toml` and behaves the same until the
+  connection slice retires it. Show the owner those files among the planned
+  edits. A missing
   profile is the owner's to provide. A profile change regenerates only
   helper-recorded entries, and an update neither adds nor removes
   `[connection]`.
@@ -199,12 +209,16 @@ Follow-up results that still need the owner:
   the reviewed routing) replays through the same `setup_memory` follow-up
   without a flag when the Claude adapter applies: it merges
   `autoMemoryEnabled: false` into the untracked
-  `.claude/settings.local.json`, and the plan's note names it. The helper
+  `.claude/settings.local.json`, and the plan's note names it. On a
+  tracked-routing consumer with no `config.toml`, the same merge happens
+  when `--claude-auto-memory off` is passed, and `.claude/settings.json` is
+  the tracked alternative. The helper
   refuses a tracked file, invalid JSON, or an explicit
   `autoMemoryEnabled: true` — a memory-review stop, not something to edit
   around. The update never adds or removes the opt-in; the owner opts in
   with `setup_memory --claude-skills --claude-auto-memory off` and opts out
-  by removing the table. See `docs/claude.md` for precedence and overrides.
+  by removing the table on legacy v2 or the record on tracked. See
+  `docs/claude.md` for precedence and overrides.
 - `setup_memory --check` findings (connection drift, missing ignore entries,
   shadowed entries, missing Codex trust or Claude approval, routing-source
   drift) are for owner reconciliation, not silent repair. The update never

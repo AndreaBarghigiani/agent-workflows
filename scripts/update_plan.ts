@@ -85,6 +85,12 @@ import {
 } from './lib/git_advisory.ts';
 export type { GitAdvisory } from './lib/git_advisory.ts';
 import {
+  detectLegacyV2Artifacts,
+  inspect_agents_memory_block,
+} from './lib/memory_routing.ts';
+import type { AgentsMemoryBlock } from './lib/memory_routing.ts';
+import {
+  connection_selection,
   expected_instructions,
   setup_preflight,
 } from './setup_memory.ts';
@@ -1287,7 +1293,11 @@ interface PlanState {
   oldPin: string | null;
   pins: PlanDocument['pins'];
   memoryChoice: string | null;
+  /** Where the enabled Basic Memory routing lives in this consumer. */
+  memoryRoutingMode: 'agents-md' | 'legacy-v2' | 'missing';
   t3Choice: 'enabled' | 'declined' | null;
+  /** The memory.routing_source recorded in `.agent-workflows-t3.json`. */
+  t3RoutingSource: string | null;
   t3Enabled: boolean;
   decisions: PlanDecision[];
   flags: string[];
@@ -1602,6 +1612,13 @@ function phaseCapabilities(state: PlanState): void {
     try {
       const data = validateT3Config(pyJsonLoads(readText(t3Path)));
       state.t3Choice = dictGet(data, 'choice') as 'enabled' | 'declined';
+      const memoryTable = dictGet(data, 'memory');
+      state.t3RoutingSource =
+        memoryTable !== null &&
+        typeof memoryTable === 'object' &&
+        dictGet(memoryTable, 'routing_source') !== undefined
+          ? (dictGet(memoryTable, 'routing_source') as string | null)
+          : null;
     } catch (error) {
       state.stops.push({
         code: 't3-config',
@@ -2470,7 +2487,10 @@ function addMemoryEdits(
   if (memoryPre.updatedIgnore !== memoryPre.ignore) {
     addPlanEdit(state, memoryPre.ignorePath, 'update memory ignore entries');
   }
-  if (memoryPre.currentInstructions !== memoryPre.generated) {
+  if (
+    memoryPre.instructions !== null &&
+    memoryPre.currentInstructions !== memoryPre.generated
+  ) {
     addPlanEdit(
       state,
       memoryPre.instructions,
@@ -2498,13 +2518,18 @@ function addMemoryEdits(
       }
     }
   }
-  // Setup also drops stale ownership when no connection file needs writing.
-  const cleaned = pruneCleanedOwnership(
-    memoryPre.root,
-    memoryPre.connection?.[0] ?? [],
-    memoryPre.connState,
-    false,
-  );
+  // Setup also drops stale ownership when no connection file needs
+  // writing — a legacy v2 mechanism; the tracked AGENTS.md layout
+  // carries no [connection] table and never prunes it here.
+  const cleaned =
+    memoryPre.mode === 'legacy-v2'
+      ? pruneCleanedOwnership(
+          memoryPre.root,
+          memoryPre.connection?.[0] ?? [],
+          memoryPre.connState,
+          false,
+        )
+      : memoryPre.connState;
   let writesOwnership =
     jsonDumps(dictGet(cleaned, 'entries')) !==
     jsonDumps(dictGet(memoryPre.connState, 'entries') ?? {});
@@ -2582,44 +2607,122 @@ function phaseMemory(state: PlanState): void {
     });
     return;
   }
-  // The helper's reviewed input is the routing TOML; the generated
-  // config.md is its product, classified the same way setup does.
+  // The managed AGENTS.md block is the single classification point:
+  // a vault-routing block is the tracked routing model, an existing
+  // reviewed config.toml without it stays legacy v2, a hand-edited
+  // managed block is a review stop, and neither means routing was
+  // never configured.
   const routingInput = '.agents/memory/config.toml';
-  let routingState = '';
-  if (!isFile(join(resolvedProject, routingInput))) {
-    state.stops.push({
-      code: 'memory-routing-missing',
-      message:
-        `memory is enabled but ${routingInput} is missing; route` +
-        ' through the setup-basic-memory skill with reviewed' +
-        ' routing input — never invent routing',
-    });
-    return;
-  }
+  let agentsBlock: AgentsMemoryBlock;
   try {
-    [, routingState] = expected_instructions(resolvedProject);
+    agentsBlock = inspect_agents_memory_block(
+      state.agentsText ?? '',
+      'AGENTS.md',
+    );
   } catch (error) {
     state.stops.push({
-      code: 'memory-routing-invalid',
+      code: 'memory-review',
       message: (error as Error).message,
     });
     return;
   }
-  if (routingState === 'customized') {
+  const trackedRouting = agentsBlock.state === 'vault_routing';
+  if (trackedRouting) {
+    state.memoryRoutingMode = 'agents-md';
+    // A preserved config.toml's [connection] table stays the reviewed
+    // source for generated client files, but the tracked AGENTS.md
+    // routing carries no connection marker and setup_memory skips the
+    // connection preflight in this mode — name the standalone refresh
+    // command instead of silently dropping the opt-in.
+    let leftoverSelection: [string[], string, string] | null = null;
+    try {
+      leftoverSelection = connection_selection(resolvedProject);
+    } catch {
+      // The scheduled helper's own preflight reports a broken leftover.
+    }
+    if (leftoverSelection !== null) {
+      const connCmd = helperCommand(
+        state,
+        'setup_memory_connections.py',
+        [],
+      );
+      state.notes.push(
+        'the preserved .agents/memory/config.toml still selects client' +
+          ` connections (${leftoverSelection[0].join(', ')}); tracked` +
+          ' AGENTS.md routing carries no connection marker, so' +
+          ' setup_memory does not regenerate those files — the' +
+          ' standalone command refreshes them per checkout',
+      );
+      state.followUps.push({
+        commands: [connCmd, `${connCmd} --check`],
+        when: 'after the install refresh',
+        reason:
+          'the preserved [connection] selection needs its generated' +
+          ' client files refreshed; setup_memory skips that preflight' +
+          ' under tracked AGENTS.md routing',
+      });
+    }
+  } else if (isFile(join(resolvedProject, routingInput))) {
+    state.memoryRoutingMode = 'legacy-v2';
+    // The helper's reviewed input is the routing TOML; the generated
+    // config.md is its product, classified the same way setup does.
+    let routingState = '';
+    try {
+      [, routingState] = expected_instructions(resolvedProject);
+    } catch (error) {
+      state.stops.push({
+        code: 'memory-routing-invalid',
+        message: (error as Error).message,
+      });
+      return;
+    }
+    if (routingState === 'customized') {
+      state.stops.push({
+        code: 'memory-instructions-customized',
+        message:
+          'Customized generated routing .agents/memory/config.md;' +
+          ' preserve and review an explicit edit — setup_memory' +
+          ' refuses to overwrite it',
+      });
+      return;
+    }
+    if (routingState === 'missing' || routingState === 'stale') {
+      state.notes.push(
+        `generated .agents/memory/config.md is ${routingState};` +
+          ' setup_memory regenerates it from the reviewed routing',
+      );
+    }
+    const leftover = detectLegacyV2Artifacts(resolvedProject);
+    if (leftover.length) {
+      state.notes.push(
+        'the consumer still carries legacy v2 Basic Memory routing' +
+          ` files (${leftover.join(', ')}); the non-destructive` +
+          ' migration is `setup_memory --project .' +
+          ' --migrate-to-agents-md` (docs/memory/migration.md), which' +
+          ' moves the reviewed routing into a tracked AGENTS.md block' +
+          ' and leaves the files for owner removal',
+      );
+    }
+  } else if (agentsBlock.state === 'customized') {
     state.stops.push({
-      code: 'memory-instructions-customized',
+      code: 'memory-review',
       message:
-        'Customized generated routing .agents/memory/config.md;' +
-        ' preserve and review an explicit edit — setup_memory' +
-        ' refuses to overwrite it',
+        'Customized memory block in AGENTS.md; preserve and review an' +
+          ' explicit edit — setup_memory refuses to overwrite it (see' +
+          ' docs/memory/migration.md)',
     });
     return;
-  }
-  if (routingState === 'missing' || routingState === 'stale') {
-    state.notes.push(
-      `generated .agents/memory/config.md is ${routingState};` +
-        ' setup_memory regenerates it from the reviewed routing',
-    );
+  } else {
+    state.memoryRoutingMode = 'missing';
+    state.stops.push({
+      code: 'memory-routing-missing',
+      message:
+        'memory is enabled but AGENTS.md carries no vault routing;' +
+        ' route through the setup-basic-memory skill with reviewed' +
+        ' routing input (`setup_memory --write-project <vault>`' +
+        ' records the tracked block) — never invent routing',
+    });
+    return;
   }
   // setup_memory's own preflight over the same inputs, read-only: every
   // refusal the scheduled helper would raise before its first write —
@@ -2634,16 +2737,23 @@ function phaseMemory(state: PlanState): void {
   let memoryPre: ReturnType<typeof setup_preflight> | null = null;
   // --share-config suppresses the .gitignore line setup_memory would
   // add: pass it only on established consumer intent — anything under
-  // .agents/memory/ already tracked in the index. The preflight must see
-  // the same choice for its edit preview to match the follow-up.
-  const trackedMemory = run(resolvedProject, [
-    'ls-files',
-    '-z',
-    '--',
-    '.agents/memory',
-  ]);
+  // .agents/memory/ already tracked in the index — and only for the
+  // legacy v2 layout, which still owns that ignore entry. The
+  // preflight must see the same choice for its edit preview to match
+  // the follow-up.
   const shareConfig =
-    trackedMemory.status === 0 && trackedMemory.stdout !== '';
+    state.memoryRoutingMode === 'legacy-v2' &&
+    (() => {
+      const trackedMemory = run(resolvedProject, [
+        'ls-files',
+        '-z',
+        '--',
+        '.agents/memory',
+      ]);
+      return (
+        trackedMemory.status === 0 && trackedMemory.stdout !== ''
+      );
+    })();
   try {
     memoryPre = setup_preflight(resolvedSource, resolvedProject, {
       claude_skills: state.claude,
@@ -2748,14 +2858,22 @@ function phaseMemory(state: PlanState): void {
     }
   }
   if (memoryRefusal || memoryPre === null) return;
+  // Tracked-routing notices (preserved legacy leftovers, a stale
+  // memory.routing_source record) ride the preflight; the legacy
+  // migration note was already added during classification.
+  if (state.memoryRoutingMode === 'agents-md') {
+    for (const notice of memoryPre.notices) state.notes.push(notice);
+  }
   if (state.memoryGenerator === 'same') addMemoryEdits(state, memoryPre);
   const memoryFlags: string[] = [];
   if (state.claude) memoryFlags.push('--claude-skills');
   // Without established sharing intent, the missing ignore line is an
-  // owner question rather than an inferred --share-config choice.
+  // owner question rather than an inferred --share-config choice. The
+  // tracked AGENTS.md layout never adds that line, so the question is
+  // legacy v2 only.
   if (shareConfig) {
     memoryFlags.push('--share-config');
-  } else {
+  } else if (state.memoryRoutingMode === 'legacy-v2') {
     const ignorePath = join(resolvedProject, '.gitignore');
     const ignore = isFile(ignorePath) ? readText(ignorePath) : '';
     if (!ignore.split(/\r\n|\r|\n/).includes('/.agents/memory/')) {
@@ -2876,7 +2994,31 @@ function phaseFollowUps(state: PlanState): void {
     });
   }
 
-  if (state.t3Enabled && state.memoryChoice === 'enabled') {
+  // Tracked AGENTS.md vault routing with a null routing source needs
+  // no routing-source check at all; a stale non-null record points the
+  // owner at the re-record step instead.
+  if (
+    state.t3Enabled &&
+    state.memoryChoice === 'enabled' &&
+    state.memoryRoutingMode === 'agents-md' &&
+    state.t3RoutingSource !== null
+  ) {
+    state.notes.push(
+      'the tracked AGENTS.md memory block carries the vault routing,' +
+        ` but ${T3_CONFIG} still records a non-null` +
+        ' memory.routing_source; record the enabled choice again with' +
+        ' memory.routing_source: null and --replace-choice to retire' +
+        ' the copy mechanics',
+    );
+  }
+  if (
+    state.t3Enabled &&
+    state.memoryChoice === 'enabled' &&
+    !(
+      state.memoryRoutingMode === 'agents-md' &&
+      state.t3RoutingSource === null
+    )
+  ) {
     state.followUps.push({
       commands: [
         helperCommand(state, 't3_readiness.py', ['--check-routing-source']),
@@ -2932,7 +3074,9 @@ function initialPlanState(
     oldPin: null,
     pins: { old: null, new: null, old_name: null, new_name: null },
     memoryChoice: null,
+    memoryRoutingMode: 'missing',
     t3Choice: null,
+    t3RoutingSource: null,
     t3Enabled: false,
     decisions: [],
     flags: [],

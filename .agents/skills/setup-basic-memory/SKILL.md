@@ -22,15 +22,22 @@ Basic Memory service. Read the guide for each selected client: [Codex](../../../
 [Claude Code](../../../docs/claude.md), or [OpenCode](../../../docs/opencode.md).
 
 Use the consumer's reviewed `setup_memory.ts` helper to link this skill and
-write local routing artifacts. The
+record the routing. The
 helper is noninteractive: it refuses to run when no Basic Memory choice is
 recorded and refuses when the consumer's
 `.agent-workflows-capabilities.json` records `declined`. To enable memory
 later on an existing consumer, first record the reviewed choice with
 `node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled`,
-then run setup. Never pass `--skills`. Provide a
-reviewed v2 TOML input only for initial setup; an existing config takes
-precedence. Run the helper's `--check` after setup. It performs local work
+then run setup. Never pass `--skills`. For initial setup, pass the reviewed
+scopes directly: `--write-project <vault>` with optional `--search-projects`
+and `--related-projects` comma-separated lists; the helper writes the managed
+routing block into `AGENTS.md` and produces no `.agents/memory/` artifacts.
+An existing tracked block takes precedence — rerunning with the same scopes
+is idempotent, and a differing block or leftover `config.toml` is refused
+rather than overwritten. A consumer that still has the legacy v2
+`config.toml` migrates non-destructively with `--migrate-to-agents-md`; the
+v2 `--portable` TOML input remains only for the legacy layout. Run the
+helper's `--check` after setup. It performs local work
 only and does not call MCP.
 
 Basic Memory's own skills (`memory-notes`, `memory-capture`, `memory-continue`,
@@ -40,9 +47,11 @@ check the project's `skills-lock.json` for those four skills and the upstream
 ref they were installed from. Report each as installed, missing, or installed
 with no recorded ref. Compare the ref with the server's release when that
 release is known; report a mismatch as a stop, and an unknown release as
-unverified. The owner can
+unverified. On a legacy v2 consumer the owner can
 [record the release](../../../docs/memory/configuration.md#recording-the-server-release)
-in `.agents/memory/config.toml`. Never take it from the MCP handshake, which
+in `.agents/memory/config.toml`; a tracked consumer has no `config.toml`, so
+pass `--server-release` to `memory_preflight` instead. Never take the release
+from the MCP handshake, which
 announces a different version, and never guess it.
 During setup and during Basic Memory server or upstream-skill upgrades, run the
 local read-only compatibility check:
@@ -78,10 +87,12 @@ validation because no schema exists is reporting a missing schema, not a
 validation result.
 
 Verify local routing and selected links with the helper's `--check`. A failed
-check names the exact artifact (routing file, generated instructions, the
-managed `AGENTS.md` block, the ignore entry or a skill link); deterministic
-repairs are printed as commands, while missing routing requires a reviewed
-`--portable` input and customized artifacts a reviewed decision. A local check
+check names the exact artifact (the managed `AGENTS.md` block on a tracked
+consumer, or the routing file, generated instructions and ignore entry on a
+legacy v2 one, plus a skill link in either); deterministic
+repairs are printed as commands, while missing routing requires reviewed
+scope flags (`--write-project`) or a `--portable` input and customized
+artifacts a reviewed decision. A local check
 failure is not evidence about MCP connectivity. Verify
 project-scoped MCP access and schema read-back separately when the client exposes
 the tools. Do not claim memory readiness from installed files alone. Report each
@@ -95,13 +106,15 @@ server name, and endpoint, following the
 [client connection reference](references/client-connection.md). Discovery belongs
 to setup and troubleshooting; routine memory work and updates do not repeat it.
 
-When the reviewed routing input opts in with `[connection] clients = [...]`,
+When the reviewed v2 routing input opts in with `[connection] clients = [...]`,
 `setup_memory.ts` renders git-ignored project-scope connection files
 (`.mcp.json`, `.codex/config.toml`, `opencode.json`) from the machine-local
 connection profile — endpoint plus credential env-var name only — manages the
 ignore entries, and its `--check` reports drift, shadowing and missing
 prerequisites. `setup_memory_connections.ts` regenerates the same files in
 any checkout and is the command a consumer's T3 worktree setup action composes.
+On a tracked-routing consumer the table lives in the preserved `config.toml`
+until the connection slice retires it; migration notices say so.
 See [project-scope client connections](../../../docs/memory/connections.md);
 the profile and client approvals stay owner-managed, and home-folder
 configuration is inspected and reported, never edited.
@@ -118,10 +131,13 @@ For Claude consumers, pass `--claude-skills` to both the `setup_memory.ts`
 setup and `--check` commands to mirror this skill into `.claude/skills`.
 This is separate from the toolkit installer flag and does not configure MCP.
 An owner who wants Claude Code's own auto memory off in this checkout can
-add `--claude-auto-memory off`: the helper records the choice in the
-reviewed routing (`[claude] auto_memory = "off"`, so reruns replay it) and
+add `--claude-auto-memory off`: on a legacy v2 consumer the helper records
+the choice in the
+reviewed routing (`[claude] auto_memory = "off"`, so reruns replay it); on a
+tracked consumer it
 merges `autoMemoryEnabled: false` into the untracked
-`.claude/settings.local.json`, preserving unrelated content and refusing a
+`.claude/settings.local.json` directly (or use `.claude/settings.json` for a
+tracked setting), preserving unrelated content and refusing a
 tracked file, invalid JSON, or an explicit `autoMemoryEnabled: true`.
 `--check` reports the effective setting plus any higher-precedence winner
 (managed settings, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, uninspectable runtime

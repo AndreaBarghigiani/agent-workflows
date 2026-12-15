@@ -19,6 +19,7 @@ import {
   SKILLS_LOCK,
 } from './install.ts';
 import { jsonDumps } from './memory_connections.ts';
+import { inspect_agents_memory_block } from './lib/memory_routing.ts';
 import {
   expected_instructions,
   server_release_selection,
@@ -334,11 +335,23 @@ export function preflight(
     skills[name] = skill_state(root, name, isDict(lock) ? lock : {});
   }
   let instructions: string;
-  try {
-    instructions = expected_instructions(root)[1];
-  } catch (error) {
-    if (!(error instanceof ValueError)) throw error;
-    instructions = `unavailable: ${errorText(error)}`;
+  // Tracked AGENTS.md vault routing (issue #93) carries no generated
+  // config.md to classify at all.
+  const trackedRouting =
+    !isFile(join(root, '.agents/memory/config.toml')) &&
+    inspect_agents_memory_block(
+      readText(join(root, 'AGENTS.md')),
+      'AGENTS.md',
+    ).state === 'vault_routing';
+  if (trackedRouting) {
+    instructions = 'not applicable (tracked in AGENTS.md)';
+  } else {
+    try {
+      instructions = expected_instructions(root)[1];
+    } catch (error) {
+      if (!(error instanceof ValueError)) throw error;
+      instructions = `unavailable: ${errorText(error)}`;
+    }
   }
   record['skills'] = skills;
   record['generated_instructions'] = instructions;
