@@ -3472,3 +3472,197 @@ test('relative personal stdio executable resolves from --root instead of process
   const notes = get(built.preview, 'notes') as string[];
   assert.ok(!notes.some((note) => note.startsWith('missing-executable:')));
 });
+
+test('standalone Pass:/pass: labels refuse while --bypass=false and ordinal pass prose stay valid', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinel = 'SEEKRET-999';
+
+  for (const [spec, pattern] of [
+    [projectRemoteSpec({ purpose: `Pass: ${sentinel}` }), /purpose must not contain/],
+    [projectRemoteSpec({ verification: `pass: ${sentinel}` }), /verification must not contain/],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: `Use pass: ${sentinel}` },
+      }),
+      /local_config_ref/,
+    ],
+    [personalRemoteSpec({ purpose: `Pass: ${sentinel}` }), /purpose must not contain/],
+    [personalRemoteSpec({ purpose: `pass: ${sentinel}` }), /purpose must not contain/],
+  ] as const) {
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      pattern,
+    );
+    assert.ok(!err.message.includes(sentinel));
+  }
+
+  for (const benign of [
+    projectRemoteSpec({
+      purpose: 'Allow --bypass=false, bypass=false, and cache_bypass=true flags.',
+      verification: 'First pass: list the MCP tools; Read-only pass: inspect status.',
+    }),
+    personalRemoteSpec({
+      purpose: 'Second pass: review with --bypass=false and bypass: false.',
+    }),
+  ]) {
+    const built = buildMcpAdd({ root, spec: benign, selections });
+    assert.equal(get(get(built.preview, 'service'), 'id'), benign.id);
+  }
+});
+
+test('endpoint=::1 refuses in project specs and redacts personal purpose previews', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+
+  for (const [spec, pattern] of [
+    [projectRemoteSpec({ purpose: 'Route via endpoint=::1.' }), /purpose must not contain/],
+    [projectRemoteSpec({ purpose: 'host=fe80::1&x=1' }), /purpose must not contain/],
+    [projectRemoteSpec({ purpose: 'endpoint:::1' }), /purpose must not contain/],
+    [projectRemoteSpec({ verification: 'Probe endpoint=::1' }), /verification must not contain/],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: 'endpoint=::1' },
+      }),
+      /local_config_ref/,
+    ],
+  ] as const) {
+    const err = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      pattern,
+    );
+    assert.ok(!err.message.includes('::1'));
+    assert.ok(!err.message.includes('fe80::1'));
+  }
+
+  const personal = buildMcpAdd({
+    root,
+    spec: personalRemoteSpec({ purpose: 'Use endpoint=::1 in dev.' }),
+    selections,
+  });
+  const service = get(personal.preview, 'service') as Record<string, unknown>;
+  assert.equal(service.purpose, '<redacted-purpose>');
+  noLeak(personal.preview, ['::1'], 'personal preview');
+
+  const ok = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ purpose: 'Inspect std::vector and foo::bar types.' }),
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'docs-api');
+});
+
+test('resolveDefaultGuidance skips unsafe service-id filenames and keeps defaults consistent', () => {
+  const root = makeRoot({
+    'docs/integrations/localhost.md': 'private note\n',
+    'AGENTS.md': 'repo rules\n',
+  });
+  const selections = emptySelections();
+
+  const resolved = resolveDefaultGuidance(root, 'localhost', ['claude']);
+  assert.deepEqual(resolved, { guidance: ['AGENTS.md'], guidance_source: 'default' });
+
+  for (const connection of [
+    { type: 'remote', url: 'https://public.example.test/mcp' },
+    { type: 'stdio' },
+  ]) {
+    const built = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id: 'localhost',
+        layer: 'project',
+        purpose: 'Public documentation endpoint.',
+        connection,
+      },
+      selections,
+    });
+    const service = get(built.preview, 'service') as Record<string, unknown>;
+    assert.deepEqual(service.guidance, ['AGENTS.md']);
+    assert.equal(service.guidance_source, 'default');
+    noLeak(built.preview, ['docs/integrations/localhost.md', '<redacted-'], 'preview');
+
+    const manifestDoc = get(built.preview, 'manifest') as Record<string, unknown>;
+    const docServices = get(manifestDoc, 'document') as Record<string, unknown>;
+    const previewServices = get(docServices, 'services') as Array<Record<string, unknown>>;
+    const diskServices = get(built.writeManifestDocument, 'services') as Array<
+      Record<string, unknown>
+    >;
+    assert.deepEqual(previewServices[0], diskServices[0]);
+    assert.deepEqual(diskServices[0].guidance, ['AGENTS.md']);
+  }
+});
+
+test('add and check agree on leading/empty PATH entries and empty PATH', () => {
+  if (process.platform === 'win32') return;
+  const root = makeRoot();
+  makeExecutable(root, 'root-cwd-mcp');
+  const selectionsPath = selectionsPathFor(root);
+  const specPath = specFile(root, {
+    version: 1,
+    id: 'root-cwd-mcp',
+    layer: 'personal',
+    connection: { type: 'stdio', command: ['root-cwd-mcp'] },
+    clients: ['claude'],
+  });
+  const emptyDir = temp();
+  const originalPath = process.env.PATH;
+
+  try {
+    // 1. Leading empty PATH entry (`:/dir`) resolves root-cwd-mcp in both add and check.
+    process.env.PATH = `:${emptyDir}`;
+    const [previewCode, previewOut] = runCli([
+      'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+    ]);
+    assert.equal(previewCode, 0);
+    const preview = pyJsonLoads(previewOut);
+    assert.equal(
+      get(get(get(preview, 'service'), 'resolution'), 'state'),
+      'resolved',
+    );
+    const notes = [...(get(preview, 'notes') as Iterable<string>)];
+    assert.ok(!notes.some((note) => note.startsWith('missing-executable:')));
+
+    const digest = get(preview, 'preview_digest') as string;
+    const [confirmCode] = runCli([
+      'add', '--root', root, '--spec', specPath,
+      '--selections-file', selectionsPath,
+      '--confirm', '--preview-digest', digest,
+    ]);
+    assert.equal(confirmCode, 0);
+
+    const machineSelections = readSelections(selectionsPath);
+    const resolvedReport = mc.assess(root, { clients: ['claude'], machineSelections });
+    const resolvedRow = [...(get(resolvedReport, 'results') as Iterable<Record<string, unknown>>)]
+      .find((entry) => get(entry, 'service') === 'root-cwd-mcp');
+    assert.equal(get(resolvedRow, 'state'), 'proposed');
+
+    // 2. Empty PATH (`""`) reports missing in both buildMcpAdd and check.
+    const emptyBuilt = buildMcpAdd({
+      root,
+      spec: {
+        version: 1,
+        id: 'empty-path-mcp',
+        layer: 'personal',
+        connection: { type: 'stdio', command: ['root-cwd-mcp'] },
+        clients: ['claude'],
+      },
+      selections: emptySelections(),
+      env: { PATH: '' },
+      platform: 'linux',
+    });
+    assert.equal(
+      get(get(get(emptyBuilt.preview, 'service'), 'resolution'), 'state'),
+      'missing',
+    );
+
+    process.env.PATH = '';
+    const missingReport = mc.assess(root, { clients: ['claude'], machineSelections });
+    const missingRow = [...(get(missingReport, 'results') as Iterable<Record<string, unknown>>)]
+      .find((entry) => get(entry, 'service') === 'root-cwd-mcp');
+    assert.equal(get(missingRow, 'state'), 'missing-executable');
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});

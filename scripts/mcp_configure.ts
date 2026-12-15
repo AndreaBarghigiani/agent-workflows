@@ -73,8 +73,6 @@
  */
 import { createHash } from 'node:crypto';
 import {
-  accessSync,
-  constants,
   existsSync,
   lstatSync,
   readlinkSync,
@@ -86,7 +84,6 @@ import {
 import { homedir } from 'node:os';
 import {
   basename,
-  delimiter,
   dirname,
   isAbsolute,
   join,
@@ -155,6 +152,7 @@ import {
 import {
   applyMcpAdd,
   buildMcpAdd,
+  executableResolves,
   previewDigestForAdd,
   withAddLocks,
 } from './mcp_add.ts';
@@ -3531,19 +3529,10 @@ export const PERSONAL_OWNERSHIP = '.agents/mcp-personal.json';
 function personalMachine(root: string, selection: PersonalServiceSelection, machine: Dict): Dict {
   if (selection.type !== 'stdio') return machine;
   const [command] = selection.command;
-  const candidates = isAbsolute(command)
-    ? [command]
-    : command.includes('/')
-      ? [resolve(root, command)]
-      : (process.env.PATH ?? '').split(delimiter).map((dir) => resolve(root, dir, command));
-  const found = candidates.some((path) => {
-    try {
-      if (!statSync(path).isFile()) return false;
-      accessSync(path, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
+  const found = executableResolves(command, {
+    root,
+    env: process.env,
+    platform: process.platform,
   });
   const result = dictCopy(machine) as Dict;
   dictSet(result, 'executables', found ? [command] : []);

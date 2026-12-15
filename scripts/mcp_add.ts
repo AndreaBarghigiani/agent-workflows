@@ -40,7 +40,6 @@ import {
 } from 'node:fs';
 import {
   basename,
-  delimiter,
   dirname,
   isAbsolute,
   join,
@@ -541,9 +540,11 @@ const PRIVATE_HOST =
 const REF_CREDENTIAL_ASSIGNMENT =
   /\b[A-Za-z0-9_-]*(?:(?:api|access|secret|private|signing|auth)[-_ ]?key|apikey|token|access[-_ ]?token|refresh[-_ ]?token|auth|authorization|bearer|secret|client[-_ ]?secret|passphrase|password|passwd|pwd|credential|credentials|session[-_ ]?id|jwt|pat)\b[`"'\])}>]*\s*[=:]\s*\S+/i;
 const REF_PASS_EQ =
-  /(?:^|[^A-Za-z0-9])(?!(?:by|com|sur|tres|over|under)pass\b)[A-Za-z0-9_-]*pass\b[`"'\])}>]*\s*=\s*\S+/i;
+  /(?<!(?:^|[^A-Za-z0-9])(?:by|com|encom|sur|tres|over|under))pass\b[`"'\])}>]*\s*=\s*\S+/i;
 const REF_PREFIXED_PASS_COLON =
-  /\b(?!(?:by|com|sur|tres|over|under)pass\b)[A-Za-z0-9_-]+pass\b[`"'\])}>]*\s*:\s*\S+/i;
+  /[A-Za-z0-9_-](?<!(?:^|[^A-Za-z0-9])(?:by|com|encom|sur|tres|over|under))pass\b[`"'\])}>]*\s*:\s*\S+/i;
+const REF_STANDALONE_PASS_COLON =
+  /(?<!\b(?:first|second|third|next|final|initial|quick|one|last|single|dry|read-only|review|check|verify|verification|validation|build|test)\s+)\bpass\b[`"'\])}>]*\s*:\s*\S+/i;
 const REF_UPPER_PASS_COLON = /\bPASS\b[`"'\])}>]*\s*:\s*\S+/;
 
 function hasCredentialAssignment(text: string): boolean {
@@ -551,17 +552,27 @@ function hasCredentialAssignment(text: string): boolean {
     REF_CREDENTIAL_ASSIGNMENT.test(text) ||
     REF_PASS_EQ.test(text) ||
     REF_PREFIXED_PASS_COLON.test(text) ||
+    REF_STANDALONE_PASS_COLON.test(text) ||
     REF_UPPER_PASS_COLON.test(text)
   );
+}
+
+function isIpv6Candidate(value: string): boolean {
+  if (!value.includes(':')) return false;
+  if (isIPv6(value)) return true;
+  const withoutExt = value.replace(/\.[A-Za-z][A-Za-z0-9]*$/, '');
+  return withoutExt !== value && withoutExt.includes(':') && isIPv6(withoutExt);
 }
 
 function hasIpv6Literal(text: string): boolean {
   if (IPV6_LITERAL.test(text)) return true;
   if (!text.includes(':')) return false;
-  for (const rawToken of text.split(/[\s/\\[\]()<>"'`,;!?]+/)) {
+  for (const rawToken of text.split(/[\s/\\[\]()<>"'`,;!?=&{}|@#$^*+~]+/)) {
     if (!rawToken.includes(':')) continue;
-    const stripped = rawToken.replace(/^[.,]+|[.,]+$/g, '').split('%')[0];
-    if (stripped.includes(':') && isIPv6(stripped)) return true;
+    const base = rawToken.replace(/^[.,]+|[.,]+$/g, '').split('%')[0];
+    if (isIpv6Candidate(base)) return true;
+    const colon = base.indexOf(':');
+    if (colon > 0 && isIpv6Candidate(base.slice(colon + 1))) return true;
   }
   return false;
 }
@@ -693,16 +704,28 @@ function executableFile(path: string, platform: string): boolean {
  * absolute/relative path or `PATH` directories. Nothing is executed or
  * installed; the resolved path itself is never emitted.
  */
-function executableResolves(
+export function executableResolves(
   token: string,
   options: { root: string; env: Record<string, string | undefined>; platform: string },
 ): boolean {
-  if (isAbsolute(token) || token.includes('/') || token.includes('\\')) {
-    return executableFile(resolve(options.root, token), options.platform);
+  const isPath =
+    isAbsolute(token) ||
+    token.includes('/') ||
+    (options.platform === 'win32' && token.includes('\\'));
+  if (isPath) {
+    const candidate = resolve(options.root, token);
+    if (executableFile(candidate, options.platform)) return true;
+    return (
+      options.platform === 'win32' &&
+      executableFile(`${candidate}.exe`, options.platform)
+    );
   }
-  const directories = (options.env.PATH ?? '')
-    .split(delimiter)
-    .filter((part) => part.length > 0);
+  const rawPath = options.env.PATH ?? '';
+  if (rawPath === '') return false;
+  const directories =
+    options.platform === 'win32'
+      ? rawPath.split(';').filter((part) => part.length > 0)
+      : rawPath.split(':');
   for (const directory of directories) {
     const candidate = resolve(options.root, directory, token);
     if (executableFile(candidate, options.platform)) return true;
@@ -1248,10 +1271,13 @@ function projectServiceEntry(spec: AddSpec, guidance: string[]): JsonObject {
     connection: entryConnection,
   };
   if (spec.credentialRefs.length) service.credential_refs = [...spec.credentialRefs];
+  const defaultVerification = `Perform a bounded read-only inspection of the ${spec.id} MCP service through its configured client; do not mutate service or project state.`;
+  const fallbackVerification =
+    'Perform a bounded read-only inspection of this MCP service through its configured client; do not mutate service or project state.';
   service.verification = {
     description:
       spec.verification?.description ??
-      `Perform a bounded read-only inspection of the ${spec.id} MCP service through its configured client; do not mutate service or project state.`,
+      (isSafeProjectText(defaultVerification) ? defaultVerification : fallbackVerification),
     read_only: true,
   };
   return service;
@@ -1308,7 +1334,8 @@ function normalizeConnection(
       }
       out.command_ref = ref;
     } else {
-      out.command_ref = defaultCommandRef(spec.id);
+      const candidateRef = defaultCommandRef(spec.id);
+      out.command_ref = isSafeCommandRef(candidateRef) ? candidateRef : 'MCP_SERVICE_COMMAND';
     }
     if (Object.hasOwn(connection, 'local_config_ref')) {
       out.local_config_ref = localConfigRefOf(
@@ -1417,13 +1444,16 @@ export function resolveDefaultGuidance(
   }
   candidates.push('README.md');
   for (const candidate of candidates) {
-    if (isContainedFile(root, candidate)) {
+    if (isSafeGuidancePath(candidate) && isContainedFile(root, candidate)) {
       return { guidance: [candidate], guidance_source: 'default' };
     }
   }
+  const safeExample = isSafeGuidancePath(`docs/integrations/${serviceId}.md`)
+    ? `docs/integrations/${serviceId}.md`
+    : 'docs/integrations/index.md';
   throw new ValueError(
     `add spec.guidance: no default project documentation resolves in the checkout; ` +
-      `pass an explicit repo-relative guidance path or create a project doc (for example AGENTS.md or docs/integrations/${serviceId}.md)`,
+      `pass an explicit repo-relative guidance path or create a project doc (for example AGENTS.md or ${safeExample})`,
   );
 }
 
