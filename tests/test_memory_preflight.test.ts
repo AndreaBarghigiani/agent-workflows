@@ -481,6 +481,23 @@ test('test_cli_exit_codes_and_unreadable_lock', withConsumer((c) => {
   assert.match(result.stderr, /'float' object has no attribute 'get'/);
 }));
 
+test('test_dispatcher_invocation_keeps_the_verdict_exit_codes', withConsumer((c) => {
+  // Issue #92: memory_preflight left the update path, but invoking it
+  // through the pinned dispatcher still classifies accurately.
+  const dispatcher = join(ROOT, 'bin/agent-workflows.ts');
+  const run = (...args: string[]) =>
+    spawnSync(
+      process.execPath,
+      [dispatcher, 'memory_preflight', '--project', '.', ...args],
+      { cwd: c.root, encoding: 'utf8' },
+    );
+  c.upstream('v1.0.0');
+  // Neither [server] nor --server-release: unknown.
+  assert.equal(run().status, 4);
+  assert.equal(run('--server-release', '1.0.0').status, 0);
+  assert.equal(run('--server-release', '0.23.2').status, 3);
+}));
+
 test('test_cli_short_help_tails_print_help', () => {
   for (const arg of ['-h', '--help', '-hfoo', '-hh', '-hx']) {
     const result = spawnSync(process.execPath, [PREFLIGHT_SCRIPT, arg], {

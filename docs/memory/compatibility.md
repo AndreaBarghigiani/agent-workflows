@@ -2,7 +2,8 @@
 
 This page records which combinations of Basic Memory server, memory skills and
 client state work together, and the order in which to change them. Use it as
-the preflight reference before upgrading a shared service or updating a consumer.
+the preflight reference before upgrading a shared service or installing or
+upgrading a consumer's Basic Memory skills.
 
 Each statement is marked **observed** (run during this review) or **documented**
 (stated by upstream, not run here). Observed checks used disposable local

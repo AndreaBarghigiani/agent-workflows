@@ -33,6 +33,12 @@ Renaming the client's MCP connection — for example to the recommended
 [migration guide](migration.md#rename-the-connection-to-basic_memory) has the
 optional, owner-authorized procedure.
 
+Routine `update-agent-workflows` pin refreshes — once already past 0.2.1, when
+neither the Basic Memory server nor its upstream skills are changing — do not
+require `memory_preflight` to pass or `[server]` to be recorded. Any
+server-release or `skills-lock.json` notice during `update plan` is strictly
+advisory and never blocks landing the pin update.
+
 ## Before changing anything
 
 Record these and keep them with the update handoff:
@@ -57,7 +63,11 @@ Record these and keep them with the update handoff:
    refuses a customized file and keeps it; reconcile that file by hand.
 3. Install the upstream skills at the release matching the server, following
    [installing Basic Memory's skills](upstream-skills.md).
-4. Run the preflight. When the reviewed routing already records `[server]`,
+4. Run the preflight, the local compatibility check that applies to
+   `setup-basic-memory` and to Basic Memory server or upstream skill
+   installs and upgrades such as this transition — it is not a blocker on
+   routine `agent-workflows` pin refreshes that change neither. When the
+   reviewed routing already records `[server]`,
    omit the flag and let the record supply the release:
 
    ```bash

@@ -52,6 +52,15 @@ tools, and update any tool permission list that names the old ones. Do not use
 `npx skills update` for these skills unless the server is being upgraded to
 upstream's latest in the same change.
 
+After installing or upgrading Basic Memory's upstream skills, verify local
+compatibility against the server release:
+
+```bash
+node .agent-workflows/bin/agent-workflows.ts memory_preflight --project .
+```
+
+Pass `--server-release <version>` when `[server]` is not recorded.
+
 ## Tested versions
 
 | Server | Skills ref | Skills CLI | Result |

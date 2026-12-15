@@ -2075,7 +2075,10 @@ describe('FollowUpTests', () => {
     const document = plan();
     assert.equal(document.status, 'ready');
     const kinds = followUpKinds(document);
-    assert.deepEqual(kinds, ['setup_memory', 'memory_preflight']);
+    // Issue #92: memory_preflight left the follow-ups; only an advisory
+    // note remains, so an unrecorded [server] can never block the pin.
+    assert.deepEqual(kinds, ['setup_memory']);
+    assert.deepEqual(document.stops, []);
     const setup = document.follow_ups[0];
     // Nothing under .agents/memory/ is tracked and .gitignore lacks the
     // line: sharing intent is undecided, so the plan asks the owner
@@ -2084,6 +2087,16 @@ describe('FollowUpTests', () => {
     assert.ok(setup.commands[1].endsWith('--check'));
     assert.ok(!setup.commands[0].includes('--portable'));
     assert.ok(!setup.commands[0].includes('--claude-skills'));
+    const advisory = document.notes.find((entry) =>
+      entry.includes('memory_preflight'),
+    );
+    assert.ok(advisory, document.notes.join('\n'));
+    assert.ok(
+      advisory.includes('memory_preflight --project .') &&
+        advisory.includes('advisory only') &&
+        advisory.includes('never blocks updating'),
+      advisory,
+    );
     const question = document.owner_questions.find(
       (entry) => entry.code === 'memory-share-config',
     );
@@ -2092,6 +2105,23 @@ describe('FollowUpTests', () => {
     assert.ok(
       question.message.includes('both setup_memory commands'),
       question.message,
+    );
+  });
+
+  test('test_memory_declined_or_unrecorded_has_no_preflight_advisory', () => {
+    writeCapabilities('declined');
+    let document = plan();
+    assert.deepEqual(followUpKinds(document), []);
+    assert.ok(
+      !document.notes.some((entry) => entry.includes('memory_preflight')),
+      document.notes.join('\n'),
+    );
+    rmSync(join(ctx.project, '.agent-workflows-capabilities.json'));
+    document = plan();
+    assert.deepEqual(followUpKinds(document), []);
+    assert.ok(
+      !document.notes.some((entry) => entry.includes('memory_preflight')),
+      document.notes.join('\n'),
     );
   });
 
@@ -3416,8 +3446,15 @@ describe('FollowUpTests', () => {
       'setup_memory',
       't3_readiness',
       't3_readiness',
-      'memory_preflight',
     ]);
+    assert.ok(
+      document.notes.some(
+        (entry) =>
+          entry.includes('memory_preflight') &&
+          entry.includes('advisory only'),
+      ),
+      document.notes.join('\n'),
+    );
   });
 
   test('test_unparseable_t3_config_stops', () => {
@@ -4092,6 +4129,124 @@ describe('DispatcherTests', () => {
     assert.match(text, /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m);
     assert.match(text, /^MCP findings \(this machine only\):$/m);
     assert.match(text, /Claude Code: registered/);
+  });
+
+  test('test_unrecorded_server_release_never_blocks_the_pin_plan', () => {
+    // Issue #92: memory enabled with no [server] table and no
+    // skills-lock.json still plans ready through the pinned dispatcher,
+    // in --json and text modes; the advisory renders only as a note.
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const dispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const json = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--project', '.', '--json'],
+      ctx.project,
+    );
+    assert.equal(json.status, 0, json.stderr);
+    const document = JSON.parse(json.stdout) as updatePlan.PlanDocument;
+    assert.equal(document.status, 'ready');
+    assert.deepEqual(document.stops, []);
+    assert.deepEqual(followUpKinds(document), ['setup_memory']);
+    const advisory = document.notes.find((entry) =>
+      entry.includes('memory_preflight'),
+    );
+    assert.ok(advisory, document.notes.join('\n'));
+    assert.ok(advisory.includes('memory_preflight --project .'), advisory);
+
+    const text = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(text.status, 0, text.stderr);
+    assert.match(text.stdout, /^note: memory_preflight/m);
+    assert.doesNotMatch(text.stdout, /^stop \[[^\]]*\]: .*memory_preflight/m);
+    assert.doesNotMatch(text.stdout, /^\s+\$ .*memory_preflight/m);
+  });
+
+  test('test_malformed_or_mismatched_skills_lock_never_blocks_the_pin_plan', () => {
+    // Issue #92: the plan never inspects skills-lock.json, so both a
+    // malformed lock (direct preflight exit 1) and an incompatible
+    // recorded server release vs. installed upstream skills (direct
+    // preflight exit 3) stay advisory and the pin refresh plans ready.
+    const assertPlanReady = (dispatcher: string) => {
+      const json = runDispatcher(
+        dispatcher,
+        ['update', 'plan', '--project', '.', '--json'],
+        ctx.project,
+      );
+      assert.equal(json.status, 0, json.stderr);
+      const document = JSON.parse(json.stdout) as updatePlan.PlanDocument;
+      assert.equal(document.status, 'ready');
+      assert.deepEqual(document.stops, []);
+      assert.deepEqual(followUpKinds(document), ['setup_memory']);
+      assert.ok(
+        document.notes.some(
+          (entry) =>
+            entry.includes('memory_preflight') &&
+            entry.includes('advisory only'),
+        ),
+        document.notes.join('\n'),
+      );
+    };
+
+    // Case 1: malformed skills-lock.json -> preflight exits 1, update plan exits 0.
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    writeText(join(ctx.project, 'skills-lock.json'), '{broken');
+    const brokenDispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const brokenPreflight = runDispatcher(
+      brokenDispatcher,
+      ['memory_preflight', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(brokenPreflight.status, 1, brokenPreflight.stderr);
+    assert.match(brokenPreflight.stderr, /Unreadable skills-lock\.json/);
+    assertPlanReady(brokenDispatcher);
+
+    // Case 2: recorded 0.23.2 server release + four v1.0.0 skills -> preflight
+    // exits 3 (incompatible), while update plan still exits 0 and plans ready.
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const mismatchDispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const toml =
+      ROUTING_TOML +
+      '[server]\nrelease = "0.23.2"\nconfirmed_on = 2026-11-16\n';
+    writeText(join(ctx.project, '.agents/memory/config.toml'), toml);
+    writeText(
+      join(ctx.project, '.agents/memory/config.md'),
+      generatedRouting(toml),
+    );
+    const skills: Record<string, Record<string, string>> = {};
+    for (const name of install.RETIRED_MEMORY_SKILLS) {
+      writeText(
+        join(ctx.project, '.agents/skills', name, 'SKILL.md'),
+        `# ${name}\n`,
+      );
+      skills[name] = {
+        source: 'basicmachines-co/basic-memory',
+        sourceType: 'github',
+        ref: 'v1.0.0',
+      };
+    }
+    writeText(
+      join(ctx.project, 'skills-lock.json'),
+      JSON.stringify({ version: 2, skills }) + '\n',
+    );
+    const mismatchPreflight = runDispatcher(
+      mismatchDispatcher,
+      ['memory_preflight', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(mismatchPreflight.status, 3, mismatchPreflight.stderr);
+    assert.equal(
+      (JSON.parse(mismatchPreflight.stdout) as { verdict: string }).verdict,
+      'incompatible',
+    );
+    assertPlanReady(mismatchDispatcher);
   });
 
   test('test_pinned_dispatcher_self_referential_link_exits_3', () => {

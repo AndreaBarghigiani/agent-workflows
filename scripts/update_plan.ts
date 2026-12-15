@@ -6,8 +6,8 @@
  * pinned library checkout, installed links and recorded capability
  * choices, then names the install flags and follow-up commands for that
  * checkout. It never writes, stages, fetches or checks out; `install`,
- * `setup_memory`, `t3_readiness` and `memory_preflight` stay the writes
- * the owner runs after accepting the plan.
+ * `setup_memory` and `t3_readiness` stay the writes the owner runs after
+ * accepting the plan.
  *
  * `plan()` classifies the same unsafe checkout states `consumer_pin`
  * refuses — into data rather than exceptions — so a stopped plan still
@@ -2889,19 +2889,15 @@ function phaseFollowUps(state: PlanState): void {
   }
 
   if (state.memoryChoice === 'enabled') {
-    state.followUps.push({
-      commands: [helperCommand(state, 'memory_preflight.py', [])],
-      when: 'after the refresh',
-      reason:
-        'record the post-update memory state; the server release comes' +
-        ' from the reviewed record or an owner-supplied --server-release,' +
-        ' never a guess',
-    });
     state.notes.push(
-      'memory_preflight: use the reviewed server-release record when' +
-        ' present; otherwise --server-release is owner-supplied and never' +
-        ' guessed; a nonzero exit (3 incompatible, 4 unknown, 1 error)' +
-        ' is a stop to report',
+      'memory_preflight is advisory only: ' +
+        helperCommand(state, 'memory_preflight.py', []) +
+        ' optionally checks Basic Memory server-release /' +
+        ' skills-lock.json compatibility during setup-basic-memory or' +
+        ' Basic Memory server/skill upgrades; it is not required for' +
+        ' routine agent-workflows pin updates and never blocks updating' +
+        ' the pin, including when [server] is unrecorded; the release is' +
+        ' never guessed from the MCP handshake',
     );
   }
 }
