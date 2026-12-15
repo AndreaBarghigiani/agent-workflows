@@ -479,6 +479,26 @@ function isInside(base: string, candidate: string): boolean {
  * refuses — the selections file must stay machine-local outside every
  * checkout.
  */
+function safeLstat(target: string) {
+  try {
+    return lstatSync(target, { throwIfNoEntry: false });
+  } catch {
+    throw new ValueError(
+      'Unreadable MCP selections path; verify permissions outside every checkout',
+    );
+  }
+}
+
+function safeStat(target: string) {
+  try {
+    return statSync(target);
+  } catch {
+    throw new ValueError(
+      'Unreadable MCP selections path; verify permissions outside every checkout',
+    );
+  }
+}
+
 function resolvePhysicalSelectionsPath(
   rawPath: string,
   refusedBases: readonly string[] = [],
@@ -499,7 +519,13 @@ function resolvePhysicalSelectionsPath(
   let rest: string;
   if (isAbsolute(rawPath)) {
     const root = parse(rawPath).root;
-    current = existsSync(root) ? realpathSync(root) : root;
+    try {
+      current = existsSync(root) ? realpathSync(root) : root;
+    } catch {
+      throw new ValueError(
+        'Unreadable MCP selections path; verify permissions outside every checkout',
+      );
+    }
     rest = rawPath.slice(root.length);
   } else {
     current = realpathSync(process.cwd());
@@ -509,7 +535,7 @@ function resolvePhysicalSelectionsPath(
   for (const [index, part] of parts.entries()) {
     if (part === '.') continue;
     if (part === '..') {
-      const stat = lstatSync(current, { throwIfNoEntry: false });
+      const stat = safeLstat(current);
       if (stat !== undefined) {
         try {
           current = realpathSync(current);
@@ -526,7 +552,7 @@ function resolvePhysicalSelectionsPath(
     const isLast = index === parts.length - 1;
     const next = join(current, part);
     if (insideRefused(next)) refuseInside();
-    const stat = lstatSync(next, { throwIfNoEntry: false });
+    const stat = safeLstat(next);
     if (stat === undefined) {
       current = next;
     } else if (stat.isSymbolicLink()) {
@@ -542,7 +568,7 @@ function resolvePhysicalSelectionsPath(
           'MCP selections path traverses an unusable symbolic link; use a regular file outside every checkout',
         );
       }
-      if (!statSync(current).isDirectory()) {
+      if (!safeStat(current).isDirectory()) {
         throw new ValueError(
           'MCP selections path parent must be a directory outside every checkout',
         );
@@ -557,14 +583,20 @@ function resolvePhysicalSelectionsPath(
         'MCP selections path parent must be a directory outside every checkout',
       );
     } else {
-      current = realpathSync(next);
+      try {
+        current = realpathSync(next);
+      } catch {
+        throw new ValueError(
+          'Unreadable MCP selections path; verify permissions outside every checkout',
+        );
+      }
     }
   }
   if (
     parts.length === 0 ||
     /[/\\]$/.test(rawPath) ||
     /(?:^|[/\\])\.{1,2}$/.test(rawPath) ||
-    lstatSync(current, { throwIfNoEntry: false })?.isDirectory() === true
+    safeLstat(current)?.isDirectory() === true
   ) {
     throw new ValueError(
       'MCP selections path must name a regular file outside every checkout',
@@ -578,7 +610,7 @@ function hasGitCheckoutAncestor(safePath: string): boolean {
   for (;;) {
     if (
       basename(dir) === '.git' ||
-      lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined
+      safeLstat(join(dir, '.git')) !== undefined
     ) {
       return true;
     }

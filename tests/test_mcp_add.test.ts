@@ -2052,3 +2052,373 @@ test('an unreadable existing manifest refuses without echoing its absolute path'
     chmodSync(manifestPath, 0o644);
   }
 });
+
+test('project prose, quoted credentials, paths and token-shaped command_ref refuse without echo', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinels = [
+    'SEEKRET-999',
+    'sk-secret123456',
+    'ghp_1234567890abcdef',
+    'glpat-1234567890abcdef',
+    'AKIAIOSFODNN7EXAMPLE',
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig',
+    '/usr/local/bin/tool-mcp',
+    '/opt/bin/check-mcp',
+    '~/private/token.txt',
+  ];
+
+  const badSpecs: Array<[Record<string, unknown>, RegExp]> = [
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: 'profile with `sk-secret123456`' },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: 'profile with "ghp_1234567890abcdef"' },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: 'profile with `Bearer SEEKRET-999`' },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: {
+          type: 'remote',
+          local_config_ref: "profile with 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig'",
+        },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      projectRemoteSpec({
+        connection: { type: 'remote', local_config_ref: 'profile with `token`: `SEEKRET-999`' },
+      }),
+      /local_config_ref/,
+    ],
+    [
+      projectRemoteSpec({ purpose: 'Query internal API with Bearer SEEKRET-999' }),
+      /purpose must not contain/,
+    ],
+    [
+      projectRemoteSpec({ purpose: 'Search via `sk-secret123456`' }),
+      /purpose must not contain/,
+    ],
+    [
+      projectRemoteSpec({ purpose: 'Run /usr/local/bin/tool-mcp locally' }),
+      /purpose must not contain/,
+    ],
+    [
+      projectRemoteSpec({ purpose: 'Read ~/private/token.txt on login' }),
+      /purpose must not contain/,
+    ],
+    [
+      projectRemoteSpec({ verification: '/usr/local/bin/tool-mcp --version' }),
+      /verification must not contain/,
+    ],
+    [
+      projectRemoteSpec({
+        verification: { description: 'Run `/opt/bin/check-mcp` read-only', read_only: true },
+      }),
+      /verification\.description must not contain/,
+    ],
+    [
+      projectRemoteSpec({
+        verification: { description: 'Probe using Bearer SEEKRET-999', read_only: true },
+      }),
+      /verification\.description must not contain/,
+    ],
+  ];
+
+  for (const ref of [
+    'sk-secret123456',
+    'ghp_1234567890abcdef',
+    'glpat-1234567890abcdef',
+    'AKIAIOSFODNN7EXAMPLE',
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig',
+  ]) {
+    badSpecs.push([
+      projectRemoteSpec({
+        id: 'local-tool',
+        connection: { type: 'stdio', command_ref: ref },
+      }),
+      /command_ref/,
+    ]);
+  }
+
+  for (const [spec, pattern] of badSpecs) {
+    const error = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      pattern,
+    );
+    for (const s of sentinels) assert.ok(!error.message.includes(s));
+  }
+
+  // Legitimate project prose with "bearer authentication" and valid refs remains accepted.
+  const ok = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({
+      id: 'local-tool',
+      purpose: 'Team docs search using bearer authentication.',
+      verification: {
+        description: 'Inspect status read/write free through client.',
+        read_only: true,
+      },
+      connection: { type: 'stdio', command_ref: 'MCP_COMMAND_LINT' },
+    }),
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'local-tool');
+
+  // Existing hand-authored manifest with unsafe prose/command_ref stays redacted in preview.
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  writeFileSync(
+    join(root, '.agents', 'mcp-requirements.json'),
+    `${JSON.stringify(
+      {
+        version: 1,
+        services: [
+          {
+            id: 'legacy-bad',
+            purpose: 'Bearer SEEKRET-999',
+            required: false,
+            workflows: ['*'],
+            guidance: ['AGENTS.md'],
+            connection: { type: 'stdio', command_ref: 'sk-secret123456' },
+            verification: { description: 'Run /opt/bin/check-mcp', read_only: true },
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const appended = buildMcpAdd({
+    root,
+    spec: projectRemoteSpec({ id: 'fresh-docs' }),
+    selections,
+  });
+  noLeak(appended.preview, ['SEEKRET-999', 'sk-secret123456', '/opt/bin/check-mcp'], 'preview');
+  const writeServices = get(appended.writeManifestDocument, 'services') as Array<Record<string, unknown>>;
+  assert.equal(writeServices[0].purpose, 'Bearer SEEKRET-999');
+});
+
+test('URL dot segments and credential paths refuse while ordinary HTTPS routes pass', () => {
+  const root = makeRoot();
+  const selections = emptySelections();
+
+  for (const [url, pattern] of [
+    ['https://api.example.test/token/SEEKRET-999/../../mcp', /embed credentials in its path/],
+    ['https://api.example.test/v1/sk-secret123456/../../mcp', /embed credentials in its path/],
+    ['https://api.example.test/v1/../mcp', /canonical path without/],
+    ['https://api.example.test/%2e%2e/mcp', /canonical path without/],
+    ['https://mcp.example.com/auth/SEEKRET-999', /embed credentials in its path/],
+    ['https://mcp.example.com/auth/secret123', /embed credentials in its path/],
+  ] as const) {
+    const error = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+      pattern,
+    );
+    assert.ok(!error.message.includes('SEEKRET-999'));
+    assert.ok(!error.message.includes('sk-secret123456'));
+  }
+
+  for (const url of [
+    'https://private.example.test/token/SEEKRET-999/../../mcp',
+    'http://127.0.0.1:8080/mcp/../admin',
+  ]) {
+    const error = throwsRefusal(
+      () =>
+        buildMcpAdd({
+          root,
+          spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+          selections,
+        }),
+    );
+    assert.ok(!error.message.includes('SEEKRET-999'));
+  }
+
+  for (const url of [
+    'https://mcp.example.com/auth/mcp',
+    'https://mcp.example.com/auth/v1/mcp',
+    'https://mcp.example.com/auth/sse',
+    'https://mcp.example.com/session/mcp',
+    'https://mcp.example.com/token/refresh',
+  ]) {
+    const proj = buildMcpAdd({
+      root,
+      spec: projectRemoteSpec({ connection: { type: 'remote', url } }),
+      selections,
+    });
+    assert.equal(get(get(get(proj.preview, 'service'), 'connection'), 'url'), url);
+    const pers = buildMcpAdd({
+      root,
+      spec: personalRemoteSpec({ connection: { type: 'remote', url } }),
+      selections,
+    });
+    assert.equal(get(get(pers.preview, 'service'), 'id'), 'paper-remote');
+  }
+});
+
+test('personal stdio effective argv and URL-valued args refuse split and query credentials', () => {
+  const dir = temp();
+  const exe = makeExecutable(dir, 'tool');
+  const root = makeRoot();
+  const selections = emptySelections();
+  const sentinels = ['opaque-secret', 'SEEKRET-999'];
+
+  const badSpecs: Record<string, unknown>[] = [
+    {
+      version: 1,
+      id: 'split-auth-a',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--auth'] },
+      clients: ['claude'],
+      client_args: { claude: ['opaque-secret'] },
+    },
+    {
+      version: 1,
+      id: 'split-auth-b',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--auth'] },
+      clients: { claude: { args: ['opaque-secret'] } },
+    },
+    {
+      version: 1,
+      id: 'split-header',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '-H'] },
+      clients: ['claude'],
+      client_args: { claude: ['Authorization: Bearer SEEKRET-999'] },
+    },
+    {
+      version: 1,
+      id: 'dangling-token',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--token'] },
+      clients: ['claude'],
+    },
+    {
+      version: 1,
+      id: 'url-arg-cmd',
+      layer: 'personal',
+      connection: {
+        type: 'stdio',
+        command: [exe, 'https://api.example.test/mcp?token=SEEKRET-999'],
+      },
+      clients: ['claude'],
+    },
+    {
+      version: 1,
+      id: 'url-arg-flag-a',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--mcp'] },
+      clients: ['claude'],
+      client_args: {
+        claude: ['--endpoint=https://api.example.test/mcp?api_key=SEEKRET-999'],
+      },
+    },
+    {
+      version: 1,
+      id: 'url-arg-userinfo-b',
+      layer: 'personal',
+      connection: { type: 'stdio', command: [exe, '--mcp'] },
+      clients: {
+        claude: { args: ['--url', 'https://user:SEEKRET-999@api.example.test/mcp'] },
+      },
+    },
+    {
+      version: 1,
+      id: 'url-arg-dotpath',
+      layer: 'personal',
+      connection: {
+        type: 'stdio',
+        command: [exe, 'https://api.example.test/token/SEEKRET-999/../../mcp'],
+      },
+      clients: ['claude'],
+    },
+  ];
+
+  for (const spec of badSpecs) {
+    const error = throwsRefusal(
+      () => buildMcpAdd({ root, spec, selections }),
+      /literal credentials/,
+    );
+    for (const s of sentinels) assert.ok(!error.message.includes(s));
+  }
+
+  // Non-credential boolean `--oauth` and ordinary URL args stay valid.
+  const ok = buildMcpAdd({
+    root,
+    spec: {
+      version: 1,
+      id: 'proxy-oauth',
+      layer: 'personal',
+      connection: {
+        type: 'stdio',
+        command: [exe, '--oauth', 'https://mcp.example.com/auth/mcp'],
+      },
+      clients: ['claude'],
+      client_args: {
+        claude: [
+          '--auth-server:https://ref-host.example.test/x',
+          'http://127.0.0.1:8080/mcp?workspace=main',
+        ],
+      },
+    },
+    selections,
+  });
+  assert.equal(get(get(ok.preview, 'service'), 'id'), 'proxy-oauth');
+});
+
+test('inaccessible manifest parent and selections parent refuse without echoing paths', () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+
+  const root = makeRoot();
+  const agentsDir = join(root, '.agents');
+  mkdirSync(agentsDir, { recursive: true });
+  chmodSync(agentsDir, 0o000);
+  try {
+    const specPath = specFile(root, projectRemoteSpec());
+    const selectionsPath = selectionsPathFor(root);
+    const [code, out, err] = runCli([
+      'add', '--root', root, '--spec', specPath, '--selections-file', selectionsPath,
+    ]);
+    assert.equal(code, 1);
+    assert.match(err, /invalid or unreadable/);
+    assert.ok(!`${out}${err}`.includes(root));
+    assert.ok(!`${out}${err}`.includes(agentsDir));
+  } finally {
+    chmodSync(agentsDir, 0o755);
+  }
+
+  const root2 = makeRoot();
+  const lockedBase = temp();
+  const lockedDir = join(lockedBase, 'locked');
+  mkdirSync(lockedDir, { recursive: true });
+  chmodSync(lockedDir, 0o000);
+  try {
+    const blockedSelections = join(lockedDir, 'nested', 'mcp-selections.json');
+    const specPath = specFile(root2, personalRemoteSpec());
+    const [code, out, err] = runCli([
+      'add', '--root', root2, '--spec', specPath, '--selections-file', blockedSelections,
+    ]);
+    assert.equal(code, 1);
+    assert.match(err, /Unreadable MCP selections path/);
+    assert.ok(!`${out}${err}`.includes(lockedDir));
+    assert.ok(!`${out}${err}`.includes(blockedSelections));
+  } finally {
+    chmodSync(lockedDir, 0o755);
+  }
+});
