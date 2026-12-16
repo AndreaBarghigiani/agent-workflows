@@ -79,7 +79,6 @@ test('project remote variants validate against manifest schema and resolve guida
     input: {
       version: 1, layer: 'project', id: 'docs-mcp', purpose: 'Read-only docs.',
       connection: { type: 'remote', url: 'https://mcp.example.test/docs' },
-      clients: ['claude', 'codex'],
     },
   });
   assert.equal(pubPreview.kind, ADD_KIND);
@@ -89,11 +88,25 @@ test('project remote variants validate against manifest schema and resolve guida
   const pubService = (pubPreview.manifest.document?.services as Record<string, unknown>[])[0];
   assert.equal(pubService.required, false);
   assert.deepEqual(pubService.workflows, ['*']);
-  assert.deepEqual(pubService.guidance, ['.agent-workflows/docs/claude.md', '.agent-workflows/docs/codex.md']);
+  assert.deepEqual(pubService.guidance, ['.agent-workflows/docs/mcp-requirements.md']);
   assert.equal('clients' in pubService, false);
   assert.equal((pubService.verification as Record<string, unknown>).read_only, true);
   assert.equal(validateManifestSchema(pubPreview.manifest.document), true);
   applyMcpAdd(pubPreview, { root, selectionsPath });
+
+  assert.throws(
+    () => buildMcpAdd({
+      root,
+      selections: emptySelections(),
+      selectionsPresent: false,
+      input: {
+        version: 1, layer: 'project', id: 'with-clients', purpose: 'Should reject clients.',
+        connection: { type: 'remote', url: 'https://mcp.example.test/clients' },
+        clients: ['claude', 'codex'],
+      },
+    }),
+    /unexpected field\(s\) clients/,
+  );
 
   const oauthPreview = buildMcpAdd({
     root,
@@ -131,11 +144,11 @@ test('project remote variants validate against manifest schema and resolve guida
     root: libRoot, selections: emptySelections(), selectionsPresent: false,
     input: {
       version: 1, layer: 'project', id: 'lib-remote', purpose: 'Library test.',
-      connection: { type: 'remote', url: 'https://mcp.example.test/lib' }, clients: ['t3'],
+      connection: { type: 'remote', url: 'https://mcp.example.test/lib' },
     },
   });
-  assert.deepEqual(((libPreview.manifest.document?.services as Record<string, unknown>[])[0]).guidance, ['docs/t3-code-setup-actions.md']);
-  assert.ok(libPreview.next_steps.some((step) => step.includes('--clients t3')));
+  assert.deepEqual(((libPreview.manifest.document?.services as Record<string, unknown>[])[0]).guidance, ['docs/mcp-requirements.md']);
+  assert.ok(libPreview.next_steps.some((step) => step.includes('configure-mcp')));
 
   const bareRoot = makeConsumerRoot(temp(), null);
   assert.throws(
@@ -375,7 +388,7 @@ test('end-to-end CLI handoff: add --confirm -> check -> plan -> apply --confirm 
 
   const projInput = writeJson(join(base, 'proj.json'), {
     version: 1, layer: 'project', id: 'linear', purpose: 'Project issue tracking.',
-    connection: { type: 'remote', url: 'https://mcp.linear.app/mcp', auth: { mechanism: 'oauth' } }, clients: ['claude'],
+    connection: { type: 'remote', url: 'https://mcp.linear.app/mcp', auth: { mechanism: 'oauth' } },
   });
   const projPrev = runCli(['add', '--root', root, '--input', projInput, '--selections-file', selectionsPath], env);
   assert.equal(projPrev.status, 0, projPrev.stderr);

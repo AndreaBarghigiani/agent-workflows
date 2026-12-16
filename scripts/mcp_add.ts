@@ -29,21 +29,17 @@ const VISIBLE_TEXT = /[^\t-\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u
 const ASCII_CONTROL = /[\x00-\x1f\x7f]/;
 const PROJECT_KEYS = [
   'version', 'layer', 'id', 'purpose', 'connection', 'required',
-  'workflows', 'guidance', 'credential_refs', 'verification', 'clients',
+  'workflows', 'guidance', 'credential_refs', 'verification',
 ];
 const PERSONAL_KEYS = ['version', 'layer', 'id', 'purpose', 'connection', 'clients'];
-const CLIENT_DOC: Record<SelectionClient, string> = {
-  claude: 'claude.md', codex: 'codex.md', opencode: 'opencode.md',
-  antigravity: 'antigravity.md', t3: 't3-code-setup-actions.md',
-};
-const DEFAULT_DOCS = ['mcp-requirements.md', 'claude.md'];
+const DEFAULT_DOCS = ['mcp-requirements.md'];
 
 type JsonObject = Record<string, unknown>;
 
 export interface ProjectAddInput {
   version: typeof ADD_VERSION; layer: 'project'; id: string; purpose: string;
   connection: JsonObject; required: boolean; workflows: string[];
-  guidance?: string[]; credential_refs?: string[]; verification?: unknown; clients?: SelectionClient[];
+  guidance?: string[]; credential_refs?: string[]; verification?: unknown;
 }
 export interface PersonalAddInput {
   version: typeof ADD_VERSION; layer: 'personal'; id: string; purpose?: string;
@@ -199,7 +195,6 @@ export function parseAddInput(value: unknown): AddInput {
       }
       out.verification = root.verification;
     }
-    if (Object.hasOwn(root, 'clients')) out.clients = asClientList(root.clients, 'add input.clients');
     return out;
   }
   checkKeys(root, PERSONAL_KEYS, 'add input');
@@ -258,15 +253,9 @@ function manifestSnapshot(root: string) {
   };
 }
 
-function resolveGuidance(root: string, clients?: readonly SelectionClient[]): string[] {
+function resolveGuidance(root: string): string[] {
   const findDoc = (docName: string) =>
     [`.agent-workflows/docs/${docName}`, `docs/${docName}`].find((p) => existsSync(join(root, ...p.split('/')))) ?? null;
-  const resolved: string[] = [];
-  for (const client of clients ?? []) {
-    const doc = findDoc(CLIENT_DOC[client]);
-    if (doc !== null && !resolved.includes(doc)) resolved.push(doc);
-  }
-  if (resolved.length) return resolved;
   for (const docName of DEFAULT_DOCS) {
     const doc = findDoc(docName);
     if (doc !== null) return [doc];
@@ -277,21 +266,27 @@ function resolveGuidance(root: string, clients?: readonly SelectionClient[]): st
 }
 
 function buildNextSteps(input: AddInput): string[] {
-  const targets = input.layer === 'personal' ? Object.keys(input.clients) : (input.clients ?? []);
-  const checkout = targets.filter((client) => client !== 't3');
   const steps: string[] = [];
-  if (checkout.length > 0 || targets.length === 0) {
-    const clientsArg = checkout.length > 0 ? checkout.join(',') : 'claude,codex,opencode';
+  if (input.layer === 'project') {
     steps.push(
-      `node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . --clients ${clientsArg}`,
-      `node .agent-workflows/bin/agent-workflows.ts mcp_configure plan --root . --clients ${clientsArg} --mapping MAPPING_JSON --out PLAN_JSON`,
-      'node .agent-workflows/bin/agent-workflows.ts mcp_configure apply --plan PLAN_JSON --confirm',
+      'Align this project service with your selected harnesses or T3 via configure-mcp (check, plan, confirm, apply).',
     );
-  }
-  if (targets.includes('t3')) {
-    steps.push(
-      'node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON',
-    );
+  } else {
+    const targets = Object.keys(input.clients);
+    const checkout = targets.filter((client) => client !== 't3');
+    if (checkout.length > 0) {
+      const clientsArg = checkout.join(',');
+      steps.push(
+        `node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . --clients ${clientsArg}`,
+        `node .agent-workflows/bin/agent-workflows.ts mcp_configure plan --root . --clients ${clientsArg} --mapping MAPPING_JSON --out PLAN_JSON`,
+        'node .agent-workflows/bin/agent-workflows.ts mcp_configure apply --plan PLAN_JSON --confirm',
+      );
+    }
+    if (targets.includes('t3')) {
+      steps.push(
+        'node .agent-workflows/bin/agent-workflows.ts mcp_configure check --root . --clients t3 --mapping MAPPING_JSON --machine MACHINE_JSON --t3-state T3_STATE_JSON --inventory INVENTORY_JSON',
+      );
+    }
   }
   const machineLocalProject = input.layer === 'project' &&
     (Object.hasOwn(input.connection, 'local_config_ref') || Object.hasOwn(input.connection, 'command_ref'));
@@ -341,7 +336,7 @@ export function buildMcpAdd(options: {
         : input.verification;
     const service: JsonObject = {
       id: input.id, purpose: input.purpose, required: input.required, workflows: input.workflows,
-      guidance: input.guidance ?? resolveGuidance(root, input.clients), connection: input.connection,
+      guidance: input.guidance ?? resolveGuidance(root), connection: input.connection,
       ...(input.credential_refs !== undefined ? { credential_refs: input.credential_refs } : {}),
       verification,
     };

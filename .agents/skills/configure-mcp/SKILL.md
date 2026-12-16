@@ -219,9 +219,10 @@ Install and update never run `add`.
 
 1. **Gather service details** from the owner and current vendor documentation
    (endpoint URL or stdio command, authentication mechanism and env-var name,
-   target clients). Never guess endpoints, commands, flags or client IDs; never
-   install host applications (`brew`, `npm`, `uvx`, desktop downloads); never
-   copy credential values or tokens.
+   and—for personal services only—machine-local target clients/args). Never
+   guess endpoints, commands, flags or client IDs; never install host
+   applications (`brew`, `npm`, `uvx`, desktop downloads); never copy
+   credential values or tokens.
 2. **Choose the layer**:
    - `project` — appends one schema-validated requirement to
      `.agents/mcp-requirements.json` using a bare HTTPS `url`, a
@@ -243,8 +244,7 @@ Install and update never run `add`.
     "type": "remote",
     "url": "https://mcp.linear.app/mcp",
     "auth": { "mechanism": "oauth" }
-  },
-  "clients": ["claude", "codex"]
+  }
 }
 ```
 
@@ -299,10 +299,11 @@ Personal examples (checkout clients and/or `t3`):
 
 For `project` entries, `required` defaults to `false`, `workflows` defaults to
 `["*"]`, `verification` defaults to a bounded read-only check, and `guidance`
-resolves shipped toolkit docs when omitted (or pass explicit repo-relative
-`guidance` paths). `clients` on a `project` input is metadata only for default
-guidance and `next_steps` and is never written into `.agents/mcp-requirements.json`.
-Duplicate or cross-layer IDs are refused without overwriting.
+resolves the client-free shipped `mcp-requirements.md` doc when omitted (or
+pass explicit repo-relative `guidance` paths). Project inputs are
+harness-agnostic and never take a `clients` field; harness/T3 alignment is
+chosen separately during `check`/`plan`/`apply`. Duplicate or cross-layer IDs
+are refused without overwriting.
 
 4. **Preview the exact diff** (writes nothing):
 
