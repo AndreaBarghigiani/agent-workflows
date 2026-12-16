@@ -138,19 +138,6 @@ function machinePath(): string {
   return join(ctx.tmp, 'machine-path');
 }
 
-/** The throwaway machine an in-process plan inspects. */
-function machine(): updatePlan.PlanOptions['machine'] {
-  return {
-    env: {
-      HOME: machineHome(),
-      XDG_CONFIG_HOME: machineXdg(),
-      PATH: machinePath(),
-    },
-    home: machineHome(),
-    platform: 'linux',
-  };
-}
-
 function prepareMachineFixture(): void {
   for (const path of [machineHome(), machineXdg(), machinePath()]) {
     mkdirSync(path, { recursive: true });
@@ -433,7 +420,6 @@ function plan(
 ): updatePlan.PlanDocument {
   return updatePlan.plan(ctx.source, ctx.project, {
     target,
-    machine: machine(),
     ...options,
   });
 }
@@ -744,29 +730,6 @@ describe('UpdatePlanTests', () => {
     assert.ok(isSymlink(manifest));
   });
 
-  test('mcp advisory failure stays inside the section and never blocks', () => {
-    const document = plan(null, {
-      machine: {
-        env: {
-          get CLAUDE_CONFIG_DIR(): string {
-            throw new Error('fixture exception must not leak');
-          },
-        },
-      },
-    });
-
-    assert.equal(document.status, 'ready');
-    assert.equal(document.mcp.state, 'incomplete');
-    assert.equal(document.mcp.finding_count, 1);
-    assert.equal(document.mcp.manifest.state, 'could-not-be-checked');
-    const output = `${updatePlan.renderText(document)}\n${JSON.stringify(document)}`;
-    assert.ok(!output.includes('fixture exception must not leak'));
-    assert.match(
-      updatePlan.renderText(document),
-      /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m,
-    );
-  });
-
   test('test_routine_refresh_is_ready', () => {
     const document = plan();
     assert.equal(document.status, 'ready');
@@ -1038,7 +1001,6 @@ describe('UpdatePlanTests', () => {
     const local: string[][] = [];
     const document = updatePlan.plan(ctx.source, ctx.project, {
       target: ctx.target,
-      machine: machine(),
       runGitImpl: (root, args, extraEnv) => {
         if (extraEnv?.GIT_NO_LAZY_FETCH === '1') local.push(args);
         return updatePlan.runPlanGit(root, args, extraEnv);
@@ -1057,7 +1019,6 @@ describe('UpdatePlanTests', () => {
       const calls: string[][] = [];
       updatePlan.plan(ctx.source, ctx.project, {
         target,
-        machine: machine(),
         runGitImpl: (root, args) => {
           calls.push(args);
           return updatePlan.runPlanGit(root, args);
@@ -1118,17 +1079,13 @@ describe('UpdatePlanTests', () => {
 
   test('test_unregistered_or_missing_pin_stops_not_pinned', () => {
     // The upstream checkout is outside the consumer.
-    const outside = updatePlan.plan(ctx.upstream, ctx.project, {
-      machine: machine(),
-    });
+    const outside = updatePlan.plan(ctx.upstream, ctx.project);
     assert.equal(outside.status, 'stop');
     assert.deepEqual(stopCodes(outside), ['not-pinned']);
     // A copied library directory inside the consumer is not a pin.
     const copy = join(ctx.project, 'library-copy');
     cpSync(ctx.source, copy, { recursive: true });
-    const copied = updatePlan.plan(copy, ctx.project, {
-      machine: machine(),
-    });
+    const copied = updatePlan.plan(copy, ctx.project);
     assert.equal(copied.status, 'stop');
     assert.deepEqual(stopCodes(copied), ['not-pinned']);
   });
@@ -1342,7 +1299,6 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
-      machine: machine(),
       runGitImpl: () => {
         throw failure;
       },
@@ -1368,7 +1324,6 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
-      machine: machine(),
       runGitImpl: (root, args) => {
         if (
           args.length === 4 &&
@@ -4053,7 +4008,6 @@ describe('DispatcherTests', () => {
     );
     assert.equal(dirty.status, 3);
     assert.match(dirty.stdout, /stop \[dirty\]/);
-    assert.match(dirty.stdout, /^mcp findings: 0 to review, 0 unknown \(this machine only\)$/m);
     unlinkSync(join(ctx.source, 'dirty.txt'));
   });
 
@@ -4084,51 +4038,6 @@ describe('DispatcherTests', () => {
     assert.equal(document.git.branch.state, 'behind');
     assert.equal(document.git.branch.behind, 1);
     assert.equal(document.git.finding_count, 1);
-  });
-
-  test('test_pinned_dispatcher_reports_mcp_findings_without_changing_exit', () => {
-    buildFixture({ dispatcher: true });
-    enableMemory();
-    const endpoint = 'https://memory.example.test/mcp';
-    writeText(
-      join(ctx.project, '.mcp.json'),
-      JSON.stringify({
-        mcpServers: { basic_memory: { type: 'http', url: endpoint } },
-      }),
-    );
-    writeText(
-      join(machineHome(), '.claude/settings.json'),
-      JSON.stringify({ enabledMcpjsonServers: ['basic_memory'] }),
-    );
-    const run = (...flags: string[]) => {
-      const result = runDispatcher(
-        join(ctx.source, 'bin/agent-workflows.ts'),
-        ['update', 'plan', '--project', '.', ...flags],
-        ctx.project,
-      );
-      assert.equal(result.status, 0);
-      assert.equal(result.stderr, '');
-      assert.ok(!result.stdout.includes(endpoint));
-      return result.stdout;
-    };
-
-    const parsed = JSON.parse(run('--json')) as updatePlan.PlanDocument;
-    assert.equal(parsed.status, 'ready');
-    assert.equal(parsed.mcp.finding_count, 1);
-    assert.ok(parsed.mcp.manifest.notice?.includes('configure-mcp'));
-    assert.deepEqual(parsed.mcp.memory.harnesses, [
-      {
-        id: 'claude',
-        name: 'Claude Code',
-        status: 'registered',
-        reason: 'enabled entry `basic_memory` in project scope',
-      },
-    ]);
-
-    const text = run();
-    assert.match(text, /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m);
-    assert.match(text, /^MCP findings \(this machine only\):$/m);
-    assert.match(text, /Claude Code: registered/);
   });
 
   test('test_unrecorded_server_release_never_blocks_the_pin_plan', () => {
