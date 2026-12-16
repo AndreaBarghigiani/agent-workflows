@@ -4317,6 +4317,8 @@ function buildPlanFile(
     'plan',
     '--root',
     cliRoot as string,
+    '--clients',
+    'claude,codex,opencode',
     '--mapping',
     cliMappingFile as string,
     '--machine',
@@ -6817,7 +6819,7 @@ test('test_antigravity_plan_and_apply_stdio_oauth_unsupported_reenable_and_prese
     (get(lintAct, 'prerequisites') as string[]).some(
       (p) =>
         p.includes('LINT_BACKEND_TOKEN') &&
-        p.includes('environment T3 launches Antigravity with'),
+        p.includes('environment Antigravity launches with'),
     ),
   );
 
@@ -7042,14 +7044,60 @@ test('test_antigravity_cli_check_and_opt_in_default', () => {
   assert.deepEqual(Object.keys(report['clients'] as Record<string, unknown>), [
     'antigravity',
   ]);
-  // Default without --clients stays claude, codex, opencode
-  const [defCode, defOut, defErr] = runCli(['check', '--root', PROJECT, '--no-inventory']);
-  assert.equal(defCode, 0, defErr);
-  const defReport = readJsonText(defOut);
-  assert.deepEqual(
-    Object.keys(defReport['clients'] as Record<string, unknown>),
-    ['claude', 'codex', 'opencode'],
-  );
+
+  // Isolated project copy + HOME/XDG/PATH so default installed-harness resolution is deterministic
+  const temp = makeTemp();
+  try {
+    const projectCopy = join(temp, 'project');
+    cpSync(PROJECT, projectCopy, { recursive: true });
+    rmSync(join(projectCopy, '.agents', 'mcp_config.json'), { force: true });
+    const home = join(temp, 'home');
+    const xdg = join(temp, 'xdg');
+    const bin = join(temp, 'bin');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(xdg, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    const runIsolated = (extraArgs: string[] = []) =>
+      spawnSync(
+        process.execPath,
+        [SCRIPT, 'check', '--root', projectCopy, '--no-inventory', ...extraArgs],
+        {
+          encoding: 'utf8',
+          env: { HOME: home, XDG_CONFIG_HOME: xdg, PATH: bin },
+        },
+      );
+
+    // Without Antigravity installed, default excludes it with a clear reason
+    const absent = runIsolated();
+    assert.equal(absent.status, 0, absent.stderr);
+    const absentReport = readJsonText(absent.stdout);
+    assert.deepEqual(
+      Object.keys(absentReport['clients'] as Record<string, unknown>),
+      ['claude', 'codex', 'opencode'],
+    );
+    const absentHarnesses = absentReport['harnesses'] as Array<Record<string, unknown>>;
+    const absentAgy = absentHarnesses.find((h) => h['id'] === 'antigravity');
+    assert.equal(absentAgy?.['status'], 'excluded');
+    assert.match(String(absentAgy?.['reason']), /not installed/);
+
+    // Once Antigravity is installed, default includes it alongside claude/codex/opencode
+    const agyBin = join(bin, 'agy');
+    writeFileSync(agyBin, '#!/bin/sh\nexit 0\n');
+    chmodSync(agyBin, 0o755);
+    const present = runIsolated();
+    assert.equal(present.status, 0, present.stderr);
+    const presentReport = readJsonText(present.stdout);
+    assert.deepEqual(
+      Object.keys(presentReport['clients'] as Record<string, unknown>),
+      ['claude', 'codex', 'opencode', 'antigravity'],
+    );
+    const presentHarnesses = presentReport['harnesses'] as Array<Record<string, unknown>>;
+    const presentAgy = presentHarnesses.find((h) => h['id'] === 'antigravity');
+    assert.equal(presentAgy?.['status'], 'included');
+    assert.equal(presentAgy?.['reason'], null);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test('test_antigravity_stdio_unexpanded_refs_refused_redacted', () => {

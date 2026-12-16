@@ -124,7 +124,14 @@ import {
   CLAUDE_MAIN_LOCAL_SETTINGS,
   claudeMainLocalSettingsRoot,
 } from './lib/claude_worktree.ts';
-import { detectHarnesses, formatHarnessSummary } from './harness_detect.ts';
+import {
+  detectHarnesses,
+  formatHarnessSummary,
+  HARNESS_REPORT_KIND,
+  type DetectHarnessesOptions,
+  type HarnessDetectionReport,
+  type HarnessReport,
+} from './harness_detect.ts';
 import {
   discoverMcpRegistrations,
   endpointReport,
@@ -1101,6 +1108,293 @@ function checkClients(clients: readonly string[]): readonly string[] {
     );
   }
   return clients;
+}
+
+const HARNESS_DISPLAY_NAMES: Record<string, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  antigravity: 'Antigravity',
+};
+
+type TriState = 'yes' | 'no' | 'unverified';
+
+interface HarnessSelection {
+  mode: 'auto' | 'explicit';
+  selectedClients: string[];
+  detection?: HarnessDetectionReport;
+}
+
+function extractHarnessDetection(
+  inventory: unknown,
+): HarnessDetectionReport | null {
+  if (!isDict(inventory)) return null;
+  const raw = dictGet(inventory, 'harness_detection');
+  if (!isDict(raw)) return null;
+  if (dictGet(raw, 'kind') !== HARNESS_REPORT_KIND) return null;
+  const rawHarnesses = dictGet(raw, 'harnesses');
+  if (!Array.isArray(rawHarnesses)) return null;
+  const rawPlatform = dictGet(raw, 'platform');
+  if (!isDict(rawPlatform)) return null;
+  const platformId = dictGet(rawPlatform, 'id');
+  const platformStatus = dictGet(rawPlatform, 'status');
+  if (
+    typeof platformId !== 'string' ||
+    (platformStatus !== 'known' && platformStatus !== 'unknown-inspection')
+  ) {
+    return null;
+  }
+  const harnesses: HarnessReport[] = [];
+  for (const item of rawHarnesses) {
+    if (!isDict(item)) return null;
+    const id = dictGet(item, 'id');
+    const name = dictGet(item, 'name');
+    const support = dictGet(item, 'support');
+    const presence = dictGet(item, 'presence');
+    if (
+      typeof id !== 'string' ||
+      typeof name !== 'string' ||
+      (support !== 'supported' &&
+        support !== 'unsupported' &&
+        support !== 'unknown-inspection') ||
+      (presence !== 'detected' &&
+        presence !== 'absent' &&
+        presence !== 'unknown-inspection')
+    ) {
+      return null;
+    }
+    harnesses.push({
+      id,
+      name,
+      support,
+      presence,
+      mcp_translator:
+        dictGet(item, 'mcp_translator') === 'supported'
+          ? 'supported'
+          : 'unsupported',
+      checkout_config_verified: dictGet(item, 'checkout_config_verified') === true,
+      executable: {
+        candidates: [],
+        found: null,
+        command: null,
+        path: null,
+      },
+      config_locations: { project: [], user: [] },
+      notes: [],
+    });
+  }
+  const rawProbed = dictGet(raw, 'probed_unsupported');
+  const probedUnsupported = Array.isArray(rawProbed)
+    ? rawProbed.filter((v): v is string => typeof v === 'string')
+    : [];
+  return {
+    kind: HARNESS_REPORT_KIND,
+    version: 1,
+    platform: { id: platformId, status: platformStatus },
+    harnesses,
+    probed_unsupported: probedUnsupported,
+    notes: [],
+  };
+}
+
+function installedSupportedClients(detection: HarnessDetectionReport): string[] {
+  return SUPPORTED_CLIENTS.filter((id) =>
+    detection.harnesses.some(
+      (h) => h.id === id && h.support === 'supported' && h.presence === 'detected',
+    ),
+  );
+}
+
+function resolveHarnessSelection(
+  root: string,
+  options: {
+    clients?: readonly string[] | 'auto';
+    harnessDetection?: HarnessDetectionReport;
+    detectOptions?: Omit<DetectHarnessesOptions, 'root'>;
+    inventory?: unknown;
+  },
+): HarnessSelection {
+  if (
+    options.clients === 'auto' ||
+    (options.clients === undefined && options.harnessDetection !== undefined)
+  ) {
+    const detection =
+      options.harnessDetection ??
+      extractHarnessDetection(options.inventory) ??
+      detectHarnesses({ root, ...options.detectOptions });
+    return {
+      mode: 'auto',
+      selectedClients: installedSupportedClients(detection),
+      detection,
+    };
+  }
+  if (options.clients !== undefined) {
+    return {
+      mode: 'explicit',
+      selectedClients: [...checkClients(options.clients)],
+      detection:
+        options.harnessDetection ??
+        extractHarnessDetection(options.inventory) ??
+        undefined,
+    };
+  }
+  return {
+    mode: 'explicit',
+    selectedClients: [...CLIENTS],
+    detection: extractHarnessDetection(options.inventory) ?? undefined,
+  };
+}
+
+function harnessServiceEntry(serviceId: string, registered: TriState): Dict {
+  return new Map<string, unknown>([
+    ['service', serviceId],
+    ['registered', registered],
+    ['signed_in', 'unverified'],
+    ['verified', 'unverified'],
+  ]);
+}
+
+function rollupRegistered(services: readonly Dict[]): TriState {
+  if (services.length === 0) return 'unverified';
+  if (services.every((s) => dictGet(s, 'registered') === 'yes')) return 'yes';
+  if (services.every((s) => dictGet(s, 'registered') === 'no')) return 'no';
+  return 'unverified';
+}
+
+function excludedHarnessReason(
+  selection: HarnessSelection,
+  detected: HarnessReport | undefined,
+): string {
+  if (
+    selection.detection?.platform.status === 'unknown-inspection' ||
+    detected?.presence === 'unknown-inspection'
+  ) {
+    return 'platform outside supported harness inspection table; pass --clients explicitly to include it';
+  }
+  if (selection.mode === 'explicit' && detected?.presence === 'detected') {
+    return 'detected on this machine, but excluded by explicit --clients selection';
+  }
+  if (selection.mode === 'explicit' && selection.detection === undefined) {
+    return 'excluded by explicit --clients selection';
+  }
+  return 'not installed (not detected on this machine)';
+}
+
+function unsupportedHarnessReason(id: string): string {
+  if (id === 'devin') {
+    return 'Devin project MCP writer is not yet supported (pending #60 slice 2)';
+  }
+  if (id === 'grok') {
+    return 'no supported MCP translator or verified checkout MCP configuration path in this toolkit';
+  }
+  return 'no supported MCP translator in this toolkit';
+}
+
+function buildHarnessesReport(
+  selection: HarnessSelection,
+  servicesByClient: Map<string, Dict[]>,
+): Dict[] {
+  const selectedSet = new Set(selection.selectedClients);
+  const detectedById = new Map<string, HarnessReport>();
+  if (selection.detection !== undefined) {
+    for (const h of selection.detection.harnesses) {
+      detectedById.set(h.id, h);
+    }
+  }
+  const report: Dict[] = [];
+  for (const id of SUPPORTED_CLIENTS) {
+    const name = HARNESS_DISPLAY_NAMES[id] ?? id;
+    if (selectedSet.has(id)) {
+      const services = servicesByClient.get(id) ?? [];
+      report.push(
+        new Map<string, unknown>([
+          ['id', id],
+          ['name', name],
+          ['status', 'included'],
+          ['reason', null],
+          ['registered', rollupRegistered(services)],
+          ['signed_in', 'unverified'],
+          ['verified', 'unverified'],
+          ['services', services],
+        ]),
+      );
+    } else {
+      report.push(
+        new Map<string, unknown>([
+          ['id', id],
+          ['name', name],
+          ['status', 'excluded'],
+          ['reason', excludedHarnessReason(selection, detectedById.get(id))],
+          ['registered', 'unverified'],
+          ['signed_in', 'unverified'],
+          ['verified', 'unverified'],
+          ['services', [] as Dict[]],
+        ]),
+      );
+    }
+  }
+  if (selection.detection !== undefined) {
+    for (const h of selection.detection.harnesses) {
+      if (h.support === 'unsupported' && h.presence === 'detected') {
+        report.push(
+          new Map<string, unknown>([
+            ['id', h.id],
+            ['name', h.name],
+            ['status', 'unsupported'],
+            ['reason', unsupportedHarnessReason(h.id)],
+            ['registered', 'unverified'],
+            ['signed_in', 'unverified'],
+            ['verified', 'unverified'],
+            ['services', [] as Dict[]],
+          ]),
+        );
+      }
+    }
+  }
+  return report;
+}
+
+function assessServiceRegistered(
+  res: Dict,
+  block: Dict,
+  entries: Map<string, InspectEntry>,
+): TriState {
+  const state = dictGet(res, 'state');
+  if (state === 'satisfied' || state === 'auth-unverified') return 'yes';
+  if (state === 'missing-executable') {
+    return dictHas(res, 'registration_file') ? 'yes' : 'no';
+  }
+  if (state === 'proposed') {
+    const candidates = dictGet(res, 'candidates');
+    return Array.isArray(candidates) && candidates.length > 0
+      ? 'unverified'
+      : 'no';
+  }
+  if (state === 'unsupported') {
+    if (
+      dictGet(block, 'outside_checkout') === true ||
+      dictHas(res, 'registration_file')
+    ) {
+      return 'unverified';
+    }
+    if (dictGet(block, 'present') === false) return 'no';
+    const reg = dictGet(res, 'registration');
+    if (typeof reg === 'string' && entries.has(reg)) return 'unverified';
+    return 'no';
+  }
+  return 'unverified';
+}
+
+function planServiceRegistered(act: Dict, block: Dict): TriState {
+  const action = dictGet(act, 'action');
+  if (action === 'reuse' || action === 'approval-grant') return 'yes';
+  if (action === 'add') {
+    return dictGet(act, 'personal_regenerate') === true ? 'yes' : 'no';
+  }
+  if (action === 'unsupported') {
+    return dictGet(block, 'present') === false ? 'no' : 'unverified';
+  }
+  return 'unverified';
 }
 
 /** Confirmed registration names must be usable destination names. */
@@ -3337,7 +3631,7 @@ function applyEntry(
   if (client === 'antigravity' && entry.transport === 'stdio' && declared.size) {
     (dictGet(result, 'limitations') as string[]).push(
       `Antigravity stdio servers inherit ${pySortedStrings(declared).join(', ')}` +
-        ' from the environment T3 launches Antigravity with (no env entry is' +
+        ' from the environment Antigravity launches with (no env entry is' +
         ' written)',
     );
   }
@@ -3642,7 +3936,9 @@ export function assess(
   options: {
     machine?: Dict;
     mapping?: unknown;
-    clients?: readonly string[];
+    clients?: readonly string[] | 'auto';
+    harnessDetection?: HarnessDetectionReport;
+    detectOptions?: Omit<DetectHarnessesOptions, 'root'>;
     environment?: string;
     inventory?: unknown;
     machineSelections?: McpSelections;
@@ -3655,8 +3951,14 @@ export function assess(
     ? (dictCopy(options.machine) as Dict)
     : (new Map<string, unknown>() as Dict);
   const mapping = checkMapping(options.mapping ?? new Map<string, unknown>());
-  const clients = checkClients(options.clients ?? CLIENTS);
-  if (clients.includes('t3')) {
+  const selection = resolveHarnessSelection(root, {
+    clients: options.clients,
+    harnessDetection: options.harnessDetection,
+    detectOptions: options.detectOptions,
+    inventory: options.inventory,
+  });
+  const selectedClients = selection.selectedClients;
+  if (selectedClients.includes('t3')) {
     return assessT3(root, {
       machine,
       mapping,
@@ -3671,7 +3973,6 @@ export function assess(
     options.environment ??
     (dictGetOr(machine, 'name', null) as string | null) ??
     'this machine';
-  const selectedClients = checkClients(options.clients ?? CLIENTS);
   const [manifestInfo, services] = manifestOf(root);
   const declaredUrls = declaredManifestUrls(services);
   const parsed = new Map<string, ParsedClient>();
@@ -3707,6 +4008,20 @@ export function assess(
   }
   const clientsBlock = new Map<string, unknown>();
   for (const [client, [block]] of parsed) clientsBlock.set(client, block);
+  const servicesByClient = new Map<string, Dict[]>();
+  for (const client of selectedClients) {
+    servicesByClient.set(client, []);
+  }
+  for (const res of results) {
+    const client = dictGet(res, 'client') as string;
+    const serviceId = dictGet(res, 'service') as string;
+    const parsedClient = parsed.get(client);
+    if (parsedClient === undefined) continue;
+    const [block, entries] = parsedClient;
+    servicesByClient
+      .get(client)
+      ?.push(harnessServiceEntry(serviceId, assessServiceRegistered(res, block, entries)));
+  }
   const serviceIds = services.map((service) => dictGet(service, 'id') as string);
   const hasInventory = options.inventory !== undefined;
   const undeclared = hasInventory
@@ -3717,7 +4032,8 @@ export function assess(
         [...parsed.keys()],
       )
     : [];
-  return new Map<string, unknown>([
+  const personalT3 = personalT3Report(options.machineSelections);
+  const report = new Map<string, unknown>([
     ['environment', environment],
     ['manifest', manifestInfo],
     [
@@ -3735,14 +4051,15 @@ export function assess(
       ),
     ],
     ['clients', clientsBlock],
+    ['harnesses', buildHarnessesReport(selection, servicesByClient)],
     ['results', results],
     ['undeclared', undeclared],
-    ['t3_personal', personalT3Report(options.machineSelections)],
-    [
-      'prerequisites',
-      parsed.has('codex') ? [CODEX_TRUST_NOTE] : [],
-    ],
   ]);
+  if ((dictGet(personalT3, 'entries') as unknown[]).length > 0) {
+    report.set('t3_personal', personalT3);
+  }
+  report.set('prerequisites', parsed.has('codex') ? [CODEX_TRUST_NOTE] : []);
+  return report;
 }
 
 // --- Plan construction (issue #107, slice 2) ----------------------------------
@@ -4795,7 +5112,7 @@ function translate(
     for (const name of pySortedStrings(declared)) {
       prerequisites.push(
         `environment variable ${name} must be present in the environment` +
-          ' T3 launches Antigravity with (Antigravity stdio servers inherit' +
+          ' Antigravity launches with (Antigravity stdio servers inherit' +
           ' the parent process environment; no env entry is written)',
       );
     }
@@ -4847,7 +5164,7 @@ function entryPrerequisites(
     for (const name of pySortedStrings(declared)) {
       prerequisites.push(
         `environment variable ${name} must be present in the environment` +
-          ' T3 launches Antigravity with (Antigravity stdio servers inherit' +
+          ' Antigravity launches with (Antigravity stdio servers inherit' +
           ' the parent process environment; no env entry is written)',
       );
     }
@@ -6293,7 +6610,9 @@ export function buildPlan(
   selections: unknown,
   options: {
     machine?: Dict;
-    clients?: readonly string[];
+    clients?: readonly string[] | 'auto';
+    harnessDetection?: HarnessDetectionReport;
+    detectOptions?: Omit<DetectHarnessesOptions, 'root'>;
     machineSelections?: McpSelections;
     external?: unknown[];
     home?: string;
@@ -6307,7 +6626,12 @@ export function buildPlan(
     ? (dictCopy(options.machine) as Dict)
     : (new Map<string, unknown>() as Dict);
   const checkedMapping = checkMapping(mapping ?? new Map<string, unknown>());
-  const clients = checkClients(options.clients ?? CLIENTS);
+  const selection = resolveHarnessSelection(resolvedRoot, {
+    clients: options.clients,
+    harnessDetection: options.harnessDetection,
+    detectOptions: options.detectOptions,
+  });
+  const clients = selection.selectedClients;
   if (clients.includes('t3')) {
     if (options.external !== undefined) {
       throw new ValueError(
@@ -6392,197 +6716,215 @@ export function buildPlan(
       'no readable .agents/mcp-requirements.json; selections cannot be' +
         ' planned without a manifest',
     );
-    return plan;
-  }
-  for (const sid of pySortedStrings(selected.keys())) {
-    let service = byId.get(sid);
-    const personalSpec = personalSelected.get(sid);
-    const isPersonal = service === undefined && personalSpec !== undefined;
-    if (isPersonal) service = personalServiceDict(sid, personalSpec);
-    if (service === undefined) {
-      (dictGet(plan, 'diagnostics') as string[]).push(
-        `selected service ${pyStrRepr(sid)} is not declared in` +
-          ' .agents/mcp-requirements.json or machine-local personal selections; nothing planned for it',
-      );
-      continue;
-    }
-    if (!isPersonal && personalSpec !== undefined) {
-      (dictGet(plan, 'diagnostics') as string[]).push(
-        `machine-local personal service ${pyStrRepr(sid)} collides with a declared manifest service; the manifest service is used`,
-      );
-    }
-    const spec = selected.get(sid) as {
-      clients: string[];
-      source: Dict | null;
-    };
-    const specClients = isPersonal
-      ? spec.clients.filter((client) => (personalSpec.clients as Record<string, PersonalClientSelection | undefined>)[client] !== undefined)
-      : spec.clients;
-    const serviceMachine = isPersonal ? personalMachine(resolvedRoot, personalSpec, machine) : machine;
-    const [entry, sourceDiags] = sourceEntry(parsed, spec.source);
-    const sourceRaw = spec.source !== null && entry === null
-      ? new Map<string, unknown>()
-      : rawSourceFields(resolvedRoot, spec.source, entry);
-    for (const client of specClients) {
-      const effectiveService = isPersonal
-        ? augmentPersonalCommand(service, client, personalSpec)
-        : service;
-      const resolved = resolvedConnection(effectiveService, serviceMachine, entry);
-      const [block, entries, aux] = parsed.get(client) as ParsedClient;
-      let action = planAction(
-        effectiveService,
-        client,
-        block,
-        entries,
-        aux,
-        serviceMachine,
-        checkedMapping,
-        entry,
-        resolved,
-        sourceDiags,
-        sourceRaw,
-        spec.source,
-        declaredUrls,
-      );
-      if (isPersonal) {
-        action = finalizePersonalAction(
-          resolvedRoot,
-          action,
-          effectiveService,
-          client,
-          serviceMachine,
-          ownership,
+  } else {
+    for (const sid of pySortedStrings(selected.keys())) {
+      let service = byId.get(sid);
+      const personalSpec = personalSelected.get(sid);
+      const isPersonal = service === undefined && personalSpec !== undefined;
+      if (isPersonal) service = personalServiceDict(sid, personalSpec);
+      if (service === undefined) {
+        (dictGet(plan, 'diagnostics') as string[]).push(
+          `selected service ${pyStrRepr(sid)} is not declared in` +
+            ' .agents/mcp-requirements.json or machine-local personal selections; nothing planned for it',
+        );
+        continue;
+      }
+      if (!isPersonal && personalSpec !== undefined) {
+        (dictGet(plan, 'diagnostics') as string[]).push(
+          `machine-local personal service ${pyStrRepr(sid)} collides with a declared manifest service; the manifest service is used`,
         );
       }
-      if (client === 'claude' && dictGet(action, 'action') !== 'unsupported') {
-        const name = dictGet(action, 'registration') as string;
-        const planned = (dictGet(action, 'approvals') as string[]).length > 0;
-        const approvals = dictGetOr(block, 'approvals', null);
-        const rejected =
-          isDict(approvals) &&
-          pyContains(dictGetOr(approvals, 'disabled', []), name);
-        if (planned || (!rejected && claudeBlockApproves(block, name))) {
-          appendDiagnostic(
+      const spec = selected.get(sid) as {
+        clients: string[];
+        source: Dict | null;
+      };
+      const specClients = isPersonal
+        ? spec.clients.filter((client) => (personalSpec.clients as Record<string, PersonalClientSelection | undefined>)[client] !== undefined)
+        : spec.clients;
+      const serviceMachine = isPersonal ? personalMachine(resolvedRoot, personalSpec, machine) : machine;
+      const [entry, sourceDiags] = sourceEntry(parsed, spec.source);
+      const sourceRaw = spec.source !== null && entry === null
+        ? new Map<string, unknown>()
+        : rawSourceFields(resolvedRoot, spec.source, entry);
+      for (const client of specClients) {
+        const effectiveService = isPersonal
+          ? augmentPersonalCommand(service, client, personalSpec)
+          : service;
+        const resolved = resolvedConnection(effectiveService, serviceMachine, entry);
+        const [block, entries, aux] = parsed.get(client) as ParsedClient;
+        let action = planAction(
+          effectiveService,
+          client,
+          block,
+          entries,
+          aux,
+          serviceMachine,
+          checkedMapping,
+          entry,
+          resolved,
+          sourceDiags,
+          sourceRaw,
+          spec.source,
+          declaredUrls,
+        );
+        if (isPersonal) {
+          action = finalizePersonalAction(
+            resolvedRoot,
             action,
-            `${planned ? 'planned' : 'recorded'} server approval counts once` +
-              ' the workspace is trusted',
+            effectiveService,
+            client,
+            serviceMachine,
+            ownership,
           );
         }
-      }
-      const machineLocal = dictGet(action, 'machine_local') === true;
-      const destination = inspectDestination(
-        resolvedRoot,
-        dictGet(action, 'file') as string,
-        { machineLocal, inGitRepo },
-      );
-      dictSet(action, 'destination', destination);
-      rememberDestination(
-        plan,
-        dictGet(action, 'file') as string,
-        destination,
-      );
-      if (client === 'opencode' && isDict(dictGet(action, 'manual'))) {
-        completeOpenCodeManual(action, entries, aux, destination);
-      }
-      const outside =
-        dictGet(destination, 'inside_checkout') !== true ||
-        dictGet(destination, 'symlink_loop') === true;
-      if (outside) {
-        const message =
-          (dictGet(destination, 'reason') as string | null) ??
-          `destination ${dictGet(action, 'file')} resolves outside the project root`;
-        appendDiagnostic(action, message);
-        appendDiagnostic(plan, message);
-      } else if (machineLocal && inGitRepo) {
-        const gitStatus = dictGet(destination, 'git_status');
-        const ignoreSource = dictGet(destination, 'ignore_source');
-        const ignoreSourceTracked = dictGet(destination, 'ignore_source_tracked');
-        if (dictGet(destination, 'allowed') !== true) {
+        if (client === 'claude' && dictGet(action, 'action') !== 'unsupported') {
+          const name = dictGet(action, 'registration') as string;
+          const planned = (dictGet(action, 'approvals') as string[]).length > 0;
+          const approvals = dictGetOr(block, 'approvals', null);
+          const rejected =
+            isDict(approvals) &&
+            pyContains(dictGetOr(approvals, 'disabled', []), name);
+          if (planned || (!rejected && claudeBlockApproves(block, name))) {
+            appendDiagnostic(
+              action,
+              `${planned ? 'planned' : 'recorded'} server approval counts once` +
+                ' the workspace is trusted',
+            );
+          }
+        }
+        const machineLocal = dictGet(action, 'machine_local') === true;
+        const destination = inspectDestination(
+          resolvedRoot,
+          dictGet(action, 'file') as string,
+          { machineLocal, inGitRepo },
+        );
+        dictSet(action, 'destination', destination);
+        rememberDestination(
+          plan,
+          dictGet(action, 'file') as string,
+          destination,
+        );
+        if (client === 'opencode' && isDict(dictGet(action, 'manual'))) {
+          completeOpenCodeManual(action, entries, aux, destination);
+        }
+        const outside =
+          dictGet(destination, 'inside_checkout') !== true ||
+          dictGet(destination, 'symlink_loop') === true;
+        if (outside) {
           const message =
             (dictGet(destination, 'reason') as string | null) ??
-            `destination ${dictGet(action, 'file')} cannot carry machine-local values`;
+            `destination ${dictGet(action, 'file')} resolves outside the project root`;
           appendDiagnostic(action, message);
           appendDiagnostic(plan, message);
-        } else if (gitStatus === 'ignored' && ignoreSourceTracked === false) {
-          appendDiagnostic(
-            action,
-            `destination ${dictGet(action, 'file')} is ignored by untracked ` +
-              `${ignoreSource}; commit ${ignoreSource} so fresh checkouts ` +
-              'inherit the ignore rule',
+        } else if (machineLocal && inGitRepo) {
+          const gitStatus = dictGet(destination, 'git_status');
+          const ignoreSource = dictGet(destination, 'ignore_source');
+          const ignoreSourceTracked = dictGet(destination, 'ignore_source_tracked');
+          if (dictGet(destination, 'allowed') !== true) {
+            const message =
+              (dictGet(destination, 'reason') as string | null) ??
+              `destination ${dictGet(action, 'file')} cannot carry machine-local values`;
+            appendDiagnostic(action, message);
+            appendDiagnostic(plan, message);
+          } else if (gitStatus === 'ignored' && ignoreSourceTracked === false) {
+            appendDiagnostic(
+              action,
+              `destination ${dictGet(action, 'file')} is ignored by untracked ` +
+                `${ignoreSource}; commit ${ignoreSource} so fresh checkouts ` +
+                'inherit the ignore rule',
+            );
+          }
+        } else if (
+          !machineLocal &&
+          inGitRepo &&
+          isDict(dictGet(action, 'source_ref'))
+        ) {
+          const gitStatus = dictGet(destination, 'git_status');
+          if (gitStatus === 'tracked' || gitStatus === 'untracked') {
+            appendDiagnostic(
+              action,
+              `destination ${dictGet(action, 'file')} is ${
+                gitStatus === 'tracked' ? 'tracked by Git' : 'not git-ignored'
+              }; review the hidden source registration before applying so private arguments are not committed`,
+            );
+          }
+        }
+        refreshActionStates(action);
+        (dictGet(plan, 'actions') as Dict[]).push(action);
+        const files = dictGet(plan, 'files') as Map<string, unknown>;
+        const digestFiles = new Set(actionFiles(action));
+        if (
+          client === 'opencode' &&
+          (dictGet(action, 'action') === 'add' ||
+            dictGet(action, 'action') === 'conflict-needs-resolution')
+        ) {
+          for (const rel of OPENCODE_PROJECT_PATHS) digestFiles.add(rel);
+        }
+        const sourceRef = dictGet(action, 'source_ref');
+        if (isDict(sourceRef)) {
+          digestFiles.add(
+            (dictGet(sourceRef, 'file') as string | undefined) ??
+              CLIENT_PATHS[dictGet(sourceRef, 'client') as string],
           );
         }
-      } else if (
-        !machineLocal &&
-        inGitRepo &&
-        isDict(dictGet(action, 'source_ref'))
-      ) {
-        const gitStatus = dictGet(destination, 'git_status');
-        if (gitStatus === 'tracked' || gitStatus === 'untracked') {
-          appendDiagnostic(
-            action,
-            `destination ${dictGet(action, 'file')} is ${
-              gitStatus === 'tracked' ? 'tracked by Git' : 'not git-ignored'
-            }; review the hidden source registration before applying so private arguments are not committed`,
+        if (outside) digestFiles.add(dictGet(action, 'file') as string);
+        if (client === 'claude') {
+          const settingsDestination = inspectDestination(
+            resolvedRoot,
+            CLAUDE_SETTINGS,
+            { inGitRepo },
           );
+          rememberDestination(plan, CLAUDE_SETTINGS, settingsDestination);
+          if (
+            dictGet(settingsDestination, 'inside_checkout') !== true ||
+            dictGet(settingsDestination, 'symlink_loop') === true
+          ) {
+            digestFiles.add(CLAUDE_SETTINGS);
+            const message =
+              (dictGet(settingsDestination, 'reason') as string | null) ??
+              `destination ${CLAUDE_SETTINGS} resolves outside the project root`;
+            appendDiagnostic(action, message);
+            appendDiagnostic(plan, message);
+          }
+        }
+        for (const rel of digestFiles) {
+          if (!files.has(rel)) files.set(rel, fileDigest(resolvedRoot, rel));
+        }
+      }
+    }
+    const personalT3 = personalT3Report(options.machineSelections, selected.keys());
+    if ((dictGet(personalT3, 'entries') as unknown[]).length > 0) {
+      dictSet(plan, 't3_personal', personalT3);
+    }
+    flagDuplicateRegistrations(plan);
+    for (const action of dictGet(plan, 'actions') as Dict[]) {
+      if (
+        dictGet(action, 'client') === 'opencode' &&
+        dictGet(action, 'action') === 'conflict-needs-resolution'
+      ) {
+        const files = dictGet(plan, 'files') as Map<string, unknown>;
+        for (const rel of OPENCODE_PROJECT_PATHS) {
+          if (!files.has(rel)) files.set(rel, fileDigest(resolvedRoot, rel));
         }
       }
       refreshActionStates(action);
-      (dictGet(plan, 'actions') as Dict[]).push(action);
-      const files = dictGet(plan, 'files') as Map<string, unknown>;
-      const digestFiles = new Set(actionFiles(action));
-      if (
-        client === 'opencode' &&
-        (dictGet(action, 'action') === 'add' ||
-          dictGet(action, 'action') === 'conflict-needs-resolution')
-      ) {
-        for (const rel of OPENCODE_PROJECT_PATHS) digestFiles.add(rel);
-      }
-      const sourceRef = dictGet(action, 'source_ref');
-      if (isDict(sourceRef)) {
-        digestFiles.add(
-          (dictGet(sourceRef, 'file') as string | undefined) ??
-            CLIENT_PATHS[dictGet(sourceRef, 'client') as string],
-        );
-      }
-      if (outside) digestFiles.add(dictGet(action, 'file') as string);
-      if (client === 'claude') {
-        const settingsDestination = inspectDestination(
-          resolvedRoot,
-          CLAUDE_SETTINGS,
-          { inGitRepo },
-        );
-        rememberDestination(plan, CLAUDE_SETTINGS, settingsDestination);
-        if (
-          dictGet(settingsDestination, 'inside_checkout') !== true ||
-          dictGet(settingsDestination, 'symlink_loop') === true
-        ) {
-          digestFiles.add(CLAUDE_SETTINGS);
-          const message =
-            (dictGet(settingsDestination, 'reason') as string | null) ??
-            `destination ${CLAUDE_SETTINGS} resolves outside the project root`;
-          appendDiagnostic(action, message);
-          appendDiagnostic(plan, message);
-        }
-      }
-      for (const rel of digestFiles) {
-        if (!files.has(rel)) files.set(rel, fileDigest(resolvedRoot, rel));
-      }
     }
   }
-  dictSet(plan, 't3_personal', personalT3Report(options.machineSelections, selected.keys()));
-  flagDuplicateRegistrations(plan);
-  for (const action of dictGet(plan, 'actions') as Dict[]) {
-    if (
-      dictGet(action, 'client') === 'opencode' &&
-      dictGet(action, 'action') === 'conflict-needs-resolution'
-    ) {
-      const files = dictGet(plan, 'files') as Map<string, unknown>;
-      for (const rel of OPENCODE_PROJECT_PATHS) {
-        if (!files.has(rel)) files.set(rel, fileDigest(resolvedRoot, rel));
-      }
-    }
-    refreshActionStates(action);
+  const servicesByClient = new Map<string, Dict[]>();
+  for (const client of clients) {
+    servicesByClient.set(client, []);
   }
+  for (const act of dictGet(plan, 'actions') as Dict[]) {
+    const client = dictGet(act, 'client') as string;
+    const serviceId = dictGet(act, 'service') as string;
+    const parsedClient = parsed.get(client);
+    if (parsedClient === undefined) continue;
+    const [block] = parsedClient;
+    servicesByClient
+      .get(client)
+      ?.push(harnessServiceEntry(serviceId, planServiceRegistered(act, block)));
+  }
+  dictSet(plan, 'harnesses', buildHarnessesReport(selection, servicesByClient));
   return plan;
 }
 
@@ -8882,8 +9224,9 @@ const CHECK_HELP =
   '  -h, --help         show this help message and exit\n' +
   '  --root ROOT\n' +
   '  --clients CLIENTS  comma-separated clients (claude, codex, opencode,\n' +
-  '                     antigravity, t3); defaults to claude,codex,opencode;\n' +
-  '                     t3 must be selected alone\n' +
+  '                     antigravity, t3) or auto; defaults to auto (all\n' +
+  '                     installed supported checkout harnesses); t3 must be\n' +
+  '                     selected alone\n' +
   '  --mapping MAPPING  JSON file with the confirmed\n' +
   '                     service->client->registration names\n' +
   '  --machine MACHINE  JSON file describing this machine: present env-var names,\n' +
@@ -8910,8 +9253,9 @@ const PLAN_HELP =
   '  -h, --help            show this help message and exit\n' +
   '  --root ROOT\n' +
   '  --clients CLIENTS     comma-separated clients (claude, codex, opencode,\n' +
-  '                        antigravity, t3); defaults to claude,codex,opencode;\n' +
-  '                        t3 must be selected alone\n' +
+  '                        antigravity, t3) or auto; defaults to auto (all\n' +
+  '                        installed supported checkout harnesses); t3 must be\n' +
+  '                        selected alone\n' +
   '  --mapping MAPPING     JSON file with the confirmed\n' +
   '                        service->client->registration names\n' +
   '  --machine MACHINE     JSON file describing this machine\n' +
@@ -9263,6 +9607,22 @@ function cliClients(raw: string): string[] {
   return clients;
 }
 
+function parseCliClients(raw: string | undefined): string[] | 'auto' {
+  if (raw === undefined || raw.trim() === 'auto') return 'auto';
+  const parts = raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part);
+  if (parts.includes('auto')) {
+    parserError(
+      USAGE,
+      PROG,
+      "--clients 'auto' cannot be combined with explicit client names",
+    );
+  }
+  return cliClients(raw);
+}
+
 /** Every service the manifest declares; empty when none is readable. */
 function defaultSelections(root: string): string[] {
   let manifest: Map<string, unknown> | null;
@@ -9487,24 +9847,28 @@ function runMain(argv: string[]): number {
     }
     if (command === 'check') {
       const root = (values['root'] as string | undefined) ?? '.';
-      const clients = cliClients(
-        (values['clients'] as string | undefined) ?? CLIENTS.join(','),
-      );
-      validateCliT3Options(clients, values, usage, prog);
+      const parsedClients = parseCliClients(values['clients'] as string | undefined);
+      const explicitList = parsedClients === 'auto' ? [] : parsedClients;
+      validateCliT3Options(explicitList, values, usage, prog);
       if (values['inventory'] !== undefined && values['no_inventory'] === true) {
         parserError(usage, prog, '--inventory and --no-inventory are mutually exclusive');
       }
+      const isT3 = explicitList.includes('t3');
       const inventory =
         values['inventory'] !== undefined
           ? jsonFile(values['inventory'] as string, 'inventory')
-          : values['no_inventory'] === true || clients.includes('t3')
+          : values['no_inventory'] === true || isT3
             ? undefined
             : discoverMcpRegistrations({ root });
+      const harnessDetection = isT3
+        ? undefined
+        : (extractHarnessDetection(inventory) ??
+            (parsedClients === 'auto' ? detectHarnesses({ root }) : undefined));
       let machine =
         values['machine'] !== undefined
           ? (jsonFile(values['machine'] as string, 'machine') as Dict)
           : undefined;
-      if (!clients.includes('t3') && machine === undefined && inventory !== undefined && isDict(inventory)) {
+      if (!isT3 && machine === undefined && inventory !== undefined && isDict(inventory)) {
         const embedded = dictGetOr(inventory, 'machine', undefined);
         if (isDict(embedded)) machine = embedded;
       }
@@ -9521,7 +9885,8 @@ function runMain(argv: string[]): number {
             values['mapping'] !== undefined
               ? jsonFile(values['mapping'] as string, 'mapping')
               : undefined,
-          clients,
+          clients: parsedClients,
+          harnessDetection,
           inventory,
           t3State:
             values['t3_state'] !== undefined
@@ -9662,13 +10027,18 @@ function runMain(argv: string[]): number {
     }
     if (command === 'plan') {
       const root = (values['root'] as string | undefined) ?? '.';
-      const clients = cliClients(
-        (values['clients'] as string | undefined) ?? CLIENTS.join(','),
-      );
-      validateCliT3Options(clients, values, usage, prog);
-      if (!clients.includes('t3') && values['inventory'] !== undefined) {
+      const parsedClients = parseCliClients(values['clients'] as string | undefined);
+      const explicitList = parsedClients === 'auto' ? [] : parsedClients;
+      validateCliT3Options(explicitList, values, usage, prog);
+      if (!explicitList.includes('t3') && values['inventory'] !== undefined) {
         parserError(usage, prog, 'argument --inventory: only valid for plan when --clients t3');
       }
+      const harnessDetection =
+        parsedClients === 'auto' ? detectHarnesses({ root }) : undefined;
+      const resolvedClients =
+        parsedClients === 'auto'
+          ? installedSupportedClients(harnessDetection as HarnessDetectionReport)
+          : parsedClients;
       const machineSelectionsPath =
         (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
       assertOutsideCheckout(root, machineSelectionsPath);
@@ -9680,7 +10050,7 @@ function runMain(argv: string[]): number {
         const defaults = defaultSelections(root);
         const personalIds = Object.keys(machineSelections.personal).filter((id) =>
           machineSelections.personal[id].clients.t3 !== undefined ||
-          clients.some((client) => (machineSelections.personal[id].clients as Record<string, PersonalClientSelection | undefined>)[client] !== undefined),
+          resolvedClients.some((client) => (machineSelections.personal[id].clients as Record<string, PersonalClientSelection | undefined>)[client] !== undefined),
         );
         selections = Array.isArray(defaults)
           ? [...new Set([...defaults, ...personalIds])]
@@ -9695,7 +10065,8 @@ function runMain(argv: string[]): number {
             values['machine'] !== undefined
               ? (jsonFile(values['machine'] as string, 'machine') as Dict)
               : undefined,
-          clients,
+          clients: parsedClients,
+          harnessDetection,
           machineSelections,
           external:
             values['external'] !== undefined
