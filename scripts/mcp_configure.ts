@@ -155,10 +155,10 @@ import {
   verifyT3Recovery,
 } from './mcp_t3.ts';
 import {
-  applyCatalogActivation,
-  buildCatalogActivation,
-  buildCatalogReport,
-} from './mcp_catalog.ts';
+  applyMcpAdd,
+  buildMcpAdd,
+  readSelectionsSnapshot,
+} from './mcp_add.ts';
 import { pyDecodeUtf8, readText } from './lib/pyio.ts';
 import {
   AttributeError,
@@ -8790,7 +8790,7 @@ function jsonFile(path: string, what: string): unknown {
 }
 
 const PROG = 'agent-workflows.ts mcp_configure';
-const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover,adopt-manifest,catalog,activate-catalog,t3-verify} ...`;
+const USAGE = `usage: ${PROG} [-h] {check,plan,apply,harnesses,discover,adopt-manifest,add,t3-verify} ...`;
 const CHECK_USAGE =
   `usage: ${PROG} check [-h] [--root ROOT] [--clients CLIENTS]\n` +
   '                              [--mapping MAPPING] [--machine MACHINE]\n' +
@@ -8825,13 +8825,10 @@ const T3_VERIFY_USAGE =
   '                                [--mapping MAPPING] [--machine MACHINE]\n' +
   '                                [--selections SELECTIONS] [--inventory INVENTORY]\n' +
   '                                [--machine-selections MACHINE_SELECTIONS]';
-const CATALOG_USAGE =
-  `usage: ${PROG} catalog [-h] [--root ROOT]\n` +
-  '                              [--machine-selections MACHINE_SELECTIONS]';
-const ACTIVATE_CATALOG_USAGE =
-  `usage: ${PROG} activate-catalog [-h] [--root ROOT] --decisions DECISIONS\n` +
-  '                                       [--selections-file SELECTIONS_FILE]\n' +
-  '                                       [--confirm --preview-digest DIGEST]';
+const ADD_USAGE =
+  `usage: ${PROG} add [-h] [--root ROOT] --input INPUT\n` +
+  '                            [--selections-file SELECTIONS_FILE]\n' +
+  '                            [--confirm --preview-digest DIGEST]';
 const USAGES: Record<string, string> = {
   check: CHECK_USAGE,
   plan: PLAN_USAGE,
@@ -8839,8 +8836,7 @@ const USAGES: Record<string, string> = {
   harnesses: HARNESSES_USAGE,
   discover: DISCOVER_USAGE,
   'adopt-manifest': ADOPT_MANIFEST_USAGE,
-  catalog: CATALOG_USAGE,
-  'activate-catalog': ACTIVATE_CATALOG_USAGE,
+  add: ADD_USAGE,
   't3-verify': T3_VERIFY_USAGE,
 };
 
@@ -8868,15 +8864,14 @@ const TOP_HELP =
   "is read-only; 'plan' emits an unconfirmed redacted plan; 'apply' executes only\n" +
   'a plan the owner confirmed.\n\n' +
   'positional arguments:\n' +
-  '  {check,plan,apply,harnesses,discover,adopt-manifest,catalog,activate-catalog,t3-verify}\n' +
+  '  {check,plan,apply,harnesses,discover,adopt-manifest,add,t3-verify}\n' +
   '    check             print the redacted classification report; writes nothing\n' +
   '    plan              emit a redacted, unconfirmed plan for owner review\n' +
   '    apply             execute a confirmed checkout plan file; refuses otherwise\n' +
   '    harnesses         detect installed MCP client harnesses; writes nothing\n' +
   '    discover          inventory MCP registrations read-only\n' +
   '    adopt-manifest    add explicitly confirmed entries to the project manifest\n' +
-  '    catalog           report known service catalog offers; writes nothing\n' +
-  '    activate-catalog  preview or write confirmed catalog activations\n' +
+  '    add               preview or add one MCP service to project or personal config\n' +
   '    t3-verify         verify an interrupted agent-led T3 apply offline\n\n' +
   'options:\n' +
   '  -h, --help          show this help message and exit\n';
@@ -9011,32 +9006,18 @@ const T3_VERIFY_HELP =
   '                      machine-local selections file outside the checkout\n' +
   '                      (default: XDG agent-workflows/mcp-selections.json)\n';
 
-const CATALOG_HELP =
-  `${CATALOG_USAGE}\n\n` +
-  'Report the library-known MCP service catalog for this checkout and machine.\n' +
-  'The probe is read-only: it checks executable names and vendor-documented\n' +
-  'install paths as filesystem metadata, never launches or installs an app.\n' +
-  'Recipes represented in the manifest/personal selections or declined in the\n' +
-  'machine-local catalog selections are marked not offerable.\n\n' +
+const ADD_HELP =
+  `${ADD_USAGE}\n\n` +
+  'Preview or add one MCP service to either the project manifest\n' +
+  '(.agents/mcp-requirements.json) or machine-local personal selections\n' +
+  '(mcp-selections.json outside the checkout). Without --confirm the command\n' +
+  'prints exact JSON diffs and writes nothing. --confirm requires the\n' +
+  '--preview-digest from the reviewed preview. Client configuration still uses\n' +
+  'the normal check, plan, and confirmed apply flow.\n\n' +
   'options:\n' +
   '  -h, --help           show this help message and exit\n' +
   '  --root ROOT          project checkout root (default: .)\n' +
-  '  --machine-selections MACHINE_SELECTIONS\n' +
-  '                       machine-local selections file outside the checkout\n';
-
-const ACTIVATE_CATALOG_HELP =
-  `${ACTIVATE_CATALOG_USAGE}\n\n` +
-  'Preview or apply explicitly confirmed known-service activations. Without\n' +
-  '--confirm the command prints exact project-manifest and machine-selections\n' +
-  'JSON diffs and writes nothing. --confirm is the recorded explicit go-ahead\n' +
-  'after the owner reviewed those diffs. Accepted project recipes amend the\n' +
-  'manifest; accepted personal recipes update the machine-local selections.\n' +
-  'Client configuration then still uses the normal plan/apply approval flow.\n\n' +
-  'options:\n' +
-  '  -h, --help           show this help message and exit\n' +
-  '  --root ROOT          project checkout root (default: .)\n' +
-  '  --decisions DECISIONS\n' +
-  '                       versioned JSON catalog accept/decline decisions\n' +
+  '  --input INPUT        versioned JSON add specification for one MCP service\n' +
   '  --selections-file SELECTIONS_FILE\n' +
   '                       machine-local mcp-selections.json override (tests or\n' +
   '                       reviewed nonstandard layouts); defaults to the user\n' +
@@ -9051,8 +9032,7 @@ function cliHelp(command: string | null): string {
   if (command === 'harnesses') return HARNESSES_HELP;
   if (command === 'discover') return DISCOVER_HELP;
   if (command === 'adopt-manifest') return ADOPT_MANIFEST_HELP;
-  if (command === 'catalog') return CATALOG_HELP;
-  if (command === 'activate-catalog') return ACTIVATE_CATALOG_HELP;
+  if (command === 'add') return ADD_HELP;
   if (command === 't3-verify') return T3_VERIFY_HELP;
   return TOP_HELP;
 }
@@ -9126,15 +9106,10 @@ const T3_VERIFY_OPTIONS: OptionSpec[] = [
   { names: ['--inventory', '--t3-inventory', '--target-inventory'], dest: 'inventory', takesValue: true },
   { names: ['--machine-selections'], dest: 'machine_selections', takesValue: true },
 ];
-const CATALOG_OPTIONS: OptionSpec[] = [
+const ADD_OPTIONS: OptionSpec[] = [
   { names: ['-h', '--help'], dest: 'help', takesValue: false },
   { names: ['--root'], dest: 'root', takesValue: true },
-  { names: ['--machine-selections'], dest: 'machine_selections', takesValue: true },
-];
-const ACTIVATE_CATALOG_OPTIONS: OptionSpec[] = [
-  { names: ['-h', '--help'], dest: 'help', takesValue: false },
-  { names: ['--root'], dest: 'root', takesValue: true },
-  { names: ['--decisions'], dest: 'decisions', takesValue: true },
+  { names: ['--input'], dest: 'input', takesValue: true },
   { names: ['--selections-file'], dest: 'selections_file', takesValue: true },
   { names: ['--preview-digest'], dest: 'preview_digest', takesValue: true },
   { names: ['--confirm'], dest: 'confirm', takesValue: false },
@@ -9146,8 +9121,7 @@ const COMMAND_OPTIONS: Record<string, OptionSpec[]> = {
   harnesses: HARNESSES_OPTIONS,
   discover: DISCOVER_OPTIONS,
   'adopt-manifest': ADOPT_MANIFEST_OPTIONS,
-  catalog: CATALOG_OPTIONS,
-  'activate-catalog': ACTIVATE_CATALOG_OPTIONS,
+  add: ADD_OPTIONS,
   't3-verify': T3_VERIFY_OPTIONS,
 };
 
@@ -9401,7 +9375,7 @@ function runMain(argv: string[]): number {
       USAGE,
       PROG,
       `argument command: invalid choice: ${pyStrRepr(command)}` +
-        ' (choose from check, plan, apply, harnesses, discover, adopt-manifest, catalog, activate-catalog, t3-verify)',
+        ' (choose from check, plan, apply, harnesses, discover, adopt-manifest, add, t3-verify)',
     );
   }
   const usage = USAGES[command];
@@ -9428,9 +9402,9 @@ function runMain(argv: string[]): number {
       'the following arguments are required: --plan',
     );
   }
-  if (command === 'adopt-manifest' || command === 'activate-catalog') {
+  if (command === 'adopt-manifest') {
     const missing = [];
-    if (command === 'adopt-manifest' && values['inventory'] === undefined) missing.push('--inventory');
+    if (values['inventory'] === undefined) missing.push('--inventory');
     if (values['decisions'] === undefined) missing.push('--decisions');
     if (missing.length) {
       parserError(
@@ -9439,6 +9413,13 @@ function runMain(argv: string[]): number {
         `the following arguments are required: ${missing.join(', ')}`,
       );
     }
+  }
+  if (command === 'add' && values['input'] === undefined) {
+    parserError(
+      usage,
+      prog,
+      'the following arguments are required: --input',
+    );
   }
   if (command === 't3-verify') {
     const required: string[] = [];
@@ -9556,28 +9537,17 @@ function runMain(argv: string[]): number {
       console.log(jsonDumps(report));
       return 0;
     }
-    if (command === 'catalog') {
-      const root = (values['root'] as string | undefined) ?? '.';
-      const selectionsPath =
-        (values['machine_selections'] as string | undefined) ?? defaultSelectionsPath();
-      assertOutsideCheckout(root, selectionsPath);
-      const report = buildCatalogReport({
-        root,
-        selections: readSelections(selectionsPath),
-      });
-      process.stdout.write(`${jsonDumps(report)}\n`);
-      return 0;
-    }
-    if (command === 'activate-catalog') {
+    if (command === 'add') {
       const root = (values['root'] as string | undefined) ?? '.';
       const selectionsPath =
         (values['selections_file'] as string | undefined) ?? defaultSelectionsPath();
       assertOutsideCheckout(root, selectionsPath);
-      const selections = readSelections(selectionsPath);
-      const preview = buildCatalogActivation({
+      const snapshot = readSelectionsSnapshot(selectionsPath);
+      const preview = buildMcpAdd({
         root,
-        decisions: jsonFile(values['decisions'] as string, 'catalog decisions'),
-        selections,
+        input: jsonFile(values['input'] as string, 'add input'),
+        selections: snapshot.selections,
+        selectionsPresent: snapshot.present,
       });
       const previewDigest = 'sha256:' + createHash('sha256')
         .update(jsonDumps([resolve(root), resolve(selectionsPath), preview]))
@@ -9591,7 +9561,28 @@ function runMain(argv: string[]): number {
           'confirmation requires the digest of the reviewed preview; regenerate and review the diff before applying',
         );
       }
-      const outcome = applyCatalogActivation(preview, { root, selectionsPath });
+      let outcome;
+      if (preview.selections.json_diff.length > 0) {
+        const lock = `${selectionsPath}.lock`;
+        mkdirSync(dirname(lock), { recursive: true });
+        try {
+          mkdirSync(lock);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new ValueError(
+              `machine selections lock ${lock} is already held; retry after the concurrent operation finishes`,
+            );
+          }
+          throw error;
+        }
+        try {
+          outcome = applyMcpAdd(preview, { root, selectionsPath });
+        } finally {
+          rmdirSync(lock);
+        }
+      } else {
+        outcome = applyMcpAdd(preview, { root, selectionsPath });
+      }
       process.stdout.write(`${jsonDumps(outcome)}\n`);
       return 0;
     }

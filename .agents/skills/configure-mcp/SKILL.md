@@ -1,6 +1,6 @@
 ---
 name: configure-mcp
-description: Check this project's MCP requirements, offer known services only through explicit no-preselection owner choice, and align selected services with Claude, Codex, OpenCode, Antigravity and T3 Code on this machine; check-only by default, edits only after explicit owner confirmation of a redacted plan, with T3 writes agent-led through T3 tools.
+description: Check this project's MCP requirements, add any remote or stdio MCP server to project or personal configuration through previewed confirmation, and align selected services with Claude, Codex, OpenCode, Antigravity and T3 Code on this machine; check-only by default, edits only after explicit owner confirmation of a redacted plan, with T3 writes agent-led through T3 tools.
 ---
 
 # Configure MCP
@@ -210,92 +210,118 @@ otherwise `docs/<client>.md` in the library checkout. If neither exists, leave
 that adoption pending and direct the owner to the agent-workflows issues;
 do not relax the manifest schema or invent documentation.
 
-## Known service catalog offers
+## Add an MCP service
 
-The library catalog in [docs/mcp-catalog.md](../../../docs/mcp-catalog.md)
-lists known services that may be offered explicitly. It is independent of the
-manifest adoption flow: adoption adopts registrations already present
-in checkout configuration, while the catalog offers vendor-evidence-backed
-service recipes. Install and update never use the catalog.
+Use `mcp_configure add` to record any remote or stdio MCP service — either as a
+shared project requirement in `.agents/mcp-requirements.json` or as a
+machine-local personal service in `mcp-selections.json` outside the checkout.
+Install and update never run `add`.
 
-Read the offer report first; it writes nothing:
-
-```bash
-node .agent-workflows/bin/agent-workflows.ts mcp_configure catalog --root . \
-  [--machine-selections FILE]
-```
-
-Offer only recipes with `offerable: true`. Suppression reasons are authoritative:
-a recipe represented in the project manifest or machine-local personal
-selections, conflicting with the same id in the other layer, or declined in the
-machine-local catalog selections is not offered again. Report missing host
-applications with the recipe's vendor `install_url`; never install or launch the
-application yourself.
-
-Ask the owner through the harness question UI with a multi-select question for
-the recipes to activate; nothing is preselected. Do not infer selection from
-session tools, installed applications or detection state. For each explicitly
-selected recipe, the target clients must also be explicit; when the report has
-`alternate_activations`, the activation variant must also be explicit rather
-than inferred. Ready client entries may be selected; pending client entries stay pending unless the owner supplies
-the vendor-verified value allowed by the documented argument template. Recipes
-not chosen may be recorded as declined only when the owner explicitly chooses
-that machine-wide suppression.
-
-Record the answer as decision input:
+1. **Gather service details** from the owner and current vendor documentation
+   (endpoint URL or stdio command, authentication mechanism and env-var name,
+   and—for personal services only—machine-local target clients/args). Never
+   guess endpoints, commands, flags or client IDs; never install host
+   applications (`brew`, `npm`, `uvx`, desktop downloads); never copy
+   credential values or tokens.
+2. **Choose the layer**:
+   - `project` — appends one schema-validated requirement to
+     `.agents/mcp-requirements.json` using a bare HTTPS `url`, a
+     `local_config_ref`, or a stdio `command_ref` (names and pointers only,
+     never secrets or machine paths).
+   - `personal` — appends one machine-local entry to
+     `$XDG_CONFIG_HOME/agent-workflows/mcp-selections.json` (`~/.config/...` by
+     default, never inside a checkout) with a remote `url` or stdio `command`
+     and target `clients`.
+3. **Record structured `--input FILE` JSON** for one service. Project examples:
 
 ```json
 {
   "version": 1,
-  "accept": [
-    {
-      "id": "polypane",
-      "clients": ["claude", "codex"],
-      "executable": "/machine/path/to/polypane",
-      "client_args": { "codex": ["--client=<vendor-verified-id>"] }
-    },
-    {
-      "id": "paper",
-      "variant": "remote",
-      "clients": ["t3"]
-    }
-  ],
-  "decline": [{ "id": "basic-memory" }]
+  "layer": "project",
+  "id": "linear",
+  "purpose": "Issue tracking for this project.",
+  "connection": {
+    "type": "remote",
+    "url": "https://mcp.linear.app/mcp",
+    "auth": { "mechanism": "oauth" }
+  }
 }
 ```
 
-`variant` is omitted for the default activation or set explicitly to a key
-from `alternate_activations` — for Paper, `remote` is the hosted OAuth choice
-rather than the default local Desktop stdio bridge. `executable` is only for a
-selected stdio activation whose CLI was not detected; `client_args` is
-personal-layer only. Angle-bracket values in examples are metasyntax and
-must be replaced; unresolved placeholders refuse. Never guess a pending
-Polypane client id, a Paper generated client entry, or the machine-specific
-Paper CLI path. Unknown or suppressed recipes or variants, unsupported clients
-and malformed overrides refuse.
-
-Preview the exact activation diff before any write:
-
-```bash
-node .agent-workflows/bin/agent-workflows.ts mcp_configure activate-catalog --root . \
-  --decisions DECISIONS_JSON [--selections-file FILE]
+```json
+{
+  "version": 1,
+  "layer": "project",
+  "id": "local-db",
+  "purpose": "Read-only local database inspection.",
+  "connection": {
+    "type": "stdio",
+    "command_ref": "MCP_COMMAND_LOCAL_DB"
+  },
+  "required": false,
+  "workflows": ["*"],
+  "credential_refs": ["LOCAL_DB_TOKEN"]
+}
 ```
 
-Show the owner the exact `manifest.json_diff` and `selections.json_diff`. That
-command writes nothing. Only after explicit owner confirmation of those exact
-diffs rerun it with `--confirm --preview-digest DIGEST` from the reviewed
-output; a changed preview requires review again.
+Personal examples (checkout clients and/or `t3`):
 
-Catalog activation only records the reviewed service choice: a project recipe
-creates or amends `.agents/mcp-requirements.json`, a personal recipe updates the
-machine-local selections file, and a decline updates only that file's schema-v3
-`catalog` section. If any explicitly selected client is pending, no partial
-personal selection is written and the recipe remains offerable. Native client
-configuration is not written by activation. Continue through the normal
-selection/mapping, redacted `plan`, owner review and confirmed `apply` sequence
-below for native clients. For a selected T3 target, activation records the
-choice in the machine-local file. Continue with `plan --clients t3` and the
-agent-led T3 workflow below.
+```json
+{
+  "version": 1,
+  "layer": "personal",
+  "id": "paper",
+  "purpose": "Personal Paper remote MCP access.",
+  "connection": {
+    "type": "remote",
+    "url": "https://paper.example.test/mcp",
+    "auth": { "mechanism": "oauth" }
+  },
+  "clients": ["claude", "t3"]
+}
+```
+
+```json
+{
+  "version": 1,
+  "layer": "personal",
+  "id": "local-browser",
+  "connection": {
+    "type": "stdio",
+    "command": ["/machine/path/to/browser-mcp", "--stdio"]
+  },
+  "clients": {
+    "claude": { "args": ["--client=claude"] },
+    "codex": { "args": [] }
+  }
+}
+```
+
+For `project` entries, `required` defaults to `false`, `workflows` defaults to
+`["*"]`, `verification` defaults to a bounded read-only check, and `guidance`
+resolves the client-free shipped `mcp-requirements.md` doc when omitted (or
+pass explicit repo-relative `guidance` paths). Project inputs are
+harness-agnostic and never take a `clients` field; harness/T3 alignment is
+chosen separately during `check`/`plan`/`apply`. Duplicate or cross-layer IDs
+are refused without overwriting.
+
+4. **Preview the exact diff** (writes nothing):
+
+```bash
+node .agent-workflows/bin/agent-workflows.ts mcp_configure add --root . \
+  --input INPUT_JSON [--selections-file FILE]
+```
+
+5. **Confirm and write.** Show the owner the exact `manifest.json_diff` and
+   `selections.json_diff`. Only after explicit owner confirmation of those exact
+   diffs rerun with `--confirm --preview-digest DIGEST` using the
+   `preview_digest` from the reviewed output; any file change between preview
+   and confirmation refuses with zero writes.
+6. **Align targets.** `add` only records the service declaration or personal
+   selection and writes no native client configuration. Follow the preview's
+   `next_steps` into `check` -> `plan` -> owner review -> confirmed `apply`
+   for checkout clients, or `check`/`plan --clients t3` for the agent-led T3
+   workflow below.
 
 ## Authorized setup
 
@@ -406,9 +432,9 @@ recorded sequence:
 
 - Prior alignment, earlier runs, tracking state and installed files are
   never authorization. The confirmed plan alone authorizes the bounded client
-  configuration edits it describes. Manifest adoption writes only the entries
-  and machine-local declined choices shown in the separately confirmed exact
-  JSON diffs; nothing else writes.
+  configuration edits it describes. Manifest adoption and `add` write only the
+  entries shown in their separately confirmed exact JSON diffs; nothing else
+  writes.
 - Never copy credential or environment values, tokens or session state —
   entries reference credential names only, in each client's native syntax.
 - Introduce no broad grants: approvals stay scoped to the selected
@@ -458,7 +484,7 @@ recorded sequence:
   without blocking.
 - An absent manifest means the project declares no MCP requirements:
   report exactly that and never invent requirements. Manifest changes require
-  the explicit adoption or catalog confirmation described above.
+  the explicit adoption or `add` confirmation described above.
 - Fields a translation cannot carry are reported by name, not dropped or
   guessed; unsupported syntax refuses rather than rewriting.
 

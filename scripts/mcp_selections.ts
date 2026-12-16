@@ -18,7 +18,7 @@ import { ValueError } from './lib/pyerrors.ts';
 import { readText } from './lib/pyio.ts';
 import { pyJson } from './lib/pyjson.ts';
 
-export const SELECTIONS_VERSION = 3;
+export const SELECTIONS_VERSION = 2;
 export const SELECTIONS_VERSIONS = [1, 2, 3] as const;
 export const SELECTIONS_BASENAME = 'mcp-selections.json';
 export const SELECTION_CLIENTS = [
@@ -166,7 +166,7 @@ export function defaultSelectionsPath(
 
 /** An empty versioned selections document. */
 export function emptySelections(): McpSelections {
-  return { version: SELECTIONS_VERSION, declined: {}, personal: {}, catalog: {} };
+  return { version: SELECTIONS_VERSION, declined: {}, personal: {} };
 }
 
 function validateDeclined(
@@ -398,19 +398,6 @@ export function withDeclinedSelection(
 ): McpSelections {
   const copy = structuredClone(selections) as McpSelections;
   copy.declined[selectionKey(client, name)] = { client, name, disposition };
-  return copy;
-}
-
-/** Return a copy with one catalog recipe choice recorded, upgrading to v3. */
-export function withCatalogSelection(
-  selections: McpSelections,
-  id: string,
-  disposition: CatalogDisposition,
-): McpSelections {
-  const copy = structuredClone(selections) as McpSelections;
-  copy.version = SELECTIONS_VERSION;
-  if (copy.catalog === undefined) copy.catalog = {};
-  copy.catalog[id] = { disposition };
   return copy;
 }
 
