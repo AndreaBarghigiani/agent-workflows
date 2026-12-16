@@ -25,7 +25,6 @@
  * writing the clone-local setting `submodule.recurse=true` after preflight.
  * `--check` accepts only the exact string `true`.
  */
-import { antigravitySetupNotice } from './lib/antigravity_setup.ts';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -2175,8 +2174,6 @@ export function install(
       console.log('existing delivery profiles preserved');
     }
   }
-  const mcpNotice = antigravitySetupNotice(resolvedProject);
-  if (mcpNotice !== null) console.log(mcpNotice);
   if (pin !== null) {
     const state = consumer_pin(source, resolvedProject, runGitImpl);
     if (

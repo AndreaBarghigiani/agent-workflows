@@ -13,7 +13,6 @@
  * refuses — into data rather than exceptions — so a stopped plan still
  * says why and what the owner must resolve.
  */
-import { antigravitySetupNotice } from './lib/antigravity_setup.ts';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -2998,8 +2997,6 @@ function finishPlan(state: PlanState): PlanDocument {
       ' not a verified clean plan';
     if (!state.notes.includes(note)) state.notes.push(note);
   }
-  const mcpNotice = antigravitySetupNotice(state.project);
-  if (mcpNotice !== null) state.notes.push(mcpNotice);
   return documentFromState(state);
 }
 

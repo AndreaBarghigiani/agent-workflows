@@ -27,7 +27,6 @@ import { fileURLToPath } from 'node:url';
 import { fileTree } from './testlib/tree.ts';
 import * as install from '../scripts/install.ts';
 import * as updatePlan from '../scripts/update_plan.ts';
-import { antigravitySetupNotice } from '../scripts/lib/antigravity_setup.ts';
 import * as setupMemory from '../scripts/setup_memory.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -636,98 +635,6 @@ describe('UpdatePlanTests', () => {
 
   afterEach(() => {
     rmSync(ctx.tmp, { recursive: true, force: true });
-  });
-
-  test('reports missing Antigravity configuration without changing the upgrade', () => {
-    cpSync(
-      join(REPO, 'tests/fixtures/mcp-requirements/public-remote.json'),
-      join(ctx.project, '.agents/mcp-requirements.json'),
-    );
-    const before = fileTree(ctx.project);
-    const document = plan();
-    assert.equal(document.status, 'ready');
-    assert.match(document.notes.join('\n'), /mcp_config.json is absent/);
-    assert.deepEqual(fileTree(ctx.project), before);
-  });
-
-  test('unusual MCP requirements manifest is reported without hanging', () => {
-    if (process.platform === 'win32') return;
-    const cases = [
-      { kind: 'fifo', description: 'a named pipe' },
-      { kind: 'broken-link', description: 'a broken symbolic link' },
-      { kind: 'directory', description: 'a directory' },
-    ];
-    for (const testCase of cases) {
-      const manifest = join(ctx.project, '.agents/mcp-requirements.json');
-      try {
-        mkdirSync(dirname(manifest), { recursive: true });
-        if (testCase.kind === 'fifo') {
-          const fifo = spawnSync('mkfifo', [manifest], { encoding: 'utf8' });
-          assert.equal(fifo.status, 0, fifo.stderr);
-        } else if (testCase.kind === 'broken-link') {
-          symlinkSync('missing-target', manifest);
-        } else {
-          mkdirSync(manifest, { recursive: true });
-        }
-        const script =
-          `import * as updatePlan from './scripts/update_plan.ts';\n` +
-          `const home = ${JSON.stringify(machineHome())};\n` +
-          `const document = updatePlan.plan(\n` +
-          `  ${JSON.stringify(ctx.source)},\n` +
-          `  ${JSON.stringify(ctx.project)},\n` +
-          '  {\n' +
-          '    target: null,\n' +
-          '    machine: {\n' +
-          '      env: {\n' +
-          '        HOME: home,\n' +
-          `        XDG_CONFIG_HOME: ${JSON.stringify(machineXdg())},\n` +
-          `        PATH: ${JSON.stringify(machinePath())},\n` +
-          '      },\n' +
-          '      home,\n' +
-          "      platform: 'linux',\n" +
-          '    },\n' +
-          '  },\n' +
-          ');\n' +
-          `process.stdout.write(JSON.stringify({\n` +
-          `  notice: document.notes.find((note) =>\n` +
-          `    note.includes('.agents/mcp-requirements.json')\n` +
-          '  ) ?? null,\n' +
-          '}));\n';
-        const child = spawnSync(
-          process.execPath,
-          ['--input-type=module', '-e', script],
-          { cwd: REPO, encoding: 'utf8', timeout: 5000 },
-        );
-        assert.equal(child.error, undefined, `${testCase.kind} timed out`);
-        assert.equal(child.status, 0, child.stderr);
-        const outcome = JSON.parse(child.stdout) as { notice: string | null };
-        assert.ok(
-          outcome.notice?.includes(
-            `.agents/mcp-requirements.json is ${testCase.description}`,
-          ),
-          `${testCase.kind}: ${outcome.notice}`,
-        );
-        const stats = lstatSync(manifest);
-        if (testCase.kind === 'fifo') assert.ok(stats.isFIFO());
-        else if (testCase.kind === 'directory') assert.ok(stats.isDirectory());
-        else assert.ok(stats.isSymbolicLink());
-      } finally {
-        rmSync(manifest, { recursive: true, force: true });
-      }
-    }
-  });
-
-  test('requirements manifest symlink to a regular file still counts', () => {
-    const target = join(ctx.project, '.agents/requirements-target.json');
-    const manifest = join(ctx.project, '.agents/mcp-requirements.json');
-    cpSync(
-      join(REPO, 'tests/fixtures/mcp-requirements/public-remote.json'),
-      target,
-    );
-    symlinkSync('requirements-target.json', manifest);
-    const notice = antigravitySetupNotice(ctx.project);
-    assert.match(notice ?? '', /mcp_config\.json is absent/);
-    assert.ok(isSymlink(manifest));
   });
 
   test('test_routine_refresh_is_ready', () => {
