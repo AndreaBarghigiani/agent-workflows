@@ -247,9 +247,9 @@ generated-entry ownership record `.agents/memory/connections.json`
 (git-ignored), the confirmed `configure-mcp` plan file the owner keeps for
 review, and the versioned machine-local
 [`mcp-selections.json`](mcp-selections.md) file outside every checkout. The
-selections file records declined undeclared registrations and the future
-personal-service shape; it is not alignment authorization and never lives in a
-checkout.
+selections file records declined undeclared registrations (via `adopt-manifest`)
+and machine-local personal services (via `mcp_configure add`); it is not
+alignment authorization and never lives in a checkout.
 
 ## Which tool does what
 

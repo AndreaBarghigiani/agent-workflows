@@ -13,7 +13,6 @@ import {
   readSelections,
   selectionKey,
   validateSelections,
-  withCatalogSelection,
   withDeclinedSelection,
   writeSelections,
 } from '../scripts/mcp_selections.ts';
@@ -100,31 +99,29 @@ test('schema v2 accepts remote personal services and t3 as a deferred target', (
   assert.deepEqual(validateSelections(document), document);
 });
 
-test('schema v3 records declined catalog recipes machine-locally', () => {
+test('emptySelections defaults to schema v2 without catalog', () => {
+  const empty = emptySelections();
+  assert.deepEqual(empty, { version: 2, declined: {}, personal: {} });
+  assert.equal(validator(empty), true, JSON.stringify(validator.errors, null, 2));
+});
+
+test('legacy schema v3 carrying catalog validates, reads, and round-trips cleanly', () => {
   const document = {
-    version: 3,
+    version: 3 as const,
     declined: {},
     personal: {},
     catalog: {
-      polypane: { disposition: 'declined' },
-      paper: { disposition: 'declined' },
+      polypane: { disposition: 'declined' as const },
+      paper: { disposition: 'declined' as const },
     },
   };
   assert.equal(validator(document), true, JSON.stringify(validator.errors, null, 2));
   assert.deepEqual(validateSelections(document), document);
 
-  const upgraded = withCatalogSelection(
-    {
-      version: 2,
-      declined: {},
-      personal: {},
-    },
-    'polypane',
-    'declined',
-  );
-  assert.equal(upgraded.version, 3);
-  assert.deepEqual(upgraded.catalog, { polypane: { disposition: 'declined' } });
-  assert.equal(validator(JSON.parse(JSON.stringify(upgraded))), true);
+  const path = join(temp(), 'mcp-selections.json');
+  writeSelections(path, document);
+  assert.deepEqual(readSelections(path), document);
+  assert.equal(validator(JSON.parse(readFileSync(path, 'utf8'))), true);
 
   for (const invalid of [
     { version: 3, declined: {}, personal: {}, catalog: { polypane: { disposition: 'ignore' } } },

@@ -46,7 +46,7 @@ MCP discovery, portable configuration and supervised Gemini delivery.
 ### Added
 
 - Use `mcp_configure harnesses` to identify installed MCP clients and their configuration locations without changing them. See [harness detection](docs/harness-detection.md) and [PR #26](https://github.com/AndreaBarghigiani/agent-workflows/pull/26).
-- Inventory existing MCP registrations, compare them with project requirements and adopt reviewed shared endpoints into a portable manifest. Keep personal selections local to the machine, choose from the [service catalog](docs/mcp-catalog.md) and preview T3 changes offline before approving them. See [PR #36](https://github.com/AndreaBarghigiani/agent-workflows/pull/36).
+- Inventory existing MCP registrations, compare them with project requirements and adopt reviewed shared endpoints into a portable manifest. Keep personal selections local to the machine, choose from the service catalog and preview T3 changes offline before approving them. See [PR #36](https://github.com/AndreaBarghigiani/agent-workflows/pull/36).
 
 ### Fixed
 
