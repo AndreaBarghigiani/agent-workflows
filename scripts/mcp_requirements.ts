@@ -12,7 +12,9 @@
  * The manifest carries declarations and references only. Machine-specific
  * executable paths, credential values, OAuth state and observed readiness
  * never appear in it; `additionalProperties: false` throughout the schema
- * means no value-bearing field can hide.
+ * means no value-bearing field can hide. Diagnostics for the value-like
+ * fields (URL, credential references, machine-local pointers) name the field
+ * and the rule without repeating the rejected value, which may be a secret.
  *
  * This module is pure and offline: it parses and validates manifests, for
  * `validate`. It spawns no subprocesses, opens no sockets and probes no
@@ -32,6 +34,7 @@ import {
 } from './lib/pyloads.ts';
 import { readText } from './lib/pyio.ts';
 import { ValueError } from './lib/pyerrors.ts';
+import { probeRegularFile } from './lib/regular_file.ts';
 
 export const MANIFEST = '.agents/mcp-requirements.json';
 export const SUPPORTED_VERSION = 1;
@@ -112,10 +115,19 @@ function isPyNumber(value: unknown): value is number | bigint | PyFloat {
  *
  * `root` resolves `guidance` references; it defaults to the manifest's
  * project root (the parent of its `.agents` directory). Throws ValueError
- * with every diagnostic when the file is unreadable or invalid.
+ * with every diagnostic when the file is unreadable or invalid. Anything but
+ * a regular file (or a link to one) is refused unread: opening a named pipe
+ * would block.
  */
 export function load(path: string, root?: string): Map<string, unknown> {
   const resolvedRoot = root ?? dirname(dirname(path));
+  const probe = probeRegularFile(path);
+  if (probe.state !== 'file') {
+    let problem = 'cannot be inspected';
+    if (probe.state === 'absent') problem = 'does not exist';
+    if (probe.state === 'unusual') problem = `is ${probe.description}`;
+    throw new ValueError(`${path} ${problem}; it was not read`);
+  }
   // `json.loads(path.read_text())`: readText mirrors read_text (UTF-8
   // with universal newlines, the BOM left in the text) and pyJsonLoads
   // mirrors json.loads — the `NaN`/`Infinity`/`-Infinity` constants and
@@ -436,7 +448,7 @@ function connectionDiagnostics(
       );
     } else if (typeof ref !== 'string' || !NAME.test(ref)) {
       problems.push(
-        `${where}.connection.command_ref ${pyRepr(ref)} must be a name` +
+        `${where}.connection.command_ref must be a name` +
           ' matching ^[A-Za-z][A-Za-z0-9_.-]*$ — the environment' +
           ' variable or machine-local setting holding the executable' +
           ' command, never the command, its path or a command line',
@@ -456,7 +468,7 @@ function urlDiagnostics(
     return;
   }
   if (!url.startsWith('https://')) {
-    problems.push(`${where}.connection.url ${pyRepr(url)} must be an https URL`);
+    problems.push(`${where}.connection.url must be an https URL`);
     return;
   }
   const rest = url.slice('https://'.length);
@@ -468,28 +480,28 @@ function urlDiagnostics(
   const port = colon ? authority.slice(colonIndex + 1) : '';
   if (authority.includes('[') || authority.includes(']')) {
     problems.push(
-      `${where}.connection.url ${pyRepr(url)} is not a valid URL; bracketed` +
+      `${where}.connection.url is not a valid URL; bracketed` +
         ' hosts are not supported — use a hostname or' +
         " 'local_config_ref'",
     );
   } else if (authority.includes('@')) {
     problems.push(
-      `${where}.connection.url ${pyRepr(url)} must not embed credentials; use` +
+      `${where}.connection.url must not embed credentials; use` +
         " 'credential_refs' to name the environment variable instead",
     );
   } else if (colon && port.includes(':')) {
     problems.push(
-      `${where}.connection.url ${pyRepr(url)} is not a valid URL; the host` +
+      `${where}.connection.url is not a valid URL; the host` +
         " takes at most one ':port' suffix",
     );
   } else if (colon && !PORT.test(port)) {
     problems.push(
-      `${where}.connection.url ${pyRepr(url)} is not a valid URL; the port` +
+      `${where}.connection.url is not a valid URL; the port` +
         ' must be numeric when present',
     );
   } else if (!HOSTNAME.test(host)) {
     problems.push(
-      `${where}.connection.url ${pyRepr(url)} is not a valid URL; the host` +
+      `${where}.connection.url is not a valid URL; the host` +
         ' must be a dot-separated ASCII hostname of letters, digits,' +
         ' hyphens and underscores — bracketed or internationalized' +
         ' hosts belong in the machine-local details a' +
@@ -497,7 +509,7 @@ function urlDiagnostics(
     );
   } else if (rest.includes('?') || rest.includes('#')) {
     problems.push(
-      `${where}.connection.url ${pyRepr(url)} must not carry a query string or` +
+      `${where}.connection.url must not carry a query string or` +
         ' fragment — parameterized endpoints belong to the machine-local' +
         " details a 'local_config_ref' points at",
     );
@@ -507,7 +519,7 @@ function urlDiagnostics(
       // the grammar above already fixed hostname and port semantics.
       urlsplitMayRaise(url);
     } catch {
-      problems.push(`${where}.connection.url ${pyRepr(url)} is not a valid URL`);
+      problems.push(`${where}.connection.url is not a valid URL`);
     }
   }
 }
@@ -548,7 +560,7 @@ function localConfigDiagnostics(
     MACHINE_PATH.test(ref)
   ) {
     problems.push(
-      `${where}.connection.local_config_ref ${pyRepr(ref)} must not be an` +
+      `${where}.connection.local_config_ref must not be an` +
         ' absolute or machine-specific path; describe where the details' +
         ' live instead — the path itself stays on the machine',
     );
@@ -614,19 +626,19 @@ function credentialRefsDiagnostics(
     );
     return;
   }
-  for (const ref of refs) {
-    envVarDiagnostics(problems, `${where}.credential_refs`, ref);
-  }
+  refs.forEach((ref, index) => {
+    envVarDiagnostics(problems, `${where}.credential_refs entry ${index}`, ref);
+  });
 }
 
 function envVarDiagnostics(
   problems: string[],
-  where: string,
+  subject: string,
   ref: unknown,
 ): void {
   if (typeof ref !== 'string' || !ENV_VAR.test(ref)) {
     problems.push(
-      `${where} entry ${pyRepr(ref)} must match ^[A-Z][A-Z0-9_]*$ — credential` +
+      `${subject} must match ^[A-Z][A-Z0-9_]*$ — credential` +
         ' names only, never values',
     );
   }

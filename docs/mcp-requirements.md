@@ -124,7 +124,9 @@ From a consumer root with the default submodule path, validate the file with:
 node --input-type=module -e "import { load } from './.agent-workflows/scripts/mcp_requirements.ts'; load('.agents/mcp-requirements.json')"
 ```
 
-Silence and exit 0 mean it is valid.
+Silence and exit 0 mean it is valid. Otherwise it exits non-zero and names the
+problem without printing a rejected URL, credential reference or machine-local
+pointer.
 
 ## Precedence and conflicts
 

@@ -33,7 +33,8 @@ redacted, and write it after they agree:
 Never write a secret value, a private endpoint or a machine path into it.
 
 Validate from the consumer root. Silence and exit 0 mean the manifest is
-valid:
+valid; otherwise it exits non-zero and names the problem without printing a
+rejected URL, credential reference or machine-local pointer:
 
 ```bash
 node --input-type=module -e "import { load } from './.agent-workflows/scripts/mcp_requirements.ts'; load('.agents/mcp-requirements.json')"

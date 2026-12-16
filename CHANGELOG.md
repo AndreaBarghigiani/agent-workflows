@@ -21,6 +21,10 @@ numbering restarts here.
 - The `mcp_configure` command and all its subcommands, including project and personal `add`, `check`, `plan`, `apply`, `discover`, `harnesses` and `adopt-manifest`, together with harness detection and the retired discovery, selections, migration and harness detection documents. The machine-local `mcp-selections.json` file is no longer read; the toolkit leaves it in place. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
 - The `setup_antigravity_mcp` command. Before adopting this change, remove that step from any T3 worktree creation action or script that runs it, or the action fails with an unknown command. `.agents/antigravity-mcp.json` is no longer read, existing `.agents/mcp_config.json` files are left as they are, and MCP registrations for worktrees are managed in T3. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
 
+### Fixed
+
+- The `.agents/mcp-requirements.json` validator no longer echoes a rejected URL, credential reference or machine-local pointer in its diagnostics, and refuses to read a file that is not a regular file instead of blocking on a named pipe. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+
 ## [0.5.0] - 2026-12-15
 
 Reliable Claude approvals, sturdier MCP setup and new update plan checks.

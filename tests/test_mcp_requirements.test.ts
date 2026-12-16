@@ -4,17 +4,20 @@
  * parity drivers additionally compare full diagnostic output byte-for-byte.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, test } from 'node:test';
+import { describe, test, type TestContext } from 'node:test';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { ValidateFunction } from 'ajv';
 import {
@@ -715,3 +718,291 @@ describe('SchemaAgreementTests', () => {
   });
 });
 
+
+// Values the diagnostics must never repeat: a token and a machine path.
+const SECRET = 'SENTINEL-SECRET-7f3a';
+const MACHINE = '/Users/sentinel-owner/private/mcp.toml';
+const SENTINELS = [SECRET, 'sentinel-owner'];
+
+const SECRET_CONNECTIONS: Record<string, Dict> = {
+  userinfo: {
+    type: 'remote', url: `https://user:${SECRET}@docs.example.test/mcp`,
+  },
+  query: {
+    type: 'remote', url: `https://docs.example.test/mcp?token=${SECRET}`,
+  },
+  credentialRef: {
+    type: 'remote', url: 'https://docs.example.test/mcp',
+    auth: { mechanism: 'api-key', credential_ref: SECRET },
+  },
+  localConfigRef: { type: 'remote', local_config_ref: MACHINE },
+  commandRef: { type: 'stdio', command_ref: `${MACHINE} --token ${SECRET}` },
+};
+
+function assertNoSentinel(text: string): void {
+  for (const sentinel of SENTINELS) {
+    assert.ok(!text.includes(sentinel), `${sentinel} echoed in ${text}`);
+  }
+}
+
+function scratch(t: TestContext): string {
+  const root = mkdtempSync(join(tmpdir(), 'mcp-req-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function makeFifo(path: string): void {
+  const result = spawnSync('mkfifo', [path], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+}
+
+function loadError(path: string, root: string): string {
+  try {
+    load(path, root);
+  } catch (error) {
+    assert.equal((error as Error).name, 'ValueError');
+    return (error as Error).message;
+  }
+  assert.fail(`load accepted ${path}`);
+}
+
+describe('RedactionTests', () => {
+  const where = 'services[0]';
+  const envRule =
+    'must match ^[A-Z][A-Z0-9_]*$ — credential names only, never values';
+  const connectionProblems = (connection: Dict): string[] =>
+    diagnostics(
+      validManifest({ services: [validService({ connection })] }),
+      ROOT,
+    );
+
+  test('test_url_diagnostics_never_echo_the_url', () => {
+    const embedded =
+      `${where}.connection.url must not embed credentials; use` +
+      " 'credential_refs' to name the environment variable instead";
+    const parameterized =
+      `${where}.connection.url must not carry a query string or` +
+      ' fragment — parameterized endpoints belong to the machine-local' +
+      " details a 'local_config_ref' points at";
+    const host = `${SECRET}.example.test`;
+    const invalid = `${where}.connection.url is not a valid URL; `;
+    const cases: [string, string][] = [
+      [`https://user:${SECRET}@docs.example.test/mcp`, embedded],
+      [`https://docs.example.test/mcp?token=${SECRET}`, parameterized],
+      [`https://docs.example.test/mcp#${SECRET}`, parameterized],
+      [`http://docs.example.test/mcp?token=${SECRET}`,
+        `${where}.connection.url must be an https URL`],
+      [`https://[${SECRET}]/mcp`,
+        `${invalid}bracketed hosts are not supported — use a hostname or` +
+          " 'local_config_ref'"],
+      [`https://${host}:1:2/mcp`,
+        `${invalid}the host takes at most one ':port' suffix`],
+      [`https://docs.example.test:${SECRET}/mcp`,
+        `${invalid}the port must be numeric when present`],
+      [`https://${SECRET} /mcp`,
+        `${invalid}the host must be a dot-separated ASCII hostname of` +
+          ' letters, digits, hyphens and underscores — bracketed or' +
+          ' internationalized hosts belong in the machine-local details a' +
+          " 'local_config_ref' points at"],
+    ];
+    for (const [url, expected] of cases) {
+      assert.deepEqual(connectionProblems({ type: 'remote', url }), [expected]);
+      assertNoSentinel(expected);
+    }
+  });
+
+  test('test_credential_refs_entries_are_named_by_index', () => {
+    const found = diagnostics(
+      validManifest({
+        services: [validService({ credential_refs: ['API_KEY', SECRET] })],
+      }),
+      ROOT,
+    );
+    assert.deepEqual(found, [`${where}.credential_refs entry 1 ${envRule}`]);
+  });
+
+  test('test_credential_ref_is_not_echoed', () => {
+    assert.deepEqual(connectionProblems(SECRET_CONNECTIONS.credentialRef), [
+      `${where}.connection.auth.credential_ref ${envRule}`,
+    ]);
+  });
+
+  test('test_local_config_ref_is_not_echoed', () => {
+    assert.deepEqual(connectionProblems(SECRET_CONNECTIONS.localConfigRef), [
+      `${where}.connection.local_config_ref must not be an absolute or` +
+        ' machine-specific path; describe where the details live instead —' +
+        ' the path itself stays on the machine',
+    ]);
+  });
+
+  test('test_command_ref_is_not_echoed', () => {
+    assert.deepEqual(connectionProblems(SECRET_CONNECTIONS.commandRef), [
+      `${where}.connection.command_ref must be a name matching` +
+        ' ^[A-Za-z][A-Za-z0-9_.-]*$ — the environment variable or' +
+        ' machine-local setting holding the executable command, never the' +
+        ' command, its path or a command line',
+    ]);
+  });
+});
+
+describe('LoadFileTypeTests', () => {
+  const rejects = (path: string, root: string, problem: string) => {
+    const started = Date.now();
+    assert.equal(loadError(path, root), `${path} ${problem}; it was not read`);
+    assert.ok(Date.now() - started < 5000);
+  };
+
+  test('test_absent_path_is_named', (t) => {
+    const root = scratch(t);
+    rejects(join(root, 'manifest.json'), root, 'does not exist');
+  });
+
+  test('test_directory_is_not_read', (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    mkdirSync(path);
+    rejects(path, root, 'is a directory');
+  });
+
+  test('test_broken_symbolic_link_is_not_read', {
+    skip: process.platform === 'win32',
+  }, (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    symlinkSync(join(root, 'nowhere.json'), path);
+    rejects(path, root, 'is a broken symbolic link');
+  });
+
+  test('test_named_pipe_is_not_read', {
+    skip: process.platform === 'win32',
+  }, (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    makeFifo(path);
+    rejects(path, root, 'is a named pipe');
+  });
+
+  test('test_symbolic_link_to_a_manifest_is_still_read', {
+    skip: process.platform === 'win32',
+  }, (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    symlinkSync(join(FIXTURES, 'public-remote.json'), path);
+    assert.equal(load(path, ROOT).get('version'), 1n);
+  });
+
+  test('test_malformed_json_does_not_echo_the_document', (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    for (const text of [
+      `{"token": "${SECRET}" oops}`,
+      `${SECRET}`,
+      `{"${SECRET}": "\\q"}`,
+    ]) {
+      writeFileSync(path, text);
+      const message = loadError(path, root);
+      assert.match(message, /^Unreadable /);
+      assertNoSentinel(message);
+    }
+  });
+});
+
+// The exact command the skill and the contract document give consumers.
+const CONSUMER_COMMAND =
+  'node --input-type=module -e "import { load } from' +
+  " './.agent-workflows/scripts/mcp_requirements.ts';" +
+  " load('.agents/mcp-requirements.json')\"";
+
+describe('DocumentedConsumerInvocationTests', {
+  skip: process.platform === 'win32',
+}, () => {
+  const consumer = (t: TestContext): string => {
+    const root = scratch(t);
+    symlinkSync(ROOT, join(root, '.agent-workflows'));
+    mkdirSync(join(root, '.agents'));
+    writeFileSync(join(root, 'AGENTS.md'), '# Consumer\n');
+    return root;
+  };
+  const run = (root: string) =>
+    spawnSync('sh', ['-c', CONSUMER_COMMAND], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 20000,
+      env: {
+        ...process.env,
+        PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
+      },
+    });
+  const write = (root: string, manifest: Dict) =>
+    writeFileSync(join(root, MANIFEST), JSON.stringify(manifest));
+  const service = (overrides: Dict = {}) =>
+    validService({ guidance: ['AGENTS.md'], ...overrides });
+  const failure = (root: string): string => {
+    const result = run(root);
+    assert.equal(result.status, 1, result.stderr);
+    return result.stderr;
+  };
+
+  test('test_skill_and_contract_document_this_command', () => {
+    for (const path of [
+      '.agents/skills/configure-mcp/SKILL.md',
+      'docs/mcp-requirements.md',
+    ]) {
+      const text = readFileSync(join(ROOT, path), 'utf8');
+      assert.ok(text.includes(CONSUMER_COMMAND), path);
+    }
+  });
+
+  test('test_valid_manifest_is_silent', (t) => {
+    const root = consumer(t);
+    write(root, validManifest({ services: [service()] }));
+    const result = run(root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, '');
+  });
+
+  test('test_unsupported_version_fails_and_names_it', (t) => {
+    const root = consumer(t);
+    write(root, validManifest({ version: 99, services: [service()] }));
+    assert.match(failure(root), /unsupported 'version' 99/);
+  });
+
+  test('test_named_pipe_fails_instead_of_blocking', (t) => {
+    const root = consumer(t);
+    makeFifo(join(root, MANIFEST));
+    const result = run(root);
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /named pipe/);
+  });
+
+  test('test_directory_fails_and_names_it', (t) => {
+    const root = consumer(t);
+    mkdirSync(join(root, MANIFEST));
+    assert.match(failure(root), /directory/);
+  });
+
+  test('test_absent_manifest_fails_and_names_it', (t) => {
+    assert.match(failure(consumer(t)), /does not exist/);
+  });
+
+  test('test_rejected_secrets_reach_neither_stream', (t) => {
+    const root = consumer(t);
+    const connections = Object.values(SECRET_CONNECTIONS);
+    write(root, validManifest({
+      services: [
+        ...connections.map((connection, index) =>
+          service({ id: `service-${index}`, connection })),
+        service({ id: 'refs', credential_refs: [SECRET] }),
+      ],
+    }));
+    const result = run(root);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /must not embed credentials/);
+    assert.match(result.stderr, /credential_refs entry 0/);
+    assertNoSentinel(result.stdout);
+    assertNoSentinel(result.stderr);
+  });
+});

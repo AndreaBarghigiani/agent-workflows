@@ -125,6 +125,13 @@ objects and strings, `.get()` on non-dicts, missing-key errors and
 observable behaviour matches, including error classes in the structured
 parity output.
 
+Since the
+[#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104) review,
+`load()` refuses files that are not regular files, and diagnostics for the
+value-like fields (`url`, `credential_ref`, `credential_refs`,
+`local_config_ref`, `command_ref`) no longer echo the rejected value. Both are
+deliberate departures from the removed Python original.
+
 Because `mcp_requirements.py` has no command-line interface, green parity
 for this slice is proven by a test-only driver, not a product feature:
 `tests/parity/mcp-requirements-cases.json`
