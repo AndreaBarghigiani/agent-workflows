@@ -108,7 +108,7 @@ Parity contract: smol-toml must accept every TOML document Python 3.12
 `tomllib` accepts and reject everything it rejects. `node --test` runs
 `tests/test_toml_parity.test.ts`,
 which parses every committed TOML file — `.codex/agents/*.toml`, the docs
-examples, the mcp-configure fixtures — plus the explicit reject fixtures
+examples, the client fixtures of that time — plus the explicit reject fixtures
 in [`tests/fixtures/toml/`](../tests/fixtures/toml/) (duplicate keys,
 duplicate tables, invalid dates/escapes, missing values, unclosed
 tables/arrays) with both parsers and compares verdicts and normalized
@@ -187,10 +187,11 @@ node scripts/validate.ts
 project-scope client connection artifacts (`.mcp.json`,
 `.codex/config.toml`, `opencode.json`), the generated-ownership record
 (`.agents/memory/connections.json`), git tracked/ignored state, and
-check-only validation. The module also carries the private subset of
-`mcp_configure` it calls — client inspection (`inspect_client`) and URL
-equivalence (`equivalent_url`) — the full `mcp_configure` port is issue
-#116, and `setup_memory`/`setup_memory_connections` orchestration is
+check-only validation. The module also carries the client inspection
+(`inspect_client`) and URL equivalence (`equivalent_url`) its
+consumer-owned alignment check needs; since [#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104)
+removed the native MCP engine, that code lives only here until #105 deletes
+the module. `setup_memory`/`setup_memory_connections` orchestration is
 issue #114.
 
 Additions to `scripts/lib/`:
@@ -349,8 +350,7 @@ Approved Python↔TypeScript divergences:
    is otherwise unchanged.
 5. TOML datetime precision. Parsed datetimes may be truncated to
    milliseconds (`1979-05-27T07:32:00.123456Z` may become `.123`).
-   Accept/reject behavior stays exact. This covers `tomlLoads` as well
-   as `mcp_configure`.
+   Accept/reject behavior stays exact. This covers `tomlLoads`.
 
 Items 4 and 5 are the only further exceptions; everything else must
 match. The mcp_requirements harness compares
@@ -366,6 +366,8 @@ parsers reject stay out of the drivers.
 `tests/test_mcp_requirements.test.ts` mirrors
 `tests/test_mcp_requirements.py`
 test-for-test under `node:test`; each test keeps its Python method name.
+[#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104)
+later removed the readiness evaluator and its `ReadinessTests`.
 `test_schema_invalid_implies_python_invalid` becomes
 `test_schema_invalid_implies_typescript_invalid`, and one additional
 `test_applies` under `ReadinessTests` covers `applies()` decisions the
@@ -378,7 +380,7 @@ against both `re` and `RegExp` through the configured Python.
 |---|---|---|---|
 | `ManifestTests` | `ManifestTests` | 6 | 6 |
 | `DiagnosticTests` | `DiagnosticTests` | 7 | 7 |
-| `ReadinessTests` | `ReadinessTests` | 6 | 7 (adds `test_applies`) |
+| `ReadinessTests` | removed by #104 | 6 | 0 |
 | `SchemaAgreementTests` | `SchemaAgreementTests` | 5 | 5 |
 | `EcmaRegexParityTests` | `EcmaRegexParityTests` | 1 | 1 |
 
@@ -390,7 +392,7 @@ dumps, non-ASCII included),
 `test_git.test.ts` (status/stdout/stderr).
 Recorded before the Python removal: modules not yet ported at that
 point (`memory_readiness`,
-`mcp_configure`, `validate`, `deliver`, `check_agent_frontmatter`,
+the MCP configuration module, `validate`, `deliver`, `check_agent_frontmatter`,
 `check_versions`) kept their Python tests, and the Python suite ran
 **446 tests** (observed with `python -m unittest discover -s tests` on
 3.12; the issue's "401 tests" figure was stale). The TypeScript cutover
@@ -944,97 +946,10 @@ needed), `connections-check-not-configured`,
 
 ## MCP configure module (issue #116)
 
-[`scripts/mcp_configure.ts`](../scripts/mcp_configure.ts) ports
-`scripts/mcp_configure.py`: client
-inspection for Claude, Codex and OpenCode, service classification, the
-`check`/`plan`/`apply` CLI, plan digests and stale-plan refusal,
-line-level TOML span editing, and the redaction allowlists. The module
-stays pure and offline: no subprocess, socket or environment read —
-machine data arrives only through the `machine` descriptor.
-
-Byte contracts called out in the issue:
-
-- Report, plan and apply output go through the `jsonDumps`
-  (`json.dumps(value, indent=2)`, insertion order) exported from
-  [`memory_connections.ts`](../scripts/memory_connections.ts), plus the
-  trailing newline the CLI adds. `pyJson` sorts keys and is never used
-  for these documents.
-- `plan["files"]` iterates a Python `set` of destination paths, so its
-  key order is hash-dependent: CPython emits
-  `.claude/settings.local.json` before `.mcp.json` for the Claude
-  add/approval action set under `PYTHONHASHSEED=0`, and the port
-  reproduces that seeded order. Parity cases pin `PYTHONHASHSEED=0`
-  through `env` so the emitted plan is deterministic.
-- Plan validation accepts `"version": 1` through `pyEq` because Python
-  `1 == 1` and `json.loads` may hand back the same document smol-toml's
-  JSON path typed as `bigint`; a strict `=== 1` refused plans Python
-  accepted.
-- TOML writes re-emit only the touched `[mcp_servers.<name>]` table
-  spans; comments and unrelated tables survive byte-for-byte (asserted
-  by `test_round_trip_per_client_and_unrelated_preserved`).
-- The CLI mirrors argparse exactly: usage and help bytes, `invalid
-  choice`, `the following arguments are required`, ambiguous-option and
-  unrecognized-argument diagnostics, `--` handling, and exit status 2.
-  Program naming stays `mcp_configure.py` in every diagnostic, matching
-  `prog`.
-
-Two owner decisions relax exact matching in this slice; both are
-recorded in the allowed-differences list. Plan-byte parity is the
-seed-0 order: the parity harness stays pinned to `PYTHONHASHSEED=0`
-and no other seed's order is reproduced (allowed difference 4). TOML
-datetime fractional seconds may be milliseconds — parsed values can
-lose sub-millisecond digits while accept/reject stays exact (allowed
-difference 5).
-
-Import cycle, matching the Python shape: `mcp_configure.ts` statically
-imports `atomic`, `parse_jsonc`, `tomlLoads` and `jsonDumps` from
-`memory_connections.ts` (the last two were private and are now
-exported); `memory_connections.ts` calls `inspectClient` and
-`equivalentUrl` through `createRequire(import.meta.url)` inside
-`memoryAlignment`, mirroring `memory_connections.py`'s function-level
-`import mcp_configure`. `createRequire` keeps `planConnectionFiles`
-synchronous — its public signature and results are unchanged, and the
-private inspection subset was deleted in favour of the full module.
-
-### Test mapping: mcp-configure
-
-[`tests/test_mcp_configure.test.ts`](../tests/test_mcp_configure.test.ts)
-mirrors `tests/test_mcp_configure.py`
-test-for-test under `node:test`, keeping the Python method names and
-grouping them in the same class order as file sections. All
-69 Python methods have counterparts; none needed a recorded exception.
-
-| Python test class | File section | Python tests | TS tests |
-|---|---|---|---|
-| `InspectionTests` | `InspectionTests` | 7 | 10 (adds `test_codex_toml_date_env_is_not_a_table`, `test_codex_toml_date_entry_is_not_a_table`, `test_codex_toml_date_http_headers_is_not_a_table`) |
-| `ClassificationTests` | `ClassificationTests` | 6 | 6 |
-| `MappingTests` | `MappingTests` | 4 | 4 |
-| `ManifestTests` | `ManifestTests` | 2 | 2 |
-| `RedactionTests` | `RedactionTests` | 2 | 2 |
-| `PlanTests` | `PlanTests` | 9 | 9 |
-| `ApplyTests` | `ApplyTests` | 16 | 18 (adds `test_apply_preserves_unrelated_toml_dates`, `test_toml_dates_compare_by_kind_and_value`) |
-| `CliTests` | `CliTests` | 7 | 7 |
-| `ReviewFindingTests` | `ReviewFindingTests` | 16 | 16 |
-
-### Parity cases: mcp-configure
-
-`check` runs on every mcp-configure fixture —
-`mcp-configure-check-project`, `-no-manifest`, `-broad-grant`,
-`-check-apply-project`, `-check-apply-bare`. `mcp-configure-plan`
-emits the plan on stdout so `runCase`'s `<consumer>` path
-normalization applies (the plan embeds the absolute `--root`, the one
-legitimate cross-copy difference), proving byte-identical plan bytes
-under the pinned seed. The cross-apply pair —
-`mcp-configure-apply-python-plan` and
-`mcp-configure-apply-typescript-plan` — writes a confirmed plan with
-one runtime in `prepare` and compares `apply` on both sides, proving
-plan-file compatibility in both directions.
-`mcp-configure-apply-no-confirm` and `-apply-unconfirmed-plan` cover
-the refusal paths; `mcp-configure-usage-invalid-command` and
-`-usage-unknown-client` cover argparse diagnostics (exit 2). The apply
-cases ignore `plan.json` in the tree comparison because the refreshed
-plan still embeds the absolute root; every other written byte is
-compared.
+Removed by [#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104), with its tests and parity
+cases: `configure-mcp` is now T3-first and no toolkit command parses or
+writes client configuration. The client inspection that
+`memory_connections.ts` needs moved into that module (see above).
 
 ## T3 readiness and bootstrap (issue #117)
 

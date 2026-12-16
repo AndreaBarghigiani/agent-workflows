@@ -171,14 +171,12 @@ Configure or verify local Basic Memory routing after workflow installation, or i
 
 ### `configure-mcp`
 
-Check which MCP services a project declares in `.agents/mcp-requirements.json` and how the Claude, Codex, OpenCode, opt-in Antigravity and agent-led T3 Code configuration covers them on this machine — and, only after explicit owner confirmation of a reviewed redacted plan, apply or hand off the bounded edits that align the selected services. The check path is the default and writes nothing; with the read-only discovery inventory it also reports undeclared checkout registrations while leaving broad user-scope registrations personal. A missing manifest may be created only through per-entry owner confirmation of an exact JSON diff; declined choices and personal services live in the versioned machine-local [MCP selections file](docs/mcp-selections.md), never in a checkout. Separately, `mcp_configure add` lets the owner add any remote or stdio MCP server to either the project manifest or machine-local personal selections through the same preview-and-confirm digest boundary; `add` writes no native client configuration and hands off to the normal `check`/`plan`/`apply` approval path. The setup path reuses matching registrations under their existing names, refuses conflicts without a recorded resolution, re-verifies every destination before writing, keeps agent-led writes inside the checkout (`.mcp.json` rather than Claude's home-scoped `local` config), keeps private `local_config_ref` endpoints and path-bearing `command_ref` commands as plan placeholders resolved only at apply time into repository `.gitignore`-ignored files when inside Git, and never copies credential values. OpenCode inspection covers `opencode.json`, `opencode.jsonc` and both `.opencode/` project files; automated writes stay in `opencode.json`, while projects using only an alternate OpenCode file receive manual paste instructions instead of a competing file. T3 Code actions remain agent-led through reviewed T3 tools, with offline recovery verification and no direct settings writes. Unlike `setup-basic-memory`, which drives Basic Memory's profile-driven routing flow, `configure-mcp` covers the general service set declared by the [MCP requirements manifest](docs/mcp-requirements.md).
+Declare the MCP services a project's workflows need in `.agents/mcp-requirements.json` and align them with T3 Code registrations. The skill reads the declaration and T3's registrations, presents a redacted summary of what is missing or changed, and writes through T3's own tools only after explicit owner confirmation: project scope by default, the all-projects scope only with a warning. Outside T3 it follows the client's own CLI. No toolkit script writes or parses client configuration, and registered, signed in and verified are reported separately. Unlike `setup-basic-memory`, which drives Basic Memory's profile-driven routing flow, `configure-mcp` covers the general service set declared by the [MCP requirements manifest](docs/mcp-requirements.md).
 
 **Example request:**
-> "Check this project's MCP requirements and align the selected services with Claude, Codex and OpenCode on this machine."
+> “Check this project's MCP requirements and register what is missing in T3 Code.”
 
-Select Antigravity explicitly with `--clients antigravity` to inspect its native project configuration in `.agents/mcp_config.json`.
-
-[Read the skill](.agents/skills/configure-mcp/SKILL.md). Migration and onboarding — including tracked client files becoming consumer-owned, deselection and rollback, and two-machine setup — is covered by [docs/mcp-configure-migration.md](docs/mcp-configure-migration.md).
+[Read the skill](.agents/skills/configure-mcp/SKILL.md).
 
 ### `update-agent-workflows`
 
@@ -359,11 +357,7 @@ change the library pin or selected installation. See the [worktree setup
 guide](docs/t3-checkout-readiness.md) for explicit consumer configuration,
 read-only checks and manual action import. Declining requires no T3 connection.
 
-Projects can opt in to recreating selected no-auth remote MCP registrations in
-fresh Antigravity worktrees. Track the selection in `.agents/antigravity-mcp.json`
-and add `setup_antigravity_mcp` to the existing worktree creation action. The
-helper creates the native `.agents/mcp_config.json` when absent and preserves
-existing configurations. See [Antigravity MCP worktree setup](docs/t3-checkout-readiness.md#recreate-an-antigravity-mcp-registration).
+MCP registrations for T3 worktrees live in T3 Code and are managed with the [`configure-mcp`](.agents/skills/configure-mcp/SKILL.md) skill.
 
 For memory configuration, ask: “Read `.agent-workflows/.agents/skills/setup-basic-memory/SKILL.md` and configure Basic Memory in this checkout.” This works before the skill is linked. Verify actual skill discovery and native MCP access in each client; a setup check only verifies local artifacts. If the memory option is declined, no memory helper or MCP check is needed.
 
@@ -467,8 +461,7 @@ service. Routine updates do not create or change schema notes. Avoid automatic
 | --- | --- | --- |
 | `.agent-workflows` | Reviewed library pin. | Track the gitlink to share the revision; the update's scoped commit records it. |
 | `.agents/delivery-profiles.json` | Optional consumer-owned delivery model profiles; created empty only on explicit opt-in. | User chooses what to track or ignore; preserved byte-for-byte by install and update. |
-| `.agents/mcp-requirements.json` | Optional consumer-owned [MCP service requirements](docs/mcp-requirements.md); consumer-authored. `configure-mcp` may create or append to a manifest only through confirmed `adopt-manifest` or `add` exact diffs; install and update never create or populate it. | User chooses what to track or ignore; preserved byte-for-byte by install and update. |
-| `$XDG_CONFIG_HOME/agent-workflows/mcp-selections.json` | Machine-local [MCP selections](docs/mcp-selections.md) for declined registrations and personal services (with legacy v3 catalog compatibility). | Owner-confirmed machine state outside every checkout; never committed. |
+| `.agents/mcp-requirements.json` | Optional consumer-owned [MCP service requirements](docs/mcp-requirements.md); written by hand, or by an agent after owner review; install and update never create or populate it. | User chooses what to track or ignore; preserved byte-for-byte by install and update. |
 | `.agents/skills/`, `.codex/agents/` | Selected links and optional profiles. | User chooses what to track or ignore; preserve overrides. |
 | `.agents/memory/config.toml` | Project routing and native client server name. | Ignored by default; user may choose to share. |
 | `.agents/memory/config.md` | Local memory instructions. | Same memory-directory choice. |

@@ -21,8 +21,7 @@ authorized procedure in the
   that a registration maps to the memory service (the routing's
   `mcp_server` name or an endpoint-equivalent name) and structurally
   satisfies it, and reports a targeted alignment instruction when it does
-  not. Generation stays blocked for tracked files. See
-  [configure-mcp migration and onboarding](../mcp-configure-migration.md).
+  not. Generation stays blocked for tracked files.
 - **One machine-local profile, outside every checkout.** Each machine keeps a
   single profile at
   `$XDG_CONFIG_HOME/agent-workflows/memory-connection.toml`

@@ -1,6 +1,6 @@
 ---
 name: inventory-delivery-capabilities
-description: List the providers, launchable models, and supported options visible to the current harness session, plus read-only model lists from harness CLIs installed on this machine. Use when comparing available delivery models or preparing to edit delivery profiles; read-only and does not change subscriptions or files.
+description: List the providers, launchable models, and supported options visible to the current harness session. Use when comparing available delivery models or preparing to edit delivery profiles; read-only and does not change subscriptions or files.
 ---
 
 # Inventory delivery capabilities
@@ -37,72 +37,23 @@ with evidence from the provider, such as its documentation or an error that
 names the withdrawal. If its provider is not listed or is disabled, report that
 instead. Do not substitute a nearby model.
 
-## Read the machine-local harness report
-
-From a consumer checkout:
-
-```bash
-node .agent-workflows/bin/agent-workflows.ts mcp_configure harnesses --root . --format json
-```
-
-For a library checkout or custom submodule path, see [dispatcher
-paths](../../../README.md#dispatcher-paths).
-
-Check `kind: "harness-detection"` and `version: 1`; the fields are described in
-[harness detection](../../../docs/harness-detection.md). If the command is
-missing from an older pin, fails, or prints another shape, say that the
-machine-local part is unavailable and continue with the rest. Do not probe
-paths to replace it.
-
-Read each harness's `presence`:
-
-- `detected` with an executable probe `found: true`: the CLI is installed here.
-  Run only a listing command that
-  [the command map](references/capability-inventory.md#model-listing-commands)
-  allows.
-- `detected` without an executable: run nothing and do not search for one. The
-  report lists every probed location, so count only entries with
-  `exists: true`, and for Devin ignore files owned by another harness. With
-  such a `config_locations.user` entry, say "configuration found on this
-  machine, CLI not found on `PATH`". With only `config_locations.project`
-  entries, say "project configuration only; not evidence that the harness is
-  installed here".
-- `absent`: run nothing.
-- `unknown-inspection`: this is not installation evidence. Run nothing and
-  report it as not checked.
-
-Never run a command that signs in, starts a session, sends a prompt or changes
-settings. If a listing fails or asks for sign-in, record it as not checked and
-continue.
-
 ## Present the inventory
 
-Use three sections:
+Use two sections:
 
 1. **Session-launchable providers** — a table per provider with the exact
    provider ID, exact model IDs, child-task availability, and supported option
    names and values. An instance with a disabling constraint is not launchable,
-   even when it lists models: put it in section 3 as "listed but disabled".
+   even when it lists models: put it in section 2 as "listed but disabled".
    Child-task availability matters for the optional `orchestrator` role, since
    `deliver-milestone` launches per-issue coordinators with it; mark choices
    the harness cannot delegate to as unusable for that role.
-2. **Found on this machine** — the report command, the project root and the
-   platform it inspected, and a statement that it describes **this machine
-   only**, even when the session can launch work elsewhere. Then each detected
-   harness with its evidence from the section above, the listing command used
-   and the models it returned. Only when its CLI was found and no session
-   surface names it, say **"installed here, not visible to this session"**. If
-   the session has no capability surface, say that visibility could not be
-   checked. One matching ID, driver or display name is enough; say visibility
-   is unresolved only when they name different harnesses.
-3. **Not checked or partial** — an unavailable report, `unknown-inspection`
-   entries, harnesses with no confirmed listing command, failed listings,
-   disabled instances, and for each provider the number of omitted models still
-   not covered.
+2. **Not checked or partial** — disabled instances, and for each provider the
+   number of omitted models still not covered. State that harness CLIs on this
+   machine and their model lists are not inventoried.
 
 A session list does not establish billing, entitlements outside that client or
-future availability. A CLI's list describes that CLI's own account; it does not
-mean this session can launch those models.
+future availability.
 
 When useful, give copy-ready JSON fragments for launchable choices: valid JSON,
 no comments, guessed values or catalog dumps. The owner decides what to keep.

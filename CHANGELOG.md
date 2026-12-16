@@ -9,6 +9,18 @@ numbering restarts here.
 
 ## [Unreleased]
 
+### Changed
+
+- `configure-mcp` is now a short T3-first workflow. It reads `.agents/mcp-requirements.json`, compares it with the servers registered in T3 Code and writes through T3's own tools only after explicit owner confirmation, at project scope unless the owner also confirms the all-projects scope. Outside T3 it follows the client's own CLI, such as `claude mcp add` or `codex mcp add`. It no longer parses or writes client configuration, discovers registrations or adopts them into the manifest. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+- `update plan` no longer reports MCP findings, and its JSON document loses the `mcp` key. Git findings are unchanged. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+- `install` and `update plan` no longer print the Antigravity setup notice. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+- `inventory-delivery-capabilities` no longer reads a machine-local harness report or lists models from installed harness CLIs. It reports what the session can launch. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+
+### Removed
+
+- The `mcp_configure` command and all its subcommands, including project and personal `add`, `check`, `plan`, `apply`, `discover`, `harnesses` and `adopt-manifest`, together with harness detection and the retired discovery, selections, migration and harness detection documents. The machine-local `mcp-selections.json` file is no longer read; the toolkit leaves it in place. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+- The `setup_antigravity_mcp` command. Before adopting this change, remove that step from any T3 worktree creation action or script that runs it, or the action fails with an unknown command. `.agents/antigravity-mcp.json` is no longer read, existing `.agents/mcp_config.json` files are left as they are, and MCP registrations for worktrees are managed in T3. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+
 ## [0.5.0] - 2026-12-15
 
 Reliable Claude approvals, sturdier MCP setup and new update plan checks.
@@ -45,7 +57,7 @@ MCP discovery, portable configuration and supervised Gemini delivery.
 
 ### Added
 
-- Use `mcp_configure harnesses` to identify installed MCP clients and their configuration locations without changing them. See [harness detection](docs/harness-detection.md) and [PR #26](https://github.com/AndreaBarghigiani/agent-workflows/pull/26).
+- Use `mcp_configure harnesses` to identify installed MCP clients and their configuration locations without changing them. See harness detection and [PR #26](https://github.com/AndreaBarghigiani/agent-workflows/pull/26).
 - Inventory existing MCP registrations, compare them with project requirements and adopt reviewed shared endpoints into a portable manifest. Keep personal selections local to the machine, choose from the service catalog and preview T3 changes offline before approving them. See [PR #36](https://github.com/AndreaBarghigiani/agent-workflows/pull/36).
 
 ### Fixed
@@ -79,7 +91,7 @@ This version was prepared but never tagged or published. Its fix ships in 0.3.0.
 
 ### Fixed
 
-- Fresh T3 worktrees can recreate selected no-auth Antigravity MCP registrations when a project opts in. Install and update planning report missing registration files, and setup preserves existing MCP configurations. See the [worktree setup guide](docs/t3-checkout-readiness.md#recreate-an-antigravity-mcp-registration) and [PR #7](https://github.com/AndreaBarghigiani/agent-workflows/pull/7).
+- Fresh T3 worktrees can recreate selected no-auth Antigravity MCP registrations when a project opts in. Install and update planning report missing registration files, and setup preserves existing MCP configurations. See the worktree setup guide and [PR #7](https://github.com/AndreaBarghigiani/agent-workflows/pull/7).
 
 ## [0.2.0] - 2026-11-26
 
