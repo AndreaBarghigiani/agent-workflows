@@ -28,10 +28,6 @@ function isFile(path: string): boolean {
   }
 }
 
-const CONSUMER_COMMAND_DOCS = new Set([
-  'docs/harness-detection.md',
-  'docs/mcp-discovery.md',
-]);
 const LIBRARY_DISPATCHER =
   /(^|[\s`"'(])(?:\.\/)?bin\/agent-workflows\.ts\b/;
 const DIRECT_SCRIPT =
@@ -187,7 +183,7 @@ function run(): number {
     const content = readText(file);
     const skillFile =
       parts.length > 3 && parts[0] === '.agents' && parts[1] === 'skills';
-    if (skillFile || CONSUMER_COMMAND_DOCS.has(relativePath)) {
+    if (skillFile) {
       checkConsumerCommandPaths(relativePath, content);
     }
     for (const match of content.matchAll(/\]\(([^)]+)\)/g)) {

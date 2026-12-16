@@ -23,9 +23,9 @@ import {
   shadowReport,
 } from '../scripts/memory_connections.ts';
 import { claudeProjectRecordRoot } from '../scripts/lib/claude_worktree.ts';
-import { discoverMcpRegistrations } from '../scripts/mcp_discover.ts';
 
 const ENDPOINT = 'https://memory.example.test/mcp';
+const OTHER_ENDPOINT = 'https://other.example.test/mcp';
 const SERVER = 'basic_memory';
 const LOCAL_SETTINGS = '.claude/settings.local.json';
 
@@ -34,9 +34,6 @@ interface WorktreeFixture {
   main: string;
   linked: string;
   home: string;
-  xdg: string;
-  bin: string;
-  env: Record<string, string>;
 }
 
 function writeText(path: string, content: string): void {
@@ -88,21 +85,9 @@ function baseFixture(t: TestContext, name: string) {
   clearClaudeEnv(t);
   const temp = realpathSync(mkdtempSync(join(tmpdir(), name)));
   const home = join(temp, 'home');
-  const xdg = join(temp, 'xdg');
-  const bin = join(temp, 'bin');
-  for (const directory of [home, xdg, bin]) {
-    mkdirSync(directory, { recursive: true });
-  }
-  writeText(join(bin, 'claude'), '#!/bin/sh\nexit 0\n');
-  chmodSync(join(bin, 'claude'), 0o755);
+  mkdirSync(home, { recursive: true });
   t.after(() => rmSync(temp, { recursive: true, force: true }));
-  return {
-    temp,
-    home,
-    xdg,
-    bin,
-    env: { HOME: home, XDG_CONFIG_HOME: xdg, PATH: bin },
-  };
+  return { temp, home };
 }
 
 function worktreeFixture(t: TestContext): WorktreeFixture {
@@ -122,26 +107,29 @@ function localEntry(url = ENDPOINT): Record<string, unknown> {
   return { type: 'http', url };
 }
 
-function discover(
-  root: string,
-  fixture: { home: string; env: Record<string, string> },
-) {
-  return discoverMcpRegistrations({
+/** Connection check results for a checkout with no project entry yet. */
+function shadowFailures(root: string, home: string): string[] {
+  const [failures] = shadowReport(
     root,
-    home: fixture.home,
-    env: fixture.env,
-  });
+    ['claude'],
+    SERVER,
+    { endpoint: ENDPOINT, bearer_token_env: 'BASIC_MEMORY_API_TOKEN' },
+    [{
+      client: 'claude',
+      path: '',
+      state: 'missing',
+      content: null,
+      entry: {},
+      registration: SERVER,
+    }],
+    home,
+  );
+  return failures;
 }
 
-function hasCheckoutLocal(
-  report: ReturnType<typeof discover>,
-  name = SERVER,
-): boolean {
-  return report.registrations.some(
-    (entry) =>
-      entry.client === 'claude' &&
-      entry.scope === 'checkout-local' &&
-      entry.name === name,
+function hasCheckoutLocal(root: string, home: string): boolean {
+  return shadowFailures(root, home).some((failure) =>
+    failure.includes('local-scope entry `basic_memory`'),
   );
 }
 
@@ -166,7 +154,7 @@ test('a Claude record stored only under the worktree path is ignored', (t) => {
   writeClaudeJson(f.home, {
     [f.linked]: {
       hasTrustDialogAccepted: true,
-      mcpServers: { [SERVER]: localEntry() },
+      mcpServers: { [SERVER]: localEntry(OTHER_ENDPOINT) },
       disabledMcpServers: [SERVER],
       enabledMcpjsonServers: [SERVER],
     },
@@ -174,38 +162,18 @@ test('a Claude record stored only under the worktree path is ignored', (t) => {
 
   assert.equal(claudeEntryState(f.linked, SERVER, f.home, false), 'approved');
   assert.equal(claudeEntryState(f.linked, SERVER, f.home, true), 'pending');
-  assert.equal(hasCheckoutLocal(discover(f.linked, f)), false);
+  assert.equal(hasCheckoutLocal(f.linked, f.home), false);
 });
 
-test('Claude local entries under the main checkout are discovered and checked', (t) => {
+test('Claude local entries under the main checkout are checked', (t) => {
   const f = worktreeFixture(t);
   writeClaudeJson(f.home, {
     [f.main]: {
-      mcpServers: {
-        [SERVER]: localEntry('https://other.example.test/mcp'),
-      },
+      mcpServers: { [SERVER]: localEntry(OTHER_ENDPOINT) },
     },
   });
 
-  const report = discover(f.linked, f);
-  assert.equal(hasCheckoutLocal(report), true);
-  assert.ok(!JSON.stringify(report).includes(f.main), 'main path leaked');
-  assert.ok(!JSON.stringify(report).includes(f.linked), 'worktree path leaked');
-  const [failures] = shadowReport(
-    f.linked,
-    ['claude'],
-    SERVER,
-    { endpoint: ENDPOINT, bearer_token_env: 'BASIC_MEMORY_API_TOKEN' },
-    [{
-      client: 'claude',
-      path: '',
-      state: 'missing',
-      content: null,
-      entry: {},
-      registration: SERVER,
-    }],
-    f.home,
-  );
+  const failures = shadowFailures(f.linked, f.home);
   assert.ok(
     failures.some((failure) =>
       failure.includes('local-scope entry `basic_memory`'),
@@ -320,16 +288,16 @@ test('Claude record keys cover ordinary, linked, submodule and bare layouts', (t
   const ordinary = join(ordinaryFixture.temp, 'ordinary');
   initRepo(ordinary);
   writeClaudeJson(ordinaryFixture.home, {
-    [ordinary]: { mcpServers: { [SERVER]: localEntry() } },
+    [ordinary]: { mcpServers: { [SERVER]: localEntry(OTHER_ENDPOINT) } },
   });
-  assert.equal(hasCheckoutLocal(discover(ordinary, ordinaryFixture)), true);
+  assert.equal(hasCheckoutLocal(ordinary, ordinaryFixture.home), true);
 
   const linkedFixture = worktreeFixture(t);
   writeClaudeJson(linkedFixture.home, {
-    [linkedFixture.main]: { mcpServers: { [SERVER]: localEntry() } },
+    [linkedFixture.main]: { mcpServers: { [SERVER]: localEntry(OTHER_ENDPOINT) } },
   });
   assert.equal(
-    hasCheckoutLocal(discover(linkedFixture.linked, linkedFixture)),
+    hasCheckoutLocal(linkedFixture.linked, linkedFixture.home),
     true,
   );
 
@@ -345,9 +313,9 @@ test('Claude record keys cover ordinary, linked, submodule and bare layouts', (t
   commit(parent, 'submodule');
   const submodule = join(parent, 'modules/child');
   writeClaudeJson(submoduleFixture.home, {
-    [submodule]: { mcpServers: { [SERVER]: localEntry() } },
+    [submodule]: { mcpServers: { [SERVER]: localEntry(OTHER_ENDPOINT) } },
   });
-  assert.equal(hasCheckoutLocal(discover(submodule, submoduleFixture)), true);
+  assert.equal(hasCheckoutLocal(submodule, submoduleFixture.home), true);
 
   const linkedParent = join(submoduleFixture.temp, 'linked-parent');
   git(parent, ['worktree', 'add', '-q', linkedParent]);
@@ -357,10 +325,10 @@ test('Claude record keys cover ordinary, linked, submodule and bare layouts', (t
   ]);
   const linkedSubmodule = join(linkedParent, 'modules/child');
   writeClaudeJson(submoduleFixture.home, {
-    [linkedSubmodule]: { mcpServers: { [SERVER]: localEntry() } },
+    [linkedSubmodule]: { mcpServers: { [SERVER]: localEntry(OTHER_ENDPOINT) } },
   });
   assert.equal(
-    hasCheckoutLocal(discover(linkedSubmodule, submoduleFixture)),
+    hasCheckoutLocal(linkedSubmodule, submoduleFixture.home),
     true,
   );
 
@@ -374,9 +342,9 @@ test('Claude record keys cover ordinary, linked, submodule and bare layouts', (t
   const bareLinked = join(bareFixture.temp, 'bare-linked');
   git(bare, ['worktree', 'add', '-q', bareLinked]);
   writeClaudeJson(bareFixture.home, {
-    [bare]: { mcpServers: { [SERVER]: localEntry() } },
+    [bare]: { mcpServers: { [SERVER]: localEntry(OTHER_ENDPOINT) } },
   });
-  assert.equal(hasCheckoutLocal(discover(bareLinked, bareFixture)), true);
+  assert.equal(hasCheckoutLocal(bareLinked, bareFixture.home), true);
 
   // Claude ignores a settings file inside the bare repository.
   writeJson(join(bare, LOCAL_SETTINGS), { disabledMcpjsonServers: [SERVER] });

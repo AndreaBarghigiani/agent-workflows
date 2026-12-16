@@ -18,12 +18,9 @@ import { describe, test } from 'node:test';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { ValidateFunction } from 'ajv';
 import {
-  applies,
   diagnostics,
   load,
-  loadManifest,
-  readiness,
-  unmet,
+  MANIFEST,
 } from '../scripts/mcp_requirements.ts';
 
 type Dict = Record<string, unknown>;
@@ -31,9 +28,6 @@ type Dict = Record<string, unknown>;
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const FIXTURES = join(ROOT, 'tests', 'fixtures', 'mcp-requirements');
 const SCHEMA = join(ROOT, 'docs', 'mcp-requirements.schema.json');
-const MEMORY_PROFILE =
-  'machine-local profile $XDG_CONFIG_HOME/agent-workflows/memory-connection.toml' +
-  ' (endpoint and bearer-token env-var name)';
 
 // Every key the manifest contract defines; anything else would be a
 // value-bearing field hiding behind additionalProperties.
@@ -164,16 +158,11 @@ describe('ManifestTests', () => {
         }),
       ),
     );
-    const data = loadManifest(root);
+    const data = load(join(root, MANIFEST));
     assert.equal(
-      ((data?.get('services') ?? []) as Map<string, unknown>[])[0].get('id'),
+      (data.get('services') as Map<string, unknown>[])[0].get('id'),
       'example',
     );
-  });
-
-  test('test_absent_manifest_loads_none', () => {
-    const root = mkdtempSync(join(tmpdir(), 'mcp-req-'));
-    assert.equal(loadManifest(root), null);
   });
 
   test('test_fixtures_carry_only_names_and_references', () => {
@@ -402,157 +391,6 @@ describe('DiagnosticTests', () => {
     assert.throws(() => load(path, root), /version/);
     writeFileSync(path, '{not json');
     assert.throws(() => load(path, root), /Unreadable/);
-  });
-});
-
-describe('ReadinessTests', () => {
-  const portable = (): Map<string, unknown> =>
-    load(join(FIXTURES, 'portable.json'), ROOT);
-
-  test('test_one_manifest_satisfies_two_different_machines', () => {
-    // Machine A keeps the lint command in an exported env var and its
-    // memory profile names endpoint https://memory-a.tailnet/mcp with
-    // token env BASIC_MEMORY_API_TOKEN.
-    const machineA = {
-      env: ['TRACKER_API_TOKEN', 'LINT_MCP_COMMAND'],
-      local_config_refs: {
-        [MEMORY_PROFILE]: {
-          endpoint: 'https://memory-a.tailnet/mcp',
-          token_env: 'BASIC_MEMORY_API_TOKEN',
-        },
-      },
-    };
-    // Machine B resolves the same refs differently: the lint command is a
-    // machine-local setting, and its memory profile names endpoint
-    // https://nas.b.example/mcp with token env BM_TOKEN. The manifest —
-    // and the refs — are unchanged.
-    const machineB = {
-      env: ['TRACKER_API_TOKEN'],
-      local_config_refs: {
-        [MEMORY_PROFILE]: {
-          endpoint: 'https://nas.b.example/mcp',
-          token_env: 'BM_TOKEN',
-        },
-        LINT_MCP_COMMAND: { setting: 'mise task lint-mcp' },
-      },
-    };
-    for (const machine of [machineA, machineB]) {
-      let outcome = readiness(portable(), machine, 'implement-issue');
-      assert.equal(outcome['ready'], true, JSON.stringify(outcome));
-      assert.deepEqual(
-        new Set(outcome['satisfied'] as string[]),
-        new Set(['issue-tracker', 'basic-memory', 'local-lint']),
-      );
-      outcome = readiness(portable(), machine, 'shape-issue');
-      assert.equal(outcome['ready'], true, JSON.stringify(outcome));
-      assert.deepEqual(
-        new Set(outcome['satisfied'] as string[]),
-        new Set(['issue-tracker', 'basic-memory']),
-      );
-    }
-  });
-
-  test('test_registration_name_can_differ_from_service_id', () => {
-    const manifest = load(join(FIXTURES, 'basic-memory.json'), ROOT);
-    const machine = { registrations: { 'basic-memory': ['basic_memory_nas'] } };
-    assert.deepEqual(
-      unmet((manifest.get('services') as Map<string, unknown>[])[0], machine),
-      [],
-    );
-    const outcome = readiness(manifest, machine, 'deliver-issue');
-    assert.equal(outcome['ready'], true);
-    // Without any registration or local config the requirement is unmet,
-    // but the identity stays 'basic-memory' — no rename is implied.
-    const bare = readiness(manifest, {}, 'deliver-issue');
-    assert.deepEqual(
-      (bare['blocked'] as Dict[]).map((b) => b['id']),
-      ['basic-memory'],
-    );
-  });
-
-  test('test_required_unavailable_blocks_only_applicable_workflows', () => {
-    // TRACKER_API_TOKEN is absent: the required tracker blocks every
-    // workflow through '*', while the lint server (optional,
-    // implement-issue only) never blocks anything.
-    const outcome = readiness(portable(), {}, 'implement-issue');
-    assert.equal(outcome['ready'], false);
-    assert.deepEqual(
-      (outcome['blocked'] as Dict[]).map((b) => b['id']),
-      ['issue-tracker', 'basic-memory'],
-    );
-    assert.deepEqual(
-      (outcome['degraded'] as Dict[]).map((d) => d['id']),
-      ['local-lint'],
-    );
-  });
-
-  test('test_scoped_required_service_does_not_block_other_workflows', () => {
-    const manifest = validManifest({
-      services: [validService({
-        id: 'tracker', required: true, workflows: ['deliver-issue'],
-        connection: {
-          type: 'remote', url: 'https://x.example.test/',
-          auth: { mechanism: 'api-key', credential_ref: 'TRACKER_API_TOKEN' },
-        },
-      })],
-    });
-    const blocked = readiness(manifest, {}, 'deliver-issue');
-    assert.equal(blocked['ready'], false);
-    assert.deepEqual(
-      (blocked['blocked'] as Dict[]).map((b) => b['id']),
-      ['tracker'],
-    );
-    assert.equal(
-      readiness(manifest, {}, 'implement-issue')['ready'],
-      true,
-    );
-  });
-
-  test('test_optional_unavailable_never_blocks', () => {
-    const manifest = validManifest({
-      services: [validService({
-        id: 'docs', required: false, workflows: ['*'],
-        connection: { type: 'stdio', command_ref: 'DOCS_MCP_COMMAND' },
-      })],
-    });
-    const outcome = readiness(manifest, {}, 'implement-issue');
-    assert.equal(outcome['ready'], true);
-    assert.deepEqual(
-      (outcome['degraded'] as Dict[]).map((d) => d['id']),
-      ['docs'],
-    );
-  });
-
-  test('test_unmet_prerequisites_are_reported_per_service', () => {
-    const manifest = validManifest({
-      services: [validService({
-        id: 'lint',
-        connection: {
-          type: 'stdio', command_ref: 'LINT_MCP_COMMAND',
-          local_config_ref: 'lint notes',
-        },
-        credential_refs: ['LINT_BACKEND_TOKEN'],
-      })],
-    });
-    const missing = unmet((manifest['services'] as Dict[])[0], {});
-    assert.equal(missing.length, 3);
-    const text = missing.join('\n');
-    assert.ok(text.includes('LINT_MCP_COMMAND'));
-    assert.ok(text.includes('lint notes'));
-    assert.ok(text.includes('LINT_BACKEND_TOKEN'));
-    const machine = {
-      env: ['LINT_MCP_COMMAND', 'LINT_BACKEND_TOKEN'],
-      local_config_refs: ['lint notes'],
-    };
-    assert.deepEqual(unmet((manifest['services'] as Dict[])[0], machine), []);
-  });
-
-  test('test_applies', () => {
-    const star = validService({ workflows: ['*'] });
-    assert.equal(applies(star, 'anything'), true);
-    const scoped = validService({ workflows: ['deliver-issue'] });
-    assert.equal(applies(scoped, 'deliver-issue'), true);
-    assert.equal(applies(scoped, 'review-issue'), false);
   });
 });
 
