@@ -879,7 +879,25 @@ describe('LoadFileTypeTests', () => {
     const root = scratch(t);
     const path = join(root, 'manifest.json');
     makeFifo(path);
-    rejects(path, root, 'is a named pipe');
+    // In a bounded child process: an in-process `load` would block the runner
+    // forever, not fail, if the file-type probe ever regressed.
+    const result = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      "import { load } from './scripts/mcp_requirements.ts';" +
+        ` load(${JSON.stringify(path)}, ${JSON.stringify(root)})`,
+    ], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(
+      result.stderr.includes(`${path} is a named pipe; it was not read`),
+      result.stderr,
+    );
   });
 
   test('test_symbolic_link_to_a_manifest_is_still_read', {
