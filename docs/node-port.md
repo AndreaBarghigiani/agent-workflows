@@ -947,9 +947,10 @@ needed), `connections-check-not-configured`,
 ## MCP configure module (issue #116)
 
 Removed by [#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104), with its tests and parity
-cases: `configure-mcp` is now T3-first and no toolkit command parses or
-writes client configuration. The client inspection that
-`memory_connections.ts` needs moved into that module (see above).
+cases: `configure-mcp` is now T3-first and runs no toolkit command that
+parses or writes client configuration; the Basic Memory connection commands
+still do. The client inspection that `memory_connections.ts` needs moved
+into that module (see above).
 
 ## T3 readiness and bootstrap (issue #117)
 

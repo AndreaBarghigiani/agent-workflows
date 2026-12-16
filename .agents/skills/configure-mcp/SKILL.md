@@ -99,8 +99,9 @@ that client's own CLI, such as `claude mcp add` or `codex mcp add`:
    client, with the owner's consent.
 
 Do not list or health-check every configured server to find one, and do not
-print raw client configuration, which can contain headers. No toolkit script
-writes or parses client files.
+print raw client configuration, which can contain headers. This skill runs
+no toolkit script that writes or parses client files; Basic Memory's own
+connection setup, `setup-basic-memory`, still generates its client entries.
 
 ## Report and stay within authorization
 

@@ -247,9 +247,9 @@ do not remove or redirect it.
 Outside T3, an authorized connection change uses the installed CLI's syntax,
 checked with `claude mcp add --help`: `--transport http` (or `-t http`),
 `--scope local|project|user` (or `-s`), the server name, and the reviewed
-endpoint. `-H` is variadic, so put the name and endpoint before it. For a bearer token, reference an environment variable
-with the placeholder and keep the argument in single quotes so the shell does not
-expand it:
+endpoint. `-H` is variadic, so put the name and endpoint before it. For a
+bearer token, reference an environment variable with the placeholder, and
+keep the argument in single quotes so the shell does not expand it:
 
 ```bash
 claude mcp add --transport http --scope project <server-name> "<reviewed-endpoint>" \

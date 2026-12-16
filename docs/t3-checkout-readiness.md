@@ -223,9 +223,11 @@ completing; see [the memory migration guide](memory/migration.md).
 ## MCP registrations
 
 T3 Code owns MCP registration and authentication, so the creation-time action
-does not write client MCP files for new worktrees. Declare the project's
-services and register them in T3 with the
-[`configure-mcp`](../.agents/skills/configure-mcp/SKILL.md) skill.
+no longer recreates Antigravity registrations for new worktrees. Declare the
+project's services and register them in T3 with the
+[`configure-mcp`](../.agents/skills/configure-mcp/SKILL.md) skill. The only
+client files a worktree action still writes are the Basic Memory connections
+described above, and only when the consumer opted into them.
 
 ## Import and verify separately
 
