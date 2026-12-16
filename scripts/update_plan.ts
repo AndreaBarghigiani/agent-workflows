@@ -792,16 +792,14 @@ function treeCarriesUpdatePlan(
 /**
  * Entry points whose transitive local runtime inputs decide whether the
  * running pin's installer and memory setup are the same implementation
- * the adopted target will run. `mcp_configure.ts` is a memory seed even
- * though `memory_connections.ts` reaches it through a deferred require.
- * Comparing Git objects never executes target code; a difference makes
- * the corresponding cross-revision preview unsupported instead of wrong.
+ * the adopted target will run. Comparing Git objects never executes
+ * target code; a difference makes the corresponding cross-revision
+ * preview unsupported instead of wrong.
  */
 const INSTALL_GENERATOR_SEEDS = ['scripts/install.ts'];
 const MEMORY_GENERATOR_SEEDS = [
   'scripts/setup_memory.ts',
   'scripts/memory_connections.ts',
-  'scripts/mcp_configure.ts',
 ];
 
 type GeneratorSupport = 'same' | 'changed' | 'unavailable';

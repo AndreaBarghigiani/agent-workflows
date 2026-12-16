@@ -362,8 +362,8 @@ function buildFixture(options: FixtureOptions = {}): void {
   }
   if (options.targetMemoryDependency) {
     writeText(
-      join(ctx.upstream, 'scripts/mcp_configure.ts'),
-      readFileSync(join(ctx.upstream, 'scripts/mcp_configure.ts'), 'utf8') +
+      join(ctx.upstream, 'scripts/lib/empty_config.ts'),
+      readFileSync(join(ctx.upstream, 'scripts/lib/empty_config.ts'), 'utf8') +
         '\n// target-only memory dependency revision\n',
     );
   }

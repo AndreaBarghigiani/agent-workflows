@@ -10,28 +10,29 @@
  * A selected client's connection file is either GENERATED (untracked and
  * git-ignored; generation-equality governs) or CONSUMER-OWNED (git-tracked
  * or otherwise hand-maintained; never written). Consumer-owned files are
- * validated through the alignment path, which reuses the client-file
- * inspection the Python module defers to `mcp_configure` — ported here as
- * the private `inspectClient`/`equivalentUrl` subset (issue #116 ports the
- * full `mcp_configure` module and may unify).
+ * validated through the alignment path, which uses the private
+ * `inspectClient`/`equivalentUrl` client-file inspection below.
  */
 import {
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   statSync,
   unlinkSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import {
   basename,
   dirname,
   isAbsolute,
   join,
+  normalize,
   relative,
   resolve,
+  sep,
 } from 'node:path';
 import {
   parse as tomlParse,
@@ -53,16 +54,21 @@ import {
   PyFloat,
   pyJsonLoads,
 } from './lib/pyloads.ts';
-import { readText } from './lib/pyio.ts';
+import { pyDecodeUtf8, readText } from './lib/pyio.ts';
+import {
+  EMPTY_CLIENT_CONFIG_DIAGNOSTIC,
+  isEmptyClientConfigText,
+} from './lib/empty_config.ts';
+import { probeRegularFile } from './lib/regular_file.ts';
 import {
   AttributeError,
   KeyError,
+  osErrorName,
   PyTypeError,
   ValueError,
 } from './lib/pyerrors.ts';
 import { pyFloatRepr, pyRepr, pyStrRepr, pyTypeName } from './lib/pyrepr.ts';
 import { pyUrlsplit } from './lib/pyurl.ts';
-import type { InspectEntry } from './mcp_configure.ts';
 
 // --- Python value semantics ----------------------------------------------------
 //
@@ -1775,6 +1781,1102 @@ export function planConnectionFiles(
   return plans;
 }
 
+// --- Consumer-owned client inspection (temporary) -------------------------------
+//
+// Temporary carrier of the Basic Memory consumer-owned alignment check: the
+// project-file inspection `memoryAlignment` needs for Claude Code, Codex and
+// OpenCode, ported from the removed `mcp_configure.ts`. It reads only, keeps
+// private entries in memory, and goes away with this module in #105.
+
+const CLAUDE_ENTRY_KEYS = new Set([
+  'type',
+  'url',
+  'headers',
+  'command',
+  'args',
+  'env',
+]);
+
+// Fields current Codex MCP documentation lists for [mcp_servers.<name>];
+// anything else is flagged unsupported rather than silently carried.
+const CODEX_ENTRY_KEYS = new Set([
+  'command',
+  'args',
+  'env',
+  'env_vars',
+  'url',
+  'bearer_token_env_var',
+  'http_headers',
+  'env_http_headers',
+  'enabled',
+  'required',
+  'cwd',
+  'startup_timeout_sec',
+  'startup_timeout_ms',
+  'tool_timeout_sec',
+  'enabled_tools',
+  'disabled_tools',
+]);
+
+const OPENCODE_ENTRY_KEYS = new Set([
+  'type',
+  'command',
+  'environment',
+  'enabled',
+  'url',
+  'headers',
+  'oauth',
+  'disabled',
+  'timeout',
+]);
+
+const CLAUDE_ENV_TOKEN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+const OPENCODE_ENV_TOKEN = /\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+interface InspectEntry {
+  name: string;
+  shape: string;
+  transport: string | null;
+  inspection: string;
+  url: string | null;
+  command: string[] | null;
+  enabled: boolean | null;
+  env_names: Set<string>;
+  header_names: Set<string>;
+  env_refs: Set<string>;
+  credential_names: Set<string>;
+  inline_secrets: number;
+  notes: string[];
+  layers: string[];
+}
+
+interface OpencodeAux {
+  shadowed: Set<string>;
+}
+
+/** (public block, private entries, aux) for one client's project file. */
+type ParsedClient = [
+  Record<string, unknown>,
+  Map<string, InspectEntry>,
+  OpencodeAux,
+];
+
+function inspectEntry(name: string, shape: string): InspectEntry {
+  return {
+    name,
+    shape,
+    transport: null,
+    inspection: 'ok',
+    url: null,
+    command: null,
+    enabled: null,
+    env_names: new Set(),
+    header_names: new Set(),
+    env_refs: new Set(),
+    credential_names: new Set(),
+    inline_secrets: 0,
+    notes: [],
+    layers: [],
+  };
+}
+
+/**
+ * Record a remote entry's url, flagging authorities that cannot parse.
+ *
+ * The diagnostic names only the field — urlsplit errors embed the
+ * offending text, which may be secret-bearing.
+ */
+function checkUrl(entry: InspectEntry, url: string): void {
+  try {
+    const parts = pyUrlsplit(url);
+    void parts.hostname;
+    void parts.port;
+  } catch (error) {
+    if ((error as Error)?.name !== 'ValueError') throw error;
+    inspectMalformed(entry, "'url' has an invalid port or authority");
+    return;
+  }
+  entry.url = url;
+}
+
+/** A malformed field degrades the entry to unknown-inspection. */
+function inspectMalformed(entry: InspectEntry, what: string): void {
+  if (entry.inspection === 'ok') entry.inspection = 'unknown';
+  entry.notes.push(what);
+}
+
+/** Mark an entry unknown after an unexpected parse error. */
+function inspectUninspectable(
+  entry: InspectEntry,
+  error: unknown,
+): InspectEntry {
+  entry.inspection = 'unknown';
+  entry.notes.push(
+    'the registration could not be inspected; reported as unknown' +
+      ` (${(error as Error).name ?? 'Error'})`,
+  );
+  return entry;
+}
+
+function headerRefs(
+  entry: InspectEntry,
+  headers: Dict,
+  tokenRef: RegExp,
+): void {
+  for (const [header, value] of dictItems(headers)) {
+    entry.header_names.add(header);
+    const refs =
+      typeof value === 'string'
+        ? [...value.matchAll(tokenRef)].map((match) => match[1])
+        : [];
+    if (refs.length) refs.forEach((ref) => entry.env_refs.add(ref));
+    else entry.inline_secrets += 1;
+  }
+}
+
+function envRefs(
+  entry: InspectEntry,
+  values: unknown[],
+  tokenRef: RegExp,
+): void {
+  for (const value of values) {
+    const refs =
+      typeof value === 'string'
+        ? [...value.matchAll(tokenRef)].map((match) => match[1])
+        : [];
+    if (refs.length) refs.forEach((ref) => entry.env_refs.add(ref));
+    else entry.inline_secrets += 1;
+  }
+}
+
+function argsOf(argv: string[], raw: unknown, entry: InspectEntry): string[] {
+  if (!Array.isArray(raw) || raw.some((arg) => typeof arg !== 'string')) {
+    entry.inspection = 'unknown';
+    entry.notes.push("'args'/'command' must be an array of strings");
+    return argv;
+  }
+  return [...argv, ...(raw as string[])];
+}
+
+function claudeEntries(doc: unknown): [Map<string, InspectEntry>, string[]] {
+  const entries = new Map<string, InspectEntry>();
+  const diagnostics: string[] = [];
+  if (!isDict(doc)) return [entries, ['top-level JSON is not an object']];
+  const servers = dictGetOr(doc, 'mcpServers', {});
+  if (!isDict(servers)) {
+    if (dictHas(doc, 'mcpServers')) {
+      diagnostics.push("'mcpServers' is not an object");
+    }
+    return [entries, diagnostics];
+  }
+  for (const [name, raw] of dictItems(servers)) {
+    try {
+      entries.set(name, claudeEntryInspect(name, raw));
+    } catch (error) {
+      entries.set(
+        name,
+        inspectUninspectable(inspectEntry(name, 'project'), error),
+      );
+    }
+  }
+  return [entries, diagnostics];
+}
+
+function claudeEntryInspect(name: string, raw: unknown): InspectEntry {
+  const entry = inspectEntry(name, 'project');
+  if (!isDict(raw)) {
+    entry.inspection = 'unknown';
+    entry.notes.push('entry is not an object');
+    return entry;
+  }
+  const extra = pySortedStrings(
+    dictKeys(raw).filter((key) => !CLAUDE_ENTRY_KEYS.has(key)),
+  );
+  if (extra.length) {
+    entry.notes.push(`unrecognized fields: ${extra.join(', ')}`);
+  }
+  const kind = dictGet(raw, 'type');
+  if (kind === 'http' || kind === 'sse') {
+    entry.transport = 'remote';
+    const url = dictGet(raw, 'url');
+    if (typeof url !== 'string' || !url) {
+      entry.inspection = 'unknown';
+      entry.notes.push(`${kind} entry without a string 'url'`);
+    } else {
+      checkUrl(entry, url);
+    }
+    const headers = dictGetOr(raw, 'headers', {});
+    if (isDict(headers)) {
+      headerRefs(entry, headers, CLAUDE_ENV_TOKEN);
+    } else {
+      entry.inspection = 'unknown';
+      entry.notes.push("'headers' is not an object");
+    }
+  } else if (typeof kind === 'string') {
+    entry.inspection = 'unsupported';
+    entry.notes.push(
+      "transport 'type' <redacted> is not supported by Claude" +
+        " project .mcp.json (expected 'http', 'sse' or a command" +
+        ' entry)',
+    );
+  } else if (typeof dictGet(raw, 'command') === 'string') {
+    entry.transport = 'stdio';
+    entry.command = argsOf(
+      [dictGet(raw, 'command') as string],
+      dictGetOr(raw, 'args', []),
+      entry,
+    );
+    const env = dictGetOr(raw, 'env', {});
+    if (isDict(env)) {
+      entry.env_names = new Set(dictKeys(env));
+      envRefs(
+        entry,
+        dictItems(env).map(([, value]) => value),
+        CLAUDE_ENV_TOKEN,
+      );
+    } else {
+      entry.inspection = 'unknown';
+      entry.notes.push("'env' is not an object");
+    }
+  } else {
+    entry.inspection = 'unknown';
+    entry.notes.push(
+      'entry matches neither {command, args?, env?} nor {type:' +
+        ' http|sse, url, headers?}',
+    );
+  }
+  return entry;
+}
+
+function codexEntries(doc: unknown): [Map<string, InspectEntry>, string[]] {
+  const entries = new Map<string, InspectEntry>();
+  const diagnostics: string[] = [];
+  if (!isDict(doc)) return [entries, ['top-level TOML is not a table']];
+  const servers = dictGetOr(doc, 'mcp_servers', {});
+  if (!isDict(servers)) {
+    if (dictHas(doc, 'mcp_servers')) {
+      diagnostics.push("'mcp_servers' is not a table");
+    }
+    return [entries, diagnostics];
+  }
+  for (const [name, raw] of dictItems(servers)) {
+    try {
+      entries.set(name, codexEntryInspect(name, raw));
+    } catch (error) {
+      entries.set(
+        name,
+        inspectUninspectable(inspectEntry(name, 'project'), error),
+      );
+    }
+  }
+  return [entries, diagnostics];
+}
+
+function codexEntryInspect(name: string, raw: unknown): InspectEntry {
+  const entry = inspectEntry(name, 'project');
+  if (!isDict(raw)) {
+    entry.inspection = 'unknown';
+    entry.notes.push('entry is not a table');
+    return entry;
+  }
+  const extra = pySortedStrings(
+    dictKeys(raw).filter((key) => !CODEX_ENTRY_KEYS.has(key)),
+  );
+  if (extra.length) {
+    entry.inspection = 'unsupported';
+    entry.notes.push(
+      'field(s) not supported by current Codex MCP configuration:' +
+        ` ${extra.join(', ')}`,
+    );
+  }
+  const url = dictGet(raw, 'url');
+  const command = dictGet(raw, 'command');
+  if (typeof url === 'string' && url) {
+    entry.transport = 'remote';
+    checkUrl(entry, url);
+    if (command !== undefined && command !== null) {
+      entry.notes.push(
+        "entry sets both 'url' and 'command'; Codex treats one" +
+          ' entry as one transport',
+      );
+    }
+  } else if (typeof command === 'string' && command) {
+    entry.transport = 'stdio';
+    entry.command = argsOf([command], dictGetOr(raw, 'args', []), entry);
+  } else {
+    if (entry.inspection === 'ok') entry.inspection = 'unknown';
+    entry.notes.push("entry declares neither 'url' nor" + " 'command'");
+  }
+  const env = dictGetOr(raw, 'env', {});
+  if (isDict(env)) {
+    entry.env_names = new Set(dictKeys(env));
+    // Codex env values are literal; every one is secret-bearing.
+    entry.inline_secrets += dictItems(env).filter(
+      ([, value]) => typeof value === 'string',
+    ).length;
+  } else if (dictHas(raw, 'env')) {
+    inspectMalformed(entry, "'env' must be a table");
+  }
+  const envVars = dictGet(raw, 'env_vars');
+  if (envVars !== undefined && envVars !== null) {
+    if (
+      Array.isArray(envVars) &&
+      envVars.every((ref) => typeof ref === 'string')
+    ) {
+      for (const ref of envVars) entry.credential_names.add(ref as string);
+    } else {
+      inspectMalformed(entry, "'env_vars' must be an array of strings");
+    }
+  }
+  const bearer = dictGet(raw, 'bearer_token_env_var');
+  if (typeof bearer === 'string') {
+    entry.credential_names.add(bearer);
+  } else if (dictHas(raw, 'bearer_token_env_var')) {
+    inspectMalformed(entry, "'bearer_token_env_var' must be a string");
+  }
+  const headers = dictGetOr(raw, 'http_headers', {});
+  if (isDict(headers)) {
+    headerRefs(entry, headers, CLAUDE_ENV_TOKEN);
+  } else if (dictHas(raw, 'http_headers')) {
+    inspectMalformed(entry, "'http_headers' must be a table");
+  }
+  const envHeaders = dictGetOr(raw, 'env_http_headers', {});
+  if (isDict(envHeaders)) {
+    for (const [header, ref] of dictItems(envHeaders)) {
+      entry.header_names.add(header);
+      if (typeof ref === 'string') entry.env_refs.add(ref);
+    }
+  } else if (dictHas(raw, 'env_http_headers')) {
+    inspectMalformed(entry, "'env_http_headers' must be a table");
+  }
+  if (typeof dictGet(raw, 'enabled') === 'boolean') {
+    entry.enabled = dictGet(raw, 'enabled') as boolean;
+  }
+  return entry;
+}
+
+function opencodeEntries(
+  doc: unknown,
+): [Map<string, InspectEntry>, string[], OpencodeAux] {
+  const entries = new Map<string, InspectEntry>();
+  const diagnostics: string[] = [];
+  const aux: OpencodeAux = { shadowed: new Set<string>() };
+  if (!isDict(doc)) {
+    return [entries, ['top-level JSON is not an object'], aux];
+  }
+  const mcp = dictGetOr(doc, 'mcp', {});
+  if (!isDict(mcp)) {
+    if (dictHas(doc, 'mcp')) diagnostics.push("'mcp' is not an object");
+    return [entries, diagnostics, aux];
+  }
+  const layers = new Map<string, [string, unknown][]>();
+  const servers = dictGetOr(mcp, 'servers', {});
+  if (isDict(servers)) {
+    for (const [name, raw] of dictItems(servers)) {
+      const defs = layers.get(name) ?? [];
+      defs.push(['mcp.servers', raw]);
+      layers.set(name, defs);
+    }
+  }
+  for (const [name, raw] of dictItems(mcp)) {
+    if (name === 'servers') continue;
+    const defs = layers.get(name) ?? [];
+    defs.push(['mcp', raw]);
+    layers.set(name, defs);
+  }
+  for (const [name, defs] of layers) {
+    // The generated v2 layer wins for the effective view, matching
+    // memory_connections' treatment of mcp.<name> as the legacy shape.
+    const [shape, raw] = defs.find((d) => d[0] === 'mcp.servers') ?? defs[0];
+    let inspected: InspectEntry;
+    try {
+      inspected = opencodeEntryInspect(name, shape, raw);
+    } catch (error) {
+      inspected = inspectUninspectable(inspectEntry(name, shape), error);
+    }
+    inspected.layers = pySortedStrings(defs.map(([layer]) => layer));
+    entries.set(name, inspected);
+    if (defs.length > 1) {
+      aux.shadowed.add(name);
+      diagnostics.push(
+        `registration ${pyStrRepr(name)} is defined under both 'mcp' and` +
+          " 'mcp.servers'; the duplicate needs explicit resolution",
+      );
+    }
+  }
+  return [entries, diagnostics, aux];
+}
+
+function opencodeEntryInspect(
+  name: string,
+  shape: string,
+  raw: unknown,
+): InspectEntry {
+  const entry = inspectEntry(name, shape);
+  if (!isDict(raw)) {
+    entry.inspection = 'unknown';
+    entry.notes.push('entry is not an object');
+    return entry;
+  }
+  const extra = pySortedStrings(
+    dictKeys(raw).filter((key) => !OPENCODE_ENTRY_KEYS.has(key)),
+  );
+  if (extra.length) {
+    entry.notes.push(`unrecognized fields: ${extra.join(', ')}`);
+  }
+  const kind = dictGet(raw, 'type');
+  if (kind === 'remote') {
+    entry.transport = 'remote';
+    const url = dictGet(raw, 'url');
+    if (typeof url !== 'string' || !url) {
+      entry.inspection = 'unknown';
+      entry.notes.push("remote entry without a string 'url'");
+    } else {
+      checkUrl(entry, url);
+    }
+    const headers = dictGetOr(raw, 'headers', {});
+    if (isDict(headers)) {
+      headerRefs(entry, headers, OPENCODE_ENV_TOKEN);
+    } else {
+      entry.inspection = 'unknown';
+      entry.notes.push("'headers' is not an object");
+    }
+    if (dictHas(raw, 'oauth')) {
+      entry.notes.push(
+        "explicit 'oauth' policy recorded; authentication path is" +
+          ' an owner decision',
+      );
+    }
+  } else if (kind === 'local') {
+    entry.transport = 'stdio';
+    if (Array.isArray(dictGet(raw, 'command'))) {
+      entry.command = argsOf([], dictGet(raw, 'command'), entry);
+    } else {
+      entry.inspection = 'unknown';
+      entry.notes.push("local entry without a 'command' array");
+    }
+    const environment = dictGetOr(raw, 'environment', {});
+    if (isDict(environment)) {
+      entry.env_names = new Set(dictKeys(environment));
+      envRefs(
+        entry,
+        dictItems(environment).map(([, value]) => value),
+        OPENCODE_ENV_TOKEN,
+      );
+    } else {
+      entry.inspection = 'unknown';
+      entry.notes.push("'environment' is not an object");
+    }
+  } else if (typeof kind === 'string') {
+    entry.inspection = 'unsupported';
+    entry.notes.push(
+      "transport 'type' <redacted> is not supported by OpenCode" +
+        " (expected 'local' or 'remote')",
+    );
+  } else {
+    entry.inspection = 'unknown';
+    entry.notes.push("entry declares no 'type' of 'local' or" + " 'remote'");
+  }
+  if (typeof dictGet(raw, 'enabled') === 'boolean') {
+    entry.enabled = dictGet(raw, 'enabled') as boolean;
+  }
+  if (dictGet(raw, 'disabled') === true) {
+    entry.enabled = false;
+  }
+  return entry;
+}
+
+/**
+ * Component-by-component `Path(path).resolve()` with `strict=False`.
+ *
+ * Unlike an `existsSync` ancestor walk, every component is inspected with
+ * `lstatSync`, so a dangling final symlink still resolves to its target.
+ * Link targets are resolved against the already-resolved prefix (including
+ * `..` components they carry), matching `joinRealpath`/`pyResolve` in
+ * `install.ts`. A cycle raises `ValueError` instead of silently returning
+ * a partially resolved path.
+ */
+function joinRealpathResolved(
+  path: string,
+  rest: string,
+  seen: Map<string, string | null>,
+): { path: string; ok: boolean } {
+  if (isAbsolute(rest)) {
+    rest = rest.slice(1);
+    path = sep;
+  }
+  while (rest !== '') {
+    const index = rest.indexOf(sep);
+    const name = index < 0 ? rest : rest.slice(0, index);
+    rest = index < 0 ? '' : rest.slice(index + 1);
+    if (name === '' || name === '.') continue;
+    if (name === '..') {
+      if (path !== '') {
+        const tail = basename(path);
+        path = dirname(path);
+        if (tail === '..') path = join(path, '..', '..');
+      } else {
+        path = '..';
+      }
+      continue;
+    }
+    const newpath = path === '' ? name : join(path, name);
+    let st: ReturnType<typeof lstatSync> | null = null;
+    try {
+      st = lstatSync(newpath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
+        throw new ValueError(`symlink loop while resolving ${newpath}`);
+      }
+    }
+    if (st === null || !st.isSymbolicLink()) {
+      path = newpath;
+      continue;
+    }
+    if (seen.has(newpath)) {
+      const cached = seen.get(newpath);
+      if (cached != null) {
+        path = cached;
+        continue;
+      }
+      return { path: join(newpath, rest), ok: false };
+    }
+    seen.set(newpath, null);
+    let target: string;
+    try {
+      target = readlinkSync(newpath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
+        throw new ValueError(`symlink loop while resolving ${newpath}`);
+      }
+      throw error;
+    }
+    const resolved = joinRealpathResolved(path, target, seen);
+    path = resolved.path;
+    if (!resolved.ok) return { path: join(path, rest), ok: false };
+    seen.set(newpath, path);
+  }
+  return { path, ok: true };
+}
+
+function resolveStrictPath(path: string): string {
+  const resolved = joinRealpathResolved('', resolve(path), new Map());
+  if (!resolved.ok) {
+    throw new ValueError(`symlink loop while resolving ${path}`);
+  }
+  return isAbsolute(resolved.path)
+    ? normalize(resolved.path)
+    : resolve(resolved.path);
+}
+
+function isInspectionOSError(error: unknown): boolean {
+  const name = (error as Error | undefined)?.name;
+  return (
+    name === 'OSError' ||
+    name === 'FileNotFoundError' ||
+    name === 'NotADirectoryError' ||
+    name === 'IsADirectoryError' ||
+    name === 'FileExistsError' ||
+    name === 'PermissionError' ||
+    (
+      typeof (error as NodeJS.ErrnoException | undefined)?.code === 'string' &&
+      typeof (error as NodeJS.ErrnoException | undefined)?.syscall === 'string'
+    )
+  );
+}
+
+const OS_ERRNO: Record<string, [number, string]> = {
+  EPERM: [1, 'Operation not permitted'],
+  ENOENT: [2, 'No such file or directory'],
+  EACCES: [13, 'Permission denied'],
+  EBUSY: [16, 'Device or resource busy'],
+  EEXIST: [17, 'File exists'],
+  ENOTDIR: [20, 'Not a directory'],
+  EISDIR: [21, 'Is a directory'],
+  EROFS: [30, 'Read-only file system'],
+  ENAMETOOLONG: [36, 'File name too long'],
+  ENOTEMPTY: [39, 'Directory not empty'],
+  ELOOP: [40, 'Too many levels of symbolic links'],
+};
+
+/**
+ * `str(OSError)` for a Node errno error: `[Errno N] {strerror}: '{path}'`,
+ * named after the OSError subclass CPython raises for the same code.
+ */
+function pyOsError(error: unknown): Error {
+  const errno = error as NodeJS.ErrnoException;
+  const pair = errno?.code !== undefined ? OS_ERRNO[errno.code] : undefined;
+  if (pair === undefined) return error as Error;
+  const [number, strerror] = pair;
+  const suffix = errno?.path !== undefined ? `: '${errno.path}'` : '';
+  const renamed = new Error(`[Errno ${number}] ${strerror}${suffix}`);
+  renamed.name = osErrorName(error);
+  return renamed;
+}
+
+/** Errno text safe for plan output: the kind of failure, never its path. */
+function redactedOsErrorText(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const pair = code !== undefined ? OS_ERRNO[code] : undefined;
+  if (pair !== undefined) {
+    const [number, strerror] = pair;
+    return `[Errno ${number}] ${strerror}`;
+  }
+  return osErrorName(error);
+}
+
+/** Whether a project file resolves outside the checkout (or loops). */
+function escapesCheckout(root: string, relativePath: string): boolean {
+  const resolvedRoot = resolveStrictPath(root);
+  try {
+    return !isRelativeTo(
+      resolvedRoot,
+      resolveStrictPath(join(resolvedRoot, relativePath)),
+    );
+  } catch (error) {
+    if (
+      (error as Error)?.name !== 'ValueError' ||
+      !errorText(error).includes('symlink loop')
+    ) {
+      throw error;
+    }
+    return true;
+  }
+}
+
+interface RegularClientPathInspection {
+  present: boolean;
+  regular: boolean;
+  diagnostic: string | null;
+}
+
+/** One non-OpenCode project-file slot; symlinks to regular files stay readable. */
+function inspectRegularClientPath(
+  root: string,
+  relativePath: string,
+): RegularClientPathInspection {
+  const probe = probeRegularFile(join(root, relativePath));
+  if (probe.state === 'absent') {
+    return { present: false, regular: false, diagnostic: null };
+  }
+  if (probe.state === 'file') {
+    return { present: true, regular: true, diagnostic: null };
+  }
+  if (probe.state === 'unusual') {
+    return {
+      present: true,
+      regular: false,
+      diagnostic:
+        `${relativePath} is ${probe.description}; it was not read and ` +
+        'will not be replaced',
+    };
+  }
+  return {
+    present: true,
+    regular: false,
+    diagnostic:
+      `${relativePath} cannot be inspected safely ` +
+      `(${redactedOsErrorText(probe.error)}); it will not be replaced`,
+  };
+}
+
+/** Whether an existing symlink component below root dangles. */
+function danglingSymlinkComponent(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return false;
+  let current = root;
+  for (const part of rel.split(sep).filter((part) => part && part !== '.')) {
+    current = join(current, part);
+    let st: ReturnType<typeof lstatSync> | undefined;
+    try {
+      st = lstatSync(current, { throwIfNoEntry: false });
+    } catch {
+      return false;
+    }
+    if (st === undefined || st === null) return false;
+    if (!st.isSymbolicLink()) continue;
+    try {
+      statSync(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ELOOP') return true;
+    }
+  }
+  return false;
+}
+
+/** Whether one checkout's local Claude settings approve every server. */
+function claudeSettingsEnableAll(root: string): boolean {
+  if (escapesCheckout(root, CLAUDE_LOCAL_SETTINGS)) return false;
+  if (!inspectRegularClientPath(root, CLAUDE_LOCAL_SETTINGS).regular) {
+    return false;
+  }
+  let data: unknown;
+  try {
+    const text = readText(join(root, CLAUDE_LOCAL_SETTINGS));
+    data = isEmptyClientConfigText(text)
+      ? new Map<string, unknown>()
+      : jsonLoads(text);
+  } catch (error) {
+    const name = (error as Error)?.name;
+    if (
+      name !== 'ValueError' &&
+      name !== 'UnicodeDecodeError' &&
+      !isInspectionOSError(error)
+    ) {
+      throw error;
+    }
+    return false;
+  }
+  return isDict(data) && dictGet(data, 'enableAllProjectMcpServers') === true;
+}
+
+/** Settings findings reported beside an unreadable `.mcp.json`. */
+function claudeSettingsDiagnostics(root: string): string[] {
+  const diagnostics: string[] = [];
+  if (escapesCheckout(root, CLAUDE_LOCAL_SETTINGS)) {
+    diagnostics.push(
+      `${CLAUDE_LOCAL_SETTINGS} resolves outside the project root; checkout-only ` +
+        'boundary refused inspection — no external target was read',
+    );
+  }
+  const mainRoot = claudeMainLocalSettingsRoot(root);
+  const mainEnablesAll =
+    mainRoot !== null && claudeSettingsEnableAll(mainRoot);
+  if (claudeSettingsEnableAll(root) || mainEnablesAll) {
+    diagnostics.push(
+      `${mainEnablesAll ? CLAUDE_MAIN_LOCAL_SETTINGS : CLAUDE_LOCAL_SETTINGS}` +
+        ' sets enableAllProjectMcpServers — a broad' +
+        ' grant this tooling reports but never introduces',
+    );
+  }
+  return diagnostics;
+}
+
+interface OpenCodePathInspection {
+  present: boolean;
+  readable: boolean;
+  outsideCheckout: boolean;
+  diagnostic: string | null;
+  text: string | null;
+}
+
+function openCodePathAbsent(): OpenCodePathInspection {
+  return {
+    present: false,
+    readable: false,
+    outsideCheckout: false,
+    diagnostic: null,
+    text: null,
+  };
+}
+
+function openCodePathUnreadable(
+  diagnostic: string,
+  options: { outsideCheckout?: boolean } = {},
+): OpenCodePathInspection {
+  return {
+    present: true,
+    readable: false,
+    outsideCheckout: options.outsideCheckout ?? false,
+    diagnostic,
+    text: null,
+  };
+}
+
+/**
+ * Classify one OpenCode project-file slot without ever following content
+ * outside the checkout. The three outward states are absent, present but
+ * unreadable, and a readable regular file whose resolved path stays inside
+ * the checkout.
+ */
+function inspectOpenCodePath(
+  root: string,
+  relativePath: string,
+): OpenCodePathInspection {
+  const resolvedRoot = resolveStrictPath(root);
+  const candidate = join(resolvedRoot, ...relativePath.split('/'));
+  let resolved: string | null = null;
+  let symlinkLoop = false;
+  let resolutionProblem: string | null = null;
+  try {
+    resolved = resolveStrictPath(candidate);
+  } catch (error) {
+    if (
+      (error as Error)?.name === 'ValueError' &&
+      errorText(error).includes('symlink loop')
+    ) {
+      symlinkLoop = true;
+    } else {
+      resolutionProblem = redactedOsErrorText(error);
+    }
+  }
+  if (symlinkLoop) {
+    return openCodePathUnreadable(
+      `${relativePath} hits a symlink loop; inspection is refused ` +
+        'so the file never counts as absent',
+    );
+  }
+  if (resolutionProblem !== null) {
+    return openCodePathUnreadable(
+      `${relativePath} cannot be inspected safely ` +
+        `(${resolutionProblem}); it never counts as absent`,
+    );
+  }
+
+  const insideCheckout =
+    resolved !== null && isRelativeTo(resolvedRoot, resolved);
+  let lexical: ReturnType<typeof lstatSync> | undefined;
+  let accessError: unknown = null;
+  try {
+    lexical = lstatSync(candidate, { throwIfNoEntry: false });
+  } catch (error) {
+    accessError = error;
+  }
+
+  const missingAsAbsent = (): boolean =>
+    !insideCheckout || !danglingSymlinkComponent(resolvedRoot, candidate);
+  if (accessError !== null) {
+    const code = (accessError as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR') return openCodePathAbsent();
+    if (code === 'ENOENT' && missingAsAbsent()) return openCodePathAbsent();
+    return openCodePathUnreadable(
+      `${relativePath} cannot be inspected safely ` +
+        `(${redactedOsErrorText(accessError)}); it never counts as absent`,
+    );
+  }
+  if (lexical === undefined || lexical === null) {
+    if (missingAsAbsent()) return openCodePathAbsent();
+    return openCodePathUnreadable(
+      `${relativePath} cannot be inspected safely ` +
+        '([Errno 2] No such file or directory); it never counts as absent',
+    );
+  }
+
+  if (!insideCheckout) {
+    return openCodePathUnreadable(
+      `${relativePath} resolves outside the project root; ` +
+        'checkout-only boundary refused inspection — no external target was read',
+      { outsideCheckout: true },
+    );
+  }
+
+  const contentPath = resolved as string;
+  let stats;
+  try {
+    stats = statSync(contentPath);
+  } catch (error) {
+    return openCodePathUnreadable(
+      `${relativePath} cannot be inspected safely ` +
+        `(${redactedOsErrorText(error)}); it never counts as absent`,
+    );
+  }
+  if (!stats.isFile()) {
+    return openCodePathUnreadable(
+      `${relativePath} is not a regular file inside the checkout; ` +
+        'inspection is refused so the file never counts as absent',
+    );
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = readFileSync(contentPath);
+  } catch (error) {
+    return openCodePathUnreadable(
+      `unreadable ${relativePath}: ${redactedOsErrorText(error)}`,
+    );
+  }
+  let text: string;
+  try {
+    text = pyDecodeUtf8(bytes).replace(/\r\n?/g, '\n');
+  } catch (error) {
+    if ((error as Error)?.name !== 'UnicodeDecodeError') throw error;
+    return openCodePathUnreadable(
+      `unreadable ${relativePath}: not valid UTF-8 (${errorText(error)})`,
+    );
+  }
+  return {
+    present: true,
+    readable: true,
+    outsideCheckout: false,
+    diagnostic: null,
+    text,
+  };
+}
+
+interface OpenCodeTextParse {
+  readable: boolean;
+  diagnostics: string[];
+  entries: Map<string, InspectEntry>;
+  aux: OpencodeAux;
+}
+
+/** Parse one already-decoded OpenCode document with the project's JSONC tolerance. */
+function parseOpenCodeText(
+  text: string,
+  relativePath: string,
+): OpenCodeTextParse {
+  const diagnostics: string[] = [];
+  let doc: unknown = null;
+  try {
+    if (isEmptyClientConfigText(text)) {
+      doc = new Map<string, unknown>();
+      diagnostics.push(`${relativePath}: ${EMPTY_CLIENT_CONFIG_DIAGNOSTIC}`);
+    } else {
+      try {
+        doc = jsonLoads(text);
+      } catch (inner) {
+        if ((inner as Error)?.name !== 'ValueError') throw inner;
+        doc = parseJsonc(text);
+        diagnostics.push(
+          `${relativePath} is not strict JSON; inspected with` +
+            ' JSONC tolerance',
+        );
+      }
+    }
+  } catch (error) {
+    if ((error as Error)?.name !== 'ValueError') throw error;
+    return {
+      readable: false,
+      diagnostics: [`unreadable ${relativePath}: ${errorText(error)}`],
+      entries: new Map<string, InspectEntry>(),
+      aux: { shadowed: new Set<string>() },
+    };
+  }
+  if (!isDict(doc)) {
+    return {
+      readable: false,
+      diagnostics: [`${relativePath} is not a JSON object`],
+      entries: new Map<string, InspectEntry>(),
+      aux: { shadowed: new Set<string>() },
+    };
+  }
+  const [entries, problems, aux] = opencodeEntries(doc);
+  diagnostics.push(...problems);
+  return { readable: true, diagnostics, entries, aux };
+}
+
+/** Canonical-only OpenCode inspection: `opencode.json`. */
+function inspectOpenCodeClient(root: string): ParsedClient {
+  const relativePath = CONNECTION_PATHS['opencode'];
+  const state = inspectOpenCodePath(root, relativePath);
+  const diagnostics: string[] = [];
+  const block: Record<string, unknown> = {
+    present: state.present,
+    readable: state.present ? state.readable : true,
+    diagnostics,
+  };
+  if (state.diagnostic !== null) diagnostics.push(state.diagnostic);
+  let entries = new Map<string, InspectEntry>();
+  let aux: OpencodeAux = { shadowed: new Set<string>() };
+  if (state.readable && state.text !== null) {
+    const parsed = parseOpenCodeText(state.text, relativePath);
+    entries = parsed.entries;
+    aux = parsed.aux;
+    diagnostics.push(...parsed.diagnostics);
+    if (!parsed.readable) block['readable'] = false;
+  }
+  return [block, entries, aux];
+}
+
+/**
+ * (public block, private entries, aux) for one client's project file.
+ *
+ * Private entries carry full endpoints and argument lists for in-memory
+ * equivalence checks only; only the alignment verdict is ever emitted.
+ */
+function inspectClient(root: string, client: string): ParsedClient {
+  if (client === 'opencode') return inspectOpenCodeClient(root);
+  const relativePath = CONNECTION_PATHS[client];
+  const path = join(root, relativePath);
+  const outsideCheckout = escapesCheckout(root, relativePath);
+  const fileState = outsideCheckout
+    ? { present: false, regular: false, diagnostic: null }
+    : inspectRegularClientPath(root, relativePath);
+  const diagnostics: string[] = [];
+  const block: Record<string, unknown> = {
+    present: outsideCheckout ? false : fileState.present,
+    readable: outsideCheckout
+      ? false
+      : !fileState.present || fileState.regular,
+    diagnostics,
+  };
+  if (outsideCheckout) {
+    diagnostics.push(
+      `${relativePath} resolves outside the project root; checkout-only ` +
+        'boundary refused inspection — no external target was read',
+    );
+  } else if (fileState.diagnostic !== null) {
+    diagnostics.push(fileState.diagnostic);
+  }
+  let entries = new Map<string, InspectEntry>();
+  if ((block['present'] as boolean) && fileState.regular) {
+    let doc: unknown = null;
+    let text: string | null = null;
+    try {
+      text = readText(path);
+    } catch (error) {
+      if (
+        !isInspectionOSError(error) &&
+        (error as Error)?.name !== 'UnicodeDecodeError'
+      ) {
+        throw error;
+      }
+      block['readable'] = false;
+      diagnostics.push(
+        (error as Error)?.name === 'UnicodeDecodeError'
+          ? `unreadable ${relativePath}: not valid UTF-8 (${errorText(error)})`
+          : `unreadable ${relativePath}: ${errorText(pyOsError(error))}`,
+      );
+    }
+    if (text !== null) {
+      try {
+        if (client === 'codex') {
+          doc = tomlLoads(text);
+        } else if (isEmptyClientConfigText(text)) {
+          doc = new Map<string, unknown>();
+          diagnostics.push(`${relativePath}: ${EMPTY_CLIENT_CONFIG_DIAGNOSTIC}`);
+        } else {
+          try {
+            doc = jsonLoads(text);
+          } catch (inner) {
+            if ((inner as Error)?.name !== 'ValueError') throw inner;
+            doc = parseJsonc(text);
+            diagnostics.push(
+              `${relativePath} is not strict JSON; inspected with` +
+                ' JSONC tolerance',
+            );
+          }
+        }
+      } catch (error) {
+        if ((error as Error)?.name !== 'ValueError') throw error;
+        block['readable'] = false;
+        diagnostics.push(`unreadable ${relativePath}: ${errorText(error)}`);
+      }
+    }
+    if (doc !== null && doc !== undefined) {
+      let problems: string[] = [];
+      [entries, problems] =
+        client === 'claude' ? claudeEntries(doc) : codexEntries(doc);
+      diagnostics.push(...problems);
+    }
+  }
+  if (client === 'claude') {
+    diagnostics.push(...claudeSettingsDiagnostics(root));
+  }
+  return [block, entries, { shadowed: new Set<string>() }];
+}
+
+/** The endpoint-equivalence heuristic: one trailing slash is ignored. */
+function equivalentUrl(a: unknown, b: unknown): boolean {
+  const norm = (url: unknown): unknown =>
+    typeof url === 'string' && url.endsWith('/') ? url.slice(0, -1) : url;
+  return (
+    typeof a === 'string' && typeof b === 'string' && norm(a) === norm(b)
+  );
+}
+
 // --- Consumer-owned (tracked) alignment ------------------------------------------
 
 function alignedShapeHint(client: string, profile: Dict | null): string {
@@ -1828,14 +2930,6 @@ function memoryAlignment(
   server: string,
   profile: Dict | null,
 ): Record<string, unknown> {
-  // The import cycle matches Python: `mcp_configure.py` imports `atomic`
-  // and `parse_jsonc` from `memory_connections` at module top, so this
-  // module reaches `inspect_client`/`equivalent_url` only inside the
-  // function that calls them — a synchronous `require` keeps the Python
-  // signatures intact where `import()` would have forced `async`.
-  const mcpConfigure = createRequire(import.meta.url)(
-    './mcp_configure.ts',
-  ) as typeof import('./mcp_configure.ts');
   const relativePath = CONNECTION_PATHS[client];
   const verdict: Record<string, unknown> = {
     state: 'consumer-owned-unaligned',
@@ -1845,7 +2939,7 @@ function memoryAlignment(
     reasons: [] as string[],
     instruction: null,
   };
-  const [block, entries, aux] = mcpConfigure.inspectClient(root, client);
+  const [block, entries, aux] = inspectClient(root, client);
   if (!(block['present'] as boolean)) {
     (verdict['reasons'] as string[]).push(
       `${relativePath} is tracked but absent`,
@@ -1884,7 +2978,7 @@ function memoryAlignment(
           e.transport === 'remote' &&
           e.url !== null &&
           endpoint !== null &&
-          mcpConfigure.equivalentUrl(e.url, endpoint),
+          equivalentUrl(e.url, endpoint),
       )
       .map(([n]) => n),
   );
@@ -1963,7 +3057,7 @@ function memoryAlignment(
           reasons.push('the endpoint is not a credential-free http(s) URL');
         } else if (
           endpoint !== null &&
-          !mcpConfigure.equivalentUrl(entry.url, endpoint)
+          !equivalentUrl(entry.url, endpoint)
         ) {
           reasons.push(
             "the endpoint differs from this machine's" +
