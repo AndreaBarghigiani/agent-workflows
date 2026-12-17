@@ -2,10 +2,9 @@
  * TypeScript port of `scripts/t3_readiness.py` (issue #117): configure
  * optional T3 readiness and verify a consumer's declared checkout inputs.
  *
- * Runtime helpers (`install`, `memory_connections`, `setup_memory`) load
- * from the consumer's pinned library, the TypeScript module first: a pin
- * carrying only `*.py` helpers is reported as needing migration instead of
- * crashing. The generated bootstrap is the Node `.mjs` launcher and the
+ * The runtime helper `install` loads from the consumer's pinned library,
+ * the TypeScript module first: a pin carrying only `*.py` helpers is
+ * reported as needing migration instead of crashing. The generated bootstrap is the Node `.mjs` launcher and the
  * readiness action runs `node .agent-workflows-t3.mjs`; a Python-era
  * `.agent-workflows-t3.py` bootstrap or action is reported as needing
  * migration, never regenerated.
@@ -26,8 +25,9 @@ import {
   writeSync,
 } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { runGit } from './lib/git.ts';
+import { jsonDumps } from './lib/pyjson.ts';
 import { pyDecodeUtf8 } from './lib/pyio.ts';
 import {
   pyJsonLoads,
@@ -98,18 +98,7 @@ const REQUIRED_SET = new Set(REQUIRED);
 // ignored. The Basic Memory capability choice lives only in the installer's
 // capabilities file; this configuration keeps preparation mechanics only.
 const LEGACY_SET = new Set([...REQUIRED, 'skills']);
-// Deterministic relocation target for a recorded routing source that cannot
-// hold the tracked copy. Matches the established consumer convention: a
-// Markdown copy of the generated routing outside the generated directory.
-export const RELOCATED_ROUTING_SOURCE = '.agents/memory-routing.md';
-const GENERATED_ROUTING = '.agents/memory/config.md';
-const RESERVED_ROUTING_PATHS = new Set([
-  '.agents/memory/config.md',     // the generated routing destination itself
-  '.agents/memory/config.toml',   // the reviewed routing input
-  '.agents/memory.toml',          // retired v1 routing artifacts
-  '.agents/memory.local.toml',
-]);
-
+const LEGACY_MEMORY_KEYS = new Set(['enabled', 'routing_source']);
 // --- Python value semantics ----------------------------------------------------
 
 type Dict = Record<string, unknown> | Map<string, unknown>;
@@ -272,13 +261,36 @@ function pyEq(a: unknown, b: unknown): boolean {
 const SHLEX_WHITESPACE = ' \t\r\n';
 const SHLEX_QUOTES = '\'"';
 
-function shlexSplit(text: string): string[] {
+// The action check also needs to distinguish unquoted shell separators from
+// words with the same spelling. NUL cannot be part of a runnable shell word.
+const COMMAND_BOUNDARY = '\0';
+
+function shlexSplit(text: string, commandBoundaries = false): string[] {
   const words: string[] = [];
   let token = '';
   let state = ' '; // ' ' | 'a' | "'" | '"' | '\\'
   let escapedstate = ' ';
   let quoted = false;
+  let comment = false;
   for (const nextchar of text) {
+    if (comment) {
+      if (nextchar !== '\n') continue;
+      comment = false;
+    }
+    if (commandBoundaries && (state === ' ' || state === 'a')) {
+      if (state === ' ' && nextchar === '#') {
+        comment = true;
+        continue;
+      }
+      if ('\n;&|'.includes(nextchar)) {
+        if (token !== '' || quoted) words.push(token);
+        words.push(COMMAND_BOUNDARY);
+        token = '';
+        quoted = false;
+        state = ' ';
+        continue;
+      }
+    }
     if (state === ' ') {
       if (SHLEX_WHITESPACE.includes(nextchar)) {
         if (token !== '' || quoted) {
@@ -312,6 +324,10 @@ function shlexSplit(text: string): string[] {
       continue;
     }
     if (state === '\\') {
+      if (commandBoundaries && nextchar === '\n') {
+        state = escapedstate === 'a' && token === '' && !quoted ? ' ' : escapedstate;
+        continue;
+      }
       if (escapedstate !== 'a' && nextchar !== '\\' &&
           nextchar !== escapedstate) {
         token += '\\';
@@ -673,16 +689,16 @@ export function validate_config(data: unknown): Dict {
   if (profiles.length !== new Set(profiles).size) {
     throw new ValueError('Duplicate selected profile');
   }
+  // `memory` carries no routing: the legacy `enabled` and `routing_source`
+  // keys are accepted and ignored, like the legacy `skills` array.
   const memory = dictGet(data, 'memory');
-  const memoryKeys = isDict(memory) ? new Set(dictKeys(memory)) : new Set();
-  const memoryOk =
-    (memoryKeys.size === 1 && memoryKeys.has('routing_source')) ||
-    (memoryKeys.size === 2 &&
-      memoryKeys.has('enabled') &&
-      memoryKeys.has('routing_source'));
-  if (!isDict(memory) || !memoryOk) {
+  if (
+    !isDict(memory) ||
+    !dictKeys(memory).every((key) => LEGACY_MEMORY_KEYS.has(key))
+  ) {
     throw new ValueError(
-      'memory must declare routing_source (a legacy enabled boolean is tolerated)',
+      `${CONFIG} memory must be an empty object (legacy enabled and` +
+        ' routing_source keys are ignored)',
     );
   }
   if (
@@ -690,17 +706,6 @@ export function validate_config(data: unknown): Dict {
     typeof dictGet(memory, 'enabled') !== 'boolean'
   ) {
     throw new ValueError('memory enabled must be a boolean');
-  }
-  if (dictGet(memory, 'routing_source') !== null) {
-    relative_path(dictGet(memory, 'routing_source'));
-  }
-  if (
-    dictGetOr(memory, 'enabled', undefined) === false &&
-    dictGet(memory, 'routing_source') !== null
-  ) {
-    throw new ValueError(
-      'Memory-disabled configuration must set routing_source to null',
-    );
   }
   return data;
 }
@@ -862,51 +867,6 @@ function installer(library: string): Promise<HelperModule> {
   return load_helper(library, 'install.py');
 }
 
-/**
- * `json.dumps(value, indent=2)` — the sibling `memory_connections.ts`
- * resolved lazily through the `load_helper` checks. A serializing path on
- * a pin missing the helper reports `Missing path:` or the needed migration
- * instead of `ERR_MODULE_NOT_FOUND`; a `--check` that never serializes
- * never evaluates the import.
- */
-async function jsonDumps(value: unknown): Promise<string> {
-  const pin = dirname(dirname(fileURLToPath(import.meta.url)));
-  const module = await load_helper(pin, 'memory_connections.py');
-  if (typeof module.jsonDumps !== 'function') {
-    throw new ValueError(
-      'Pinned memory_connections.ts lacks jsonDumps; review the library pin',
-    );
-  }
-  return (module.jsonDumps as (member: unknown) => string)(value);
-}
-
-/**
- * Load the pinned `setup_memory.ts` for shared generated-routing checks.
- * The pinned `setup_memory.ts` resolves `memory_connections.ts` itself at
- * import time; loading that helper first reports a `.py`-only pin as a
- * needed migration and a pin missing both files as the `safe_path`
- * missing-path error, never a module resolution crash.
- */
-async function memory_helper(
-  library: string,
-  install: HelperModule,
-): Promise<HelperModule> {
-  void install;
-  // The pinned `setup_memory.ts` resolves `memory_connections.ts` at
-  // import time; loading it through the helper path first reports a
-  // missing or Python-only pin as a caught `ValueError`, never a module
-  // resolution crash.
-  await load_helper(library, 'memory_connections.py');
-  const module = await load_helper(library, 'setup_memory.py');
-  if (typeof module.expected_instructions !== 'function') {
-    throw new ValueError(
-      'Pinned setup_memory.py cannot classify generated routing; ' +
-        'review the library pin',
-    );
-  }
-  return module;
-}
-
 type WriteEntry = [string, 'link' | 'file', string | Buffer];
 
 /**
@@ -916,7 +876,6 @@ async function prerequisites(
   root: string,
   data: Dict,
   allowMissing = false,
-  checkNullRouting = true,
 ): Promise<[string, WriteEntry[]]> {
   check_base(root, data);
   const library = pinned_library(root, data);
@@ -1019,108 +978,6 @@ async function prerequisites(
       writes.push([dest, 'link', src]);
     }
   }
-  if (enabled) {
-    const target = safe_path(root, '.agents/memory/config.md', {
-      allowMissing: true,
-    });
-    const sourceName = dictGet(
-      dictGet(data, 'memory') as Dict,
-      'routing_source',
-    ) as string | null;
-    if (sourceName === null && checkNullRouting) {
-      const problem = nullGeneratedRoutingProblem(root);
-      if (problem !== null) throw new ValueError(problem);
-    }
-    let content: Buffer | null = null;
-    if (sourceName !== null) {
-      const source = safe_path(root, sourceName, { allowMissing: true });
-      const reconcile = (
-        install.repair_command as (
-          source: string,
-          project: string,
-          script?: string,
-          options?: string[],
-        ) => string
-      )(library, root, 't3_readiness.py', ['--reconcile-routing-source']);
-      if (!existsSync(source)) {
-        let remedy: string;
-        if (existsSync(target)) {
-          remedy =
-            'repair from the consumer root: ' +
-            `\`${reconcile}\`; it` +
-            ' writes the tracked source with the current' +
-            ' generated routing bytes';
-        } else {
-          const memoryRepair = (
-            install.repair_command as (
-              source: string,
-              project: string,
-              script?: string,
-              options?: string[],
-            ) => string
-          )(library, root, 'setup_memory.py');
-          remedy =
-            'restore the generated routing first with' +
-            ` \`${memoryRepair}\` (reviewed --portable input` +
-            ' when routing is unconfigured), then reconcile';
-        }
-        throw new ValueError(
-          `Routing source ${sourceName} recorded in ${CONFIG}` +
-            ' memory.routing_source is missing;' +
-            ` ${remedy}`,
-        );
-      }
-      if (source === target) {
-        throw new ValueError(
-          `Routing source ${sourceName} recorded in ${CONFIG}` +
-            ' memory.routing_source conflicts with the generated destination;' +
-            ` repair from the consumer root: \`${reconcile}\``,
-        );
-      }
-      if (!isFile(source)) {
-        throw new ValueError(
-          `Routing source ${sourceName} recorded in ${CONFIG}` +
-            ' memory.routing_source must be a separate, reviewed' +
-            ' non-secret file',
-        );
-      }
-      content = tryFs(() => readFileSync(source));
-    }
-    if (existsSync(target)) {
-      if (!isFile(target)) {
-        throw new ValueError('Memory routing conflicts with a non-file');
-      }
-      if (
-        content !== null &&
-        !tryFs(() => readFileSync(target)).equals(content)
-      ) {
-        const reconcile = (
-          install.repair_command as (
-            source: string,
-            project: string,
-            script?: string,
-            options?: string[],
-          ) => string
-        )(library, root, 't3_readiness.py', ['--reconcile-routing-source']);
-        throw new ValueError(
-          'Generated routing .agents/memory/config.md differs from' +
-            ` source ${sourceName} recorded in ${CONFIG}` +
-            ' memory.routing_source; repair from the consumer root:' +
-            ` \`${reconcile}\`; it rewrites the tracked source with the` +
-            ' generated bytes and refuses customized generated' +
-            ' routing, which stays reviewed setup_memory territory',
-        );
-      }
-    } else if (content === null) {
-      throw new ValueError(
-        'Memory routing missing and memory.routing_source is null in' +
-          ` ${CONFIG}; declare an explicit reviewed non-secret` +
-          ' routing_source (see docs/t3-checkout-readiness.md)',
-      );
-    } else {
-      writes.push([target, 'file', content]);
-    }
-  }
   if (writes.length && !allowMissing) {
     throw new ValueError(
       `Declared prerequisite missing: ${relative(root, writes[0][0])}; ` +
@@ -1160,9 +1017,9 @@ function with_managed_id(item: Dict): Dict {
 }
 
 /** Shell tokens of a command, or null when it is not valid shell syntax. */
-function command_tokens(command: unknown): string[] | null {
+function command_tokens(command: unknown, commandBoundaries = false): string[] | null {
   try {
-    return shlexSplit(String(command ?? ''));
+    return shlexSplit(String(command ?? ''), commandBoundaries);
   } catch (error) {
     if (error instanceof ValueError) return null;
     throw error;
@@ -1398,7 +1255,7 @@ async function action_plan(root: string): Promise<Plan> {
       return [
         path,
         previous,
-        Buffer.from(`${await jsonDumps(next)}\n`, 'utf8'),
+        Buffer.from(`${jsonDumps(next)}\n`, 'utf8'),
       ];
     }
     // An exact Python-era action is updated in place — the generated
@@ -1427,7 +1284,7 @@ async function action_plan(root: string): Promise<Plan> {
       return [
         path,
         previous,
-        Buffer.from(`${await jsonDumps(next)}\n`, 'utf8'),
+        Buffer.from(`${jsonDumps(next)}\n`, 'utf8'),
       ];
     }
     // The plain action carrying a retired identifier: rewrite the id
@@ -1444,7 +1301,7 @@ async function action_plan(root: string): Promise<Plan> {
       return [
         path,
         previous,
-        Buffer.from(`${await jsonDumps(next)}\n`, 'utf8'),
+        Buffer.from(`${jsonDumps(next)}\n`, 'utf8'),
       ];
     }
   }
@@ -1462,7 +1319,7 @@ async function action_plan(root: string): Promise<Plan> {
   return [
     path,
     previous,
-    Buffer.from(`${await jsonDumps(current)}\n`, 'utf8'),
+    Buffer.from(`${jsonDumps(current)}\n`, 'utf8'),
   ];
 }
 
@@ -1650,6 +1507,27 @@ function expectedRegistrationCommand(root: string): string {
   return command;
 }
 
+function runs_retired_memory_setup(command: unknown): boolean {
+  const tokens = command_tokens(command, true) ?? [];
+  const assignment = /^[a-zA-Z_][a-zA-Z_0-9]*=/;
+  return tokens.some((_, start) => {
+    if (start > 0 && tokens[start - 1] !== COMMAND_BOUNDARY) return false;
+    let index = start;
+    while (assignment.test(tokens[index] ?? '')) index += 1;
+    if (basename(tokens[index] ?? '') === 'env') {
+      index += 1;
+      if (['-i', '--ignore-environment'].includes(tokens[index])) index += 1;
+      if (tokens[index] === '--') index += 1;
+      while (assignment.test(tokens[index] ?? '')) index += 1;
+    }
+    return (
+      basename(tokens[index] ?? '') === 'node' &&
+      basename(tokens[index + 1] ?? '') === 'agent-workflows.ts' &&
+      ['setup_memory_connections', 'setup_memory'].includes(tokens[index + 2])
+    );
+  });
+}
+
 /**
  * Offline registration verdict for `--check`. T3 import derives its own
  * ID, so IDs are never compared. A command that runs the current launcher
@@ -1692,6 +1570,19 @@ export function registration_report(
   const firstCreationAction = entries.find(
     (item) => dictGet(item, 'runOnWorktreeCreate') === true,
   );
+  for (const item of entries) {
+    if (item !== firstCreationAction && !sameName(item) && !runsReadinessLauncher(item)) {
+      continue;
+    }
+    if (runs_retired_memory_setup(dictGet(item, 'command'))) {
+      throw new ValueError(
+        'T3 action registration: stale; a captured action still runs a retired' +
+          ' memory command (setup_memory or setup_memory_connections). Edit the existing action in T3' +
+          ' project settings to remove that step, then capture the effective' +
+          ' action list and rerun --check with --registration-evidence',
+      );
+    }
+  }
   const worktreeWarning = (matched: Dict): string[] => {
     if (!entries.some((item) => dictHas(item, 'runOnWorktreeCreate'))) {
       return [];
@@ -1810,15 +1701,24 @@ function replace_bytes(
 export async function assess(root: string): Promise<string[]> {
   const resolved = pyResolve(root);
   const data = load(resolved);
+  const memory = dictGet(data, 'memory');
+  const leftover = isDict(memory) && dictHas(memory, 'routing_source')
+    ? [
+        `Leftover memory.routing_source in ${CONFIG} is ignored by this` +
+          ' version; remove it (see docs/memory/migration.md).',
+      ]
+    : [];
   if (dictGet(data, 'choice') === 'declined') {
     return [
       'T3 readiness declined; no T3 configuration or connectivity required',
+      ...leftover,
     ];
   }
   await prerequisites(resolved, data);
   return [
     'Checkout prerequisites ready; action registration, execution, ' +
       'discovery and MCP are separate observations',
+    ...leftover,
   ];
 }
 
@@ -1828,7 +1728,7 @@ export async function configure(root: string): Promise<void> {
   if (dictGet(data, 'choice') !== 'enabled') {
     throw new ValueError('Action configuration requires enabled T3 readiness');
   }
-  const [library] = await prerequisites(resolved, data, true, false);
+  const [library] = await prerequisites(resolved, data, true);
   const plans = await generated_plan(resolved, library);
   // Capture every baseline and preflight every conflict before writing
   // either asset.
@@ -1874,475 +1774,6 @@ export async function restore_missing(root: string): Promise<void> {
   await assess(resolved);
 }
 
-export function source_must_move(root: string, source: string[]): boolean {
-  /** Whether the recorded source path cannot hold the tracked routing copy. */
-  const name = source.join('/');
-  if (RESERVED_ROUTING_PATHS.has(name)) return true;
-  const result = runGit(root, ['check-ignore', '-q', '--', name]);
-  return result.status !== 1;
-}
-
-function gitDiffClean(root: string, args: string[]): boolean {
-  const result = runGit(root, args);
-  if (result.status === 0) return true;
-  if (result.status === 1) return false;
-  throw new ValueError(
-    pyStrip(result.stderr) || `git ${args.join(' ')} failed`,
-  );
-}
-
-/**
- * Index flags that make `git diff` unable to see working-tree drift.
- * This duplicates the small predicate in memory_connections because this
- * module must load that pinned helper lazily and this check is synchronous
- * prerequisite state. `git ls-files -v` lowercases the marker for
- * assume-unchanged and uses `S` for skip-worktree (`s` when both are set).
- */
-function hiddenDriftFlag(root: string, relativeName: string): string | null {
-  const result = runGit(root, ['ls-files', '-v', '-z', '--', relativeName]);
-  if (result.status !== 0) {
-    throw new ValueError(
-      pyStrip(result.stderr) || `git ls-files failed for ${relativeName}`,
-    );
-  }
-  const entry = result.stdout.split('\0')[0];
-  if (!entry) return null;
-  const marker = entry[0];
-  if (marker === 'h') return 'assume-unchanged';
-  if (marker === 'S') return 'skip-worktree';
-  if (marker === 's') return 'assume-unchanged and skip-worktree';
-  return null;
-}
-
-/**
- * Whether a null routing source can propagate the generated routing to a
- * fresh worktree. The generated file itself is the tracked copy in that
- * configuration, so it must be unignored, committed in HEAD, and clean in
- * both the index and the working tree. Content equivalence with the
- * reviewed routing input is checked separately by routing_source_status:
- * prepare/check cannot require `.agents/memory/config.toml`, which is
- * intentionally absent from fresh worktrees.
- */
-function nullGeneratedRoutingProblem(root: string): string | null {
-  const target = safe_path(root, GENERATED_ROUTING, { allowMissing: true });
-  const remedy =
-    'make it unignored, tracked in HEAD and clean in the index and' +
-    ' working tree, or declare a reviewed non-secret memory.routing_source';
-  if (!existsSync(target)) {
-    return (
-      `Generated routing ${GENERATED_ROUTING} is missing and` +
-      ' memory.routing_source is null; restore it in the main checkout' +
-      ` with setup_memory, then ${remedy}`
-    );
-  }
-  if (!isFile(target)) {
-    return (
-      `Generated routing ${GENERATED_ROUTING} is not a file; preserve` +
-      ` and review it, then ${remedy}`
-    );
-  }
-  const ignored = runGit(root, [
-    'check-ignore',
-    '-q',
-    '--no-index',
-    '--',
-    GENERATED_ROUTING,
-  ]);
-  if (ignored.status === 0) {
-    return (
-      `Generated routing ${GENERATED_ROUTING} is ignored while` +
-      ` memory.routing_source is null; ${remedy}`
-    );
-  }
-  if (ignored.status !== 1) {
-    throw new ValueError(
-      pyStrip(ignored.stderr) || 'git check-ignore failed',
-    );
-  }
-  const inHead = runGit(root, [
-    'cat-file',
-    '-e',
-    `HEAD:${GENERATED_ROUTING}`,
-  ]).status === 0;
-  if (!inHead) {
-    const inIndex = runGit(root, [
-      'ls-files',
-      '--error-unmatch',
-      '--',
-      GENERATED_ROUTING,
-    ]).status === 0;
-    return (
-      `Generated routing ${GENERATED_ROUTING} is ` +
-      (inIndex
-        ? 'staged but not committed in HEAD'
-        : 'untracked') +
-      ` while memory.routing_source is null; ${remedy}`
-    );
-  }
-  const hidden = hiddenDriftFlag(root, GENERATED_ROUTING);
-  if (hidden !== null) {
-    return (
-      `Generated routing ${GENERATED_ROUTING} is marked ${hidden}; these ` +
-      'index flags can hide working-tree drift from git diff — clear or ' +
-      'review the flag before relying on a null memory.routing_source'
-    );
-  }
-  const worktreeClean = gitDiffClean(root, [
-    'diff',
-    '--quiet',
-    '--',
-    GENERATED_ROUTING,
-  ]);
-  const indexClean = gitDiffClean(root, [
-    'diff',
-    '--cached',
-    '--quiet',
-    'HEAD',
-    '--',
-    GENERATED_ROUTING,
-  ]);
-  if (!worktreeClean || !indexClean) {
-    return (
-      `Generated routing ${GENERATED_ROUTING} differs from HEAD in the` +
-      ' index or working tree; commit the current generated routing or' +
-      ' restore the committed bytes before relying on a null' +
-      ' memory.routing_source'
-    );
-  }
-  return null;
-}
-
-export async function routing_source_status(
-  root: string,
-): Promise<string[]> {
-  /** Read-only drift check of the recorded routing source; never writes. */
-  const resolved = pyResolve(root);
-  if (!isFile(join(resolved, CONFIG))) {
-    return [`No ${CONFIG}; routing-source check not applicable`];
-  }
-  const data = load(resolved);
-  if (dictGet(data, 'choice') !== 'enabled') {
-    return ['T3 readiness declined; routing-source check not applicable'];
-  }
-  let library: string;
-  try {
-    library = pinned_library(resolved, data);
-  } catch (error) {
-    if (error instanceof ValueError) {
-      throw new ValueError(
-        `Declared library ${dictGet(data, 'library')} is unavailable for the` +
-          ` routing-source check: ${error.message}`,
-      );
-    }
-    throw error;
-  }
-  const install = await installer(library);
-  const recorded = (
-    install.read_capabilities as (project: string) => string | null
-  )(resolved);
-  if (recorded !== 'enabled') {
-    return [
-      'Basic Memory is not enabled in the recorded choice;' +
-        ' routing-source check not applicable',
-    ];
-  }
-  const sourceName = dictGet(
-    dictGet(data, 'memory') as Dict,
-    'routing_source',
-  ) as string | null;
-  if (sourceName === null) {
-    const problem = nullGeneratedRoutingProblem(resolved);
-    if (problem !== null) throw new ValueError(problem);
-  }
-  const reconcile = (
-    install.repair_command as (
-      source: string,
-      project: string,
-      script?: string,
-      options?: string[],
-    ) => string
-  )(library, resolved, 't3_readiness.py', ['--reconcile-routing-source']);
-  const memoryRepair = (
-    install.repair_command as (
-      source: string,
-      project: string,
-      script?: string,
-      options?: string[],
-    ) => string
-  )(library, resolved, 'setup_memory.py');
-  const [, state] = await (
-    (await memory_helper(library, install)).expected_instructions as (
-      project: string,
-    ) => [string, string]
-  )(resolved);
-  if (state === 'missing') {
-    throw new ValueError(
-      'Generated routing .agents/memory/config.md is absent; restore it' +
-        ` first with \`${memoryRepair}\` (reviewed --portable input when` +
-        ' routing is unconfigured) before reconciling the recorded source',
-    );
-  }
-  if (state === 'stale') {
-    throw new ValueError(
-      'Generated routing .agents/memory/config.md is stale; refresh it' +
-        ` first with \`${memoryRepair}\``,
-    );
-  }
-  if (state === 'customized') {
-    throw new ValueError(
-      'Generated routing .agents/memory/config.md is customized;' +
-        ' preserve and review an explicit edit ' +
-        (sourceName === null
-          ? 'before relying on a null memory.routing_source'
-          : 'before reconciling the recorded source'),
-    );
-  }
-  const generated = tryFs(() =>
-    readFileSync(safe_path(resolved, '.agents/memory/config.md')),
-  );
-  if (sourceName === null) {
-    return [
-      `Generated routing ${GENERATED_ROUTING} is tracked in HEAD, clean` +
-        ' and current; null memory.routing_source needs no separate' +
-        ' routing source',
-    ];
-  }
-  const source = safe_path(resolved, sourceName, { allowMissing: true });
-  if (existsSync(source) && !isFile(source)) {
-    throw new ValueError(
-      `Routing source ${sourceName} recorded in ${CONFIG}` +
-        ' memory.routing_source is not a file; preserve and review',
-    );
-  }
-  const drift: string[] = [];
-  if (source_must_move(resolved, relative_path(sourceName))) {
-    drift.push('the recorded path cannot hold the tracked routing copy');
-  }
-  if (!existsSync(source)) {
-    drift.push('the named file is missing');
-  } else if (!tryFs(() => readFileSync(source)).equals(generated)) {
-    drift.push('the named file differs from .agents/memory/config.md');
-  }
-  if (drift.length) {
-    throw new ValueError(
-      `Routing source ${sourceName} recorded in ${CONFIG}` +
-        ` memory.routing_source drifted: ${drift.join('; ')}; repair from` +
-        ` the consumer root: \`${reconcile}\`; it writes the exact generated` +
-        ' routing bytes and repoints the manifest only when the path must' +
-        ' move',
-    );
-  }
-  return [
-    `Routing source ${sourceName} matches .agents/memory/config.md;` +
-      ' no reconciliation needed',
-  ];
-}
-
-export async function reconcile_routing_source(
-  root: string,
-): Promise<string[]> {
-  /** Reconcile manifest, tracked source and generated routing explicitly. */
-  const resolved = pyResolve(root);
-  const data = load(resolved);
-  if (dictGet(data, 'choice') !== 'enabled') {
-    throw new ValueError(
-      'Routing-source reconciliation requires enabled T3 readiness',
-    );
-  }
-  const library = pinned_library(resolved, data);
-  const install = await installer(library);
-  const recorded = (
-    install.read_capabilities as (project: string) => string | null
-  )(resolved);
-  if (recorded === null) {
-    throw new ValueError(
-      `Memory choice not recorded in ${install.CAPABILITIES_FILE};` +
-        ' record it before reconciling a routing source',
-    );
-  }
-  if (recorded !== 'enabled') {
-    throw new ValueError(
-      'Basic Memory is declined in the recorded choice; there is no' +
-        ' routing source to reconcile',
-    );
-  }
-  const sourceName = dictGet(
-    dictGet(data, 'memory') as Dict,
-    'routing_source',
-  ) as string | null;
-  if (sourceName === null) {
-    throw new ValueError(
-      `memory.routing_source is null in ${CONFIG}; declaring a reviewed` +
-        ' non-secret routing source is an explicit setup choice (see' +
-        ' docs/t3-checkout-readiness.md), never implicit reconciliation',
-    );
-  }
-  const memoryRepair = (
-    install.repair_command as (
-      source: string,
-      project: string,
-      script?: string,
-      options?: string[],
-    ) => string
-  )(library, resolved, 'setup_memory.py');
-  const [, state] = await (
-    (await memory_helper(library, install)).expected_instructions as (
-      project: string,
-    ) => [string, string]
-  )(resolved);
-  if (state === 'missing') {
-    throw new ValueError(
-      'Generated routing .agents/memory/config.md is absent; restore it' +
-        ` first with \`${memoryRepair}\` (reviewed --portable input when` +
-        ' routing is unconfigured); reconciliation never invents routing',
-    );
-  }
-  if (state === 'stale') {
-    throw new ValueError(
-      'Generated routing .agents/memory/config.md is stale; refresh it' +
-        ` first with \`${memoryRepair}\``,
-    );
-  }
-  if (state === 'customized') {
-    throw new ValueError(
-      'Generated routing .agents/memory/config.md is customized;' +
-        ' preserve and review an explicit edit; reconciliation never' +
-        ' overwrites reviewed routing',
-    );
-  }
-  const generated = tryFs(() =>
-    readFileSync(safe_path(resolved, '.agents/memory/config.md')),
-  );
-  const recordedParts = relative_path(sourceName);
-  let destParts: string[];
-  let repoint: boolean;
-  if (source_must_move(resolved, recordedParts)) {
-    destParts = purePath(RELOCATED_ROUTING_SOURCE).parts;
-    repoint =
-      destParts.length !== recordedParts.length ||
-      destParts.some((part, i) => part !== recordedParts[i]);
-  } else {
-    destParts = recordedParts;
-    repoint = false;
-  }
-  if (source_must_move(resolved, destParts)) {
-    throw new ValueError(
-      `Routing source destination ${destParts.join('/')} cannot hold the` +
-        ' tracked copy; preserve and review .gitignore or the recorded' +
-        ' routing_source before reconciliation',
-    );
-  }
-  const dest = safe_path(resolved, destParts.join('/'), {
-    allowMissing: true,
-  });
-  if (existsSync(dest) && !isFile(dest)) {
-    throw new ValueError(
-      `Routing source destination ${destParts.join('/')} is not a file; ` +
-        'preserve and review',
-    );
-  }
-  const previous = existsSync(dest) ? tryFs(() => readFileSync(dest)) : null;
-  if (
-    repoint &&
-    previous !== null &&
-    !previous.equals(generated)
-  ) {
-    throw new ValueError(
-      `Relocation target ${destParts.join('/')} exists with different ` +
-        'content; preserve and review',
-    );
-  }
-  const reports: string[] = [];
-  if (previous === null || !previous.equals(generated)) {
-    if (previous === null) {
-      create_missing(resolved, [[dest, 'file', generated]]);
-      reports.push(
-        `Wrote tracked routing source ${destParts.join('/')}` +
-          ' with the generated routing',
-      );
-    } else {
-      replace_bytes(resolved, dest, previous, generated);
-      reports.push(
-        `Rewrote tracked routing source ${destParts.join('/')}` +
-          ' with the generated routing',
-      );
-    }
-  }
-  if (repoint) {
-    const updated = dictSpread(
-      data,
-      'memory',
-      dictSpread(
-        dictGet(data, 'memory') as Dict,
-        'routing_source',
-        destParts.join('/'),
-      ),
-    );
-    validate_config(updated);
-    const configPath = safe_path(resolved, CONFIG);
-    const prior = tryFs(() => readFileSync(configPath));
-    const expectedConfig = Buffer.from(
-      `${await jsonDumps(updated)}\n`,
-      'utf8',
-    );
-    if (!prior.equals(expectedConfig)) {
-      try {
-        replace_bytes(resolved, configPath, prior, expectedConfig);
-      } catch (error) {
-        if (isValueOrOSError(error)) {
-          throw new ValueError(
-            `Routing source writes completed (${reports.join('; ')});` +
-              ` manifest update failed: ${errorText(error)}; review and rerun`,
-          );
-        }
-        throw error;
-      }
-    }
-    reports.push(
-      `Repointed memory.routing_source in ${CONFIG}:` +
-        ` ${sourceName} -> ${destParts.join('/')}`,
-    );
-    if (existsSync(join(resolved, ...recordedParts))) {
-      reports.push(
-        `Left ${sourceName} untouched; retire it through` +
-          ' the normal reviewed migration',
-      );
-    }
-  }
-  if (!reports.length) {
-    reports.push(
-      `Routing source ${destParts.join('/')} already matches` +
-        ' the generated routing',
-    );
-  }
-  const touched = [destParts.join('/'), CONFIG];
-  if (repoint) touched.push(recordedParts.join('/'));
-  const status = runGit(resolved, [
-    'status',
-    '--porcelain',
-    '--',
-    ...touched,
-  ]);
-  if (status.status === 0) {
-    reports.push(
-      ...pySplitlines(status.stdout).map((line) => `git status: ${line}`),
-    );
-  }
-  try {
-    reports.push(...(await assess(resolved)));
-    await check_action(resolved);
-  } catch (error) {
-    if (isValueOrOSError(error)) {
-      throw new ValueError(
-        `Routing source reconciled (${reports.join('; ')}); readiness` +
-          ` still reports: ${errorText(error)}`,
-      );
-    }
-    throw error;
-  }
-  return reports;
-}
-
 export async function record_choice(
   root: string,
   choice: string,
@@ -2358,7 +1789,7 @@ export async function record_choice(
       ['library', '.agent-workflows'],
       ['base', ''],
       ['profiles', []],
-      ['memory', new Map([['routing_source', null]])],
+      ['memory', new Map<string, unknown>()],
     ]);
   } else {
     if (configFile === undefined) {
@@ -2385,10 +1816,10 @@ export async function record_choice(
     }
   }
   if (choice === 'enabled') {
-    const [library] = await prerequisites(resolved, data, true, false);
+    const [library] = await prerequisites(resolved, data, true);
     await generated_plan(resolved, library);
   }
-  const content = Buffer.from(`${await jsonDumps(data)}\n`, 'utf8');
+  const content = Buffer.from(`${jsonDumps(data)}\n`, 'utf8');
   if (previous === null) {
     create_missing(resolved, [[path, 'file', content]]);
   } else {
@@ -2406,7 +1837,7 @@ export async function record_choice(
 const PROG = 'agent-workflows.ts t3_readiness';
 const USAGE =
   `usage: ${PROG} [-h] --project PROJECT\n` +
-  '                       (--check | --prepare | --configure-action | --record-choice {enabled,declined} | --check-routing-source | --reconcile-routing-source)\n' +
+  '                       (--check | --prepare | --configure-action | --record-choice {enabled,declined})\n' +
   '                       [--config-file CONFIG_FILE] [--replace-choice]\n' +
   '                       [--registration-evidence REGISTRATION_EVIDENCE]';
 
@@ -2423,8 +1854,6 @@ const HELP_TEXT =
   '  --prepare\n' +
   '  --configure-action\n' +
   '  --record-choice {enabled,declined}\n' +
-  '  --check-routing-source\n' +
-  '  --reconcile-routing-source\n' +
   '  --config-file CONFIG_FILE\n' +
   '  --replace-choice\n' +
   '  --registration-evidence REGISTRATION_EVIDENCE\n';
@@ -2452,8 +1881,6 @@ interface OptionSpec {
     | 'prepare'
     | 'configure_action'
     | 'record_choice'
-    | 'check_routing_source'
-    | 'reconcile_routing_source'
     | 'config_file'
     | 'replace_choice'
     | 'registration_evidence';
@@ -2478,18 +1905,6 @@ const OPTIONS: OptionSpec[] = [
     takesValue: true,
     mutex: true,
   },
-  {
-    names: ['--check-routing-source'],
-    dest: 'check_routing_source',
-    takesValue: false,
-    mutex: true,
-  },
-  {
-    names: ['--reconcile-routing-source'],
-    dest: 'reconcile_routing_source',
-    takesValue: false,
-    mutex: true,
-  },
   { names: ['--config-file'], dest: 'config_file', takesValue: true, mutex: false },
   {
     names: ['--replace-choice'],
@@ -2510,8 +1925,6 @@ const MODES = [
   '--prepare',
   '--configure-action',
   '--record-choice',
-  '--check-routing-source',
-  '--reconcile-routing-source',
 ];
 
 function isOptionLike(token: string): boolean {
@@ -2700,14 +2113,6 @@ async function runMain(argv: string[]): Promise<number> {
         'Checkout prerequisites prepared; fresh-session discovery and ' +
           'MCP connectivity: unverified',
       );
-    } else if (values.check_routing_source === true) {
-      for (const message of await routing_source_status(root)) {
-        console.log(message);
-      }
-    } else if (values.reconcile_routing_source === true) {
-      for (const message of await reconcile_routing_source(root)) {
-        console.log(message);
-      }
     } else {
       const messages = await assess(root);
       const declined = messages.some((message) =>

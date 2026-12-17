@@ -30,7 +30,7 @@
       "workflows": ["*"],
       "guidance": [
         ".agents/skills/setup-basic-memory/references/client-connection.md",
-        "docs/memory/connections.md"
+        "docs/memory/configuration.md"
       ],
       "connection": {
         "type": "remote",

@@ -133,7 +133,7 @@ describe('ManifestTests', () => {
     const service = (data.get('services') as Map<string, unknown>[])[0];
     // Guidance references the shipped client-connection contract; the
     // endpoint and bearer-token env-var name stay in the machine-local
-    // profile the manifest only points at.
+    // note the manifest only points at.
     assert.ok(
       (service.get('guidance') as string[]).includes(
         '.agents/skills/setup-basic-memory/references/client-connection.md',
@@ -143,7 +143,7 @@ describe('ManifestTests', () => {
     assert.ok(!connection.has('url'));
     assert.ok(
       (connection.get('local_config_ref') as string).includes(
-        'memory-connection.toml',
+        'machine-local note',
       ),
     );
   });

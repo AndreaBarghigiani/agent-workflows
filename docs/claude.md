@@ -80,12 +80,13 @@ reviewed step (`update-agent-workflows`); this procedure does not change it.
 3. Run the same installer command as before with `--claude-skills` added. If
    the capabilities file exists, omit `--memory` to reuse the recorded choice;
    a different value is refused. Then run the same command with `--check`.
-4. For an existing memory-enabled consumer with reviewed routing, also run:
-   `node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-skills`
-   and repeat with `--check`. Preserve an existing `--share-config` choice.
-   New memory setup still requires the reviewed portable routing input described
-   in `setup-basic-memory`. These commands create local links only; configure
-   Claude's MCP connection separately under the consumer's existing authorization.
+4. For a memory-enabled consumer the same installer run also mirrors the
+   `setup-basic-memory` link into `.claude/skills`, and its `--check` verifies
+   it; no other command is needed. A consumer without a routing block uses the
+   `setup-basic-memory` skill to review and edit `AGENTS.md`. These commands
+   create local links only; register Claude's MCP connection separately
+   through [`configure-mcp`](../.agents/skills/configure-mcp/SKILL.md) under
+   the consumer's existing authorization.
 5. Review the result. Expected changes are new symlinks under `.claude/skills/`
    and no edit to existing files. Existing `AGENTS.md` policy blocks should be
    unchanged.
@@ -111,8 +112,8 @@ broken link or byte-exact copy of a retired toolkit skill (currently
 
 ## Gaps
 
-- The `setup-basic-memory` link requires `setup_memory.ts --claude-skills`, and
-  Basic Memory's own skills come from the
+- The `setup-basic-memory` link for an enabled consumer comes from the
+  installer's `--claude-skills`, and Basic Memory's own skills come from the
   [upstream installer](memory/upstream-skills.md); local
   installation does not establish a working Claude MCP connection.
 - T3 worktree checkouts (`scripts/t3_readiness.ts`) do not create
@@ -136,18 +137,19 @@ to the bounded scanner are likewise reported before writes.
 ## Basic Memory connection and verification
 
 For a memory-enabled consumer, retain `.agent-workflows-capabilities.json`
-and the reviewed routing in `.agents/memory/config.toml` and `config.md`.
-Do not infer a project from the checkout name or another client's default.
-Run local memory setup and validation from the consumer root:
+and the managed memory block in the tracked `AGENTS.md`, which holds the
+reviewed routing. Do not infer a project from the checkout name or another
+client's default. Run the local link check from the consumer root:
 
 ```bash
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-skills
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-skills --check
+node .agent-workflows/bin/agent-workflows.ts install --project . --claude-skills --check
 ```
 
-Preserve `--share-config` on both commands when previously selected. Initial
-routing setup still needs reviewed input; these refresh commands cannot supply
-it. Memory declined means this procedure is not applicable.
+The installer owns the `setup-basic-memory` link in both skill directories;
+the routing block is the owner's reviewed edit, guided by that skill, and a
+consumer without the block follows the skill's routing reference (see
+[configuration](memory/configuration.md)). Memory declined means this
+procedure is not applicable.
 
 If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
 
@@ -189,12 +191,10 @@ destination independently of Claude's scope label. Never run
 setup. A manual owner-authorized home edit is a separate operation, outside
 this checkout boundary.
 
-For an opted-in consumer (routing `[connection] clients` includes `claude`),
-the helpers generate the project-scope entry instead: a git-ignored root
-`.mcp.json` with an `mcpServers.<name>` HTTP entry rendered from the machine
-profile — `Bearer ${VAR}` placeholder, never a value. A local-scope entry in
-the checkout's project record or a `disabledMcpjsonServers` record in an applicable
-settings file shadows or disables it and is reported, never edited.
+A local-scope entry in the checkout's project record or a
+`disabledMcpjsonServers` record in an applicable settings file shadows or
+disables a project-scope `.mcp.json` entry; inspect both before assuming a
+shared entry is used.
 
 Approval comes from `enabledMcpjsonServers` or `enableAllProjectMcpServers`
 in a settings file, or from a one-time interactive prompt. When it counts:
@@ -228,9 +228,7 @@ servers without the interactive prompt according to upstream.
 This is not verified here: the recorded sandbox run retained the user entry.
 The live pilot must check both `claude -p` and T3/SDK sessions without recorded approval.
 Runtime-only sources (`--settings`, `--setting-sources`, permission modes)
-cannot be inspected and are documented here as a limitation. Merging preserves
-unrelated `.mcp.json` content, and a tracked `.mcp.json` is refused.
-See [project-scope client connections](memory/connections.md).
+cannot be inspected and are documented here as a limitation.
 
 Use the reviewed service endpoint or launch command and the configured Claude
 server mapping, preserving authentication references without displaying secrets.
@@ -293,39 +291,21 @@ for a session in either direction — `1`/`true`/`yes`/`on` disables auto
 memory, `0`/`false`/`no`/`off` enables it — so a host can keep it off
 without touching this consumer's files; the helper never sets it.
 
-To opt this checkout out, run:
+The toolkit no longer records or replays the opt-out, and no toolkit command
+writes the Claude settings. To opt this checkout out, set
+`autoMemoryEnabled: false` yourself, in one of two files:
 
-```bash
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
-  --claude-skills --claude-auto-memory off
-```
+- `.claude/settings.local.json`, untracked: the setting applies to this
+  checkout only and nothing is committed. In a linked worktree the worktree's
+  own local file is the one to edit.
+- `.claude/settings.json`, tracked: the setting is shared with everyone who
+  clones the repository.
 
-The flag requires `--claude-skills` and `off` is the only value. It records
-the choice as `[claude] auto_memory = "off"` in the reviewed routing
-(`.agents/memory/config.toml`), so `update-agent-workflows` reruns replay it
-without the flag — the plan notes the recorded opt-in instead — and it
-merges `autoMemoryEnabled: false` into the untracked
-`.claude/settings.local.json`, preserving unrelated keys and JSON
-formatting. In a linked worktree this write still uses the worktree's own
-local file. It refuses, before any write, when the file is tracked (untrack
-it and keep it ignored; the helper adds no ignore entry), when its JSON is
-unparseable or not an object, and when it already sets
-`autoMemoryEnabled: true` — an explicit owner choice it never overrides. The
-merge affects only the setting. Existing notes stay under
+Keep unrelated keys. A higher-precedence source from the list above, or a
+recognized `CLAUDE_CODE_DISABLE_AUTO_MEMORY` value, still wins, and local
+settings win over committed ones. Existing notes stay under
 `~/.claude/projects/<slug>/memory/`, and toggling the setting back on is the
 owner's to do.
-
-`--check` is read-only and reports the effective setting across the
-inspectable layers. In a linked worktree it warns when the main checkout's
-local file overrides the worktree's or can't be read. An opted-in consumer whose
-own local file no longer carries `autoMemoryEnabled: false` fails with a
-repair command. A higher-precedence source that wins — a managed
-`autoMemoryEnabled` value or a recognized env override — is a warning naming
-the winner, and runtime-only sources plus unreadable managed settings are
-flagged as uninspectable rather than assumed. A consumer that never opted in
-gets an exit-0 warning that auto memory is on together with the opt-in
-command. An unrecognized
-`CLAUDE_CODE_DISABLE_AUTO_MEMORY` value is reported, not guessed.
 
 Anthropic documents the setting, its precedence, and the environment
 override. The minimum Claude Code version for the setting is undocumented.

@@ -16,15 +16,17 @@ subcommand of `bin/agent-workflows.ts` inside the pinned library:
 | Before | After |
 | --- | --- |
 | `python3 .agent-workflows/scripts/install.py --project .` | `node .agent-workflows/bin/agent-workflows.ts install --project .` |
-| `python3 .agent-workflows/scripts/setup_memory.py --project .` | `node .agent-workflows/bin/agent-workflows.ts setup_memory --project .` |
-| `python3 .agent-workflows/scripts/setup_memory_connections.py --project .` | `node .agent-workflows/bin/agent-workflows.ts setup_memory_connections --project .` |
+| `python3 .agent-workflows/scripts/setup_memory.py --project .` | none: removed by [#105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105); `install --memory enabled` links the memory setup skill and that skill guides the `AGENTS.md` edit |
 | `python3 .agent-workflows/scripts/memory_preflight.py --project .` | `node .agent-workflows/bin/agent-workflows.ts memory_preflight --project .` |
 | `python3 .agent-workflows/scripts/adopt_skills.py --project .` | `node .agent-workflows/bin/agent-workflows.ts adopt_skills --project .` |
 | `python3 .agent-workflows/scripts/t3_readiness.py --project .` | `node .agent-workflows/bin/agent-workflows.ts t3_readiness --project .` |
 | `python3 .agent-workflows/scripts/t3_bootstrap.py ...` | `node .agent-workflows/bin/agent-workflows.ts t3_bootstrap ...` |
 
 The MCP configuration command that also moved in this release was removed
-later by [#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+later by [#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104),
+and the memory connection command (`setup_memory_connections`) and the
+memory setup command (`setup_memory`) were removed later by
+[#105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105).
 
 Options and output are unchanged apart from the program name in help text.
 Repair hints printed by `--check` diagnostics now name this entry point

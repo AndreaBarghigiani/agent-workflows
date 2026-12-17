@@ -208,8 +208,6 @@ Client MCP configuration and project routing stay separate:
   not establish Gemini access. Verify the consumer’s intended project
   and live tool schemas in the child before a bounded read. Capture and
   resume require separate write approval in a disposable project.
-- Like Devin and Grok, `antigravity` is not a valid `clients` selection for
-  [project-scope connection generation](memory/connections.md) (documented).
 - A memory-declined consumer needs no Antigravity-side memory configuration
   or live MCP access for installation, as exercised by the
   [consumer integration tests](../tests/test_consumer_integration.test.ts).
@@ -339,8 +337,6 @@ in the consumer.
   server is missing.
 - ACP startup logs a plugin-MCP "not logged into Antigravity" warning
   despite working T3 OAuth calls; plugin MCP impact is unknown.
-- For Basic Memory, `antigravity` is not a
-  valid `clients` selection for connection generation.
 - Same-name precedence outside the tested project-file exact-name case and
   automatic readiness action execution remain unverified.
 - T3's OAuth sign-in does not carry over to standalone `agy`.

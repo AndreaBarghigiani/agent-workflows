@@ -51,10 +51,6 @@ function dictGet(mapping: Dict, key: string): unknown {
   return mapping instanceof Map ? mapping.get(key) : mapping[key];
 }
 
-function dictGetOr(mapping: Dict, key: string, fallback: unknown): unknown {
-  return dictHas(mapping, key) ? dictGet(mapping, key) : fallback;
-}
-
 function dictKeys(mapping: Dict): string[] {
   return mapping instanceof Map ? [...mapping.keys()] : Object.keys(mapping);
 }
@@ -303,31 +299,20 @@ function _load(root: string): Dict {
   if (profiles.length !== new Set(profiles).size) {
     throw new ValueError('Duplicate profile selection');
   }
+  // `memory` carries no routing: the legacy `enabled` and `routing_source`
+  // keys are accepted and ignored, like the legacy `skills` array.
   const memory = dictGet(data, 'memory');
-  const memoryKeys = isDict(memory) ? new Set(dictKeys(memory)) : new Set();
-  const memoryOk =
-    (memoryKeys.size === 1 && memoryKeys.has('routing_source')) ||
-    (memoryKeys.size === 2 &&
-      memoryKeys.has('enabled') &&
-      memoryKeys.has('routing_source'));
-  if (!isDict(memory) || !memoryOk) {
+  if (
+    !isDict(memory) ||
+    !dictKeys(memory).every((key) => key === 'enabled' || key === 'routing_source')
+  ) {
     throw new ValueError(
-      'memory must declare routing_source (a legacy enabled boolean is tolerated)',
+      `${CONFIG} memory must be an empty object (legacy enabled and` +
+        ' routing_source keys are ignored)',
     );
   }
   if (dictHas(memory, 'enabled') && typeof dictGet(memory, 'enabled') !== 'boolean') {
     throw new ValueError('memory enabled must be a boolean');
-  }
-  if (dictGet(memory, 'routing_source') !== null) {
-    _safe_relative(dictGet(memory, 'routing_source'), 'memory.routing_source');
-  }
-  if (
-    dictGetOr(memory, 'enabled', undefined) === false &&
-    dictGet(memory, 'routing_source') !== null
-  ) {
-    throw new ValueError(
-      'Memory-disabled consumers must not declare a routing source',
-    );
   }
   return data;
 }

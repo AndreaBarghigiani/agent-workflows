@@ -1,37 +1,27 @@
 # Client connection setup for Basic Memory
 
-Use this reference only during setup or connection troubleshooting, after the
-local routing check in `setup-basic-memory`. Routine memory work and workflow
-updates never run these steps. Client-specific commands and reload rules are in
+Use this reference during setup or connection troubleshooting, after the local
+block check in `setup-basic-memory`. Routine memory work and workflow updates
+never run these steps. The default flow is the T3-first
+[`configure-mcp`](../../configure-mcp/SKILL.md) skill, which registers Basic
+Memory through T3 Code's own tools (`t3_mcp_servers_read`,
+`t3_mcp_server_update`); the sections below are the reference for the standalone
+path outside T3 and for troubleshooting. No toolkit command generates or edits
+client files. Client-specific commands and reload rules are in
 [Codex](../../../../docs/codex.md), [Claude Code](../../../../docs/claude.md#basic-memory-connection-and-verification),
-and [OpenCode](../../../../docs/opencode.md).
-
-## Generated project-scope connections
-
-When the reviewed routing input carries `[connection] clients = [...]`,
-`setup_memory.ts` renders git-ignored project-scope connection files from the
-machine-local profile (`$XDG_CONFIG_HOME/agent-workflows/memory-connection.toml`)
-and `setup_memory_connections.ts` regenerates them in any checkout — see
-[project-scope client connections](../../../../docs/memory/connections.md).
-That path performs the inspection, conflict refusal, ignore management and
-shadowing detection below automatically for Claude `.mcp.json`, Codex
-`.codex/config.toml` and OpenCode `opencode.json`; it never touches
-home-folder configuration. The manual procedure in this reference still
-applies to non-opted consumers, other scopes (an owner-approved shared user
-entry), other clients and harnesses, and troubleshooting the shadowing the
-check reports. For Devin, T3 ACP exposure is only one possible MCP source;
-when T3 has no registration, report the Devin-side connection as unknown
-rather than missing unless the effective configuration was inspected. Grok
-follows the generic steps until integrated.
+and [OpenCode](../../../../docs/opencode.md). For Devin, T3 ACP exposure is only
+one possible MCP source; when T3 has no registration, report the Devin-side
+connection as unknown rather than missing unless the effective configuration
+was inspected. Grok follows the generic steps until integrated.
 
 ## Inputs
 
-Take the server name, project scopes, and service endpoint from
-`.agents/memory/config.toml`. The `mcp_server` value is the name every client
-uses; keep it even when it differs from the shared example (`basic_memory`).
-Do not rename an existing connection; renaming is a separate owner-authorized
-migration covered by the
-[migration guide](../../../../docs/memory/migration.md#rename-the-connection-to-basic_memory).
+Take the project scopes from the managed memory block in the consumer's
+`AGENTS.md`. The server name is the owner's choice and is not part of routing;
+tool permission prefixes must follow whichever name the client uses, and the
+shared examples use `basic_memory`. Do not rename an existing connection;
+renaming is a separate owner-authorized procedure in the
+[migration guide](../../../../docs/memory/migration.md#choose-or-change-the-connection-name).
 The endpoint and authentication mode must come from the consumer's reviewed
 deployment notes or the owner. Never infer them
 from another machine, client, or a default. A mounted share does not prove that
@@ -97,7 +87,7 @@ and credential references are approved may a native call probe the selected
 server. Avoid all-server health checks; if a client cannot target one server,
 defer the probe to a session exposing only reviewed connections.
 
-Then classify the result for the recorded server name:
+Then classify the result for the intended server name:
 
 1. **Reusable:** an entry with that name points to the intended endpoint. Keep it
    and preserve its scope, name, headers, and authentication references.
@@ -178,7 +168,7 @@ read scope, and actual outcome.
 Report these results separately, using the
 [readiness reporting contract](readiness-reporting.md):
 
-- **Local:** `setup_memory.ts --check` and the installed skill links.
+- **Local:** `install --check` (the installed skill links) and a read of the `AGENTS.md` block.
 - **Configuration:** the inspected entry, its scope, the endpoint, and whether a
   change was made or deferred.
 - **Live:** the native read result, or the exact reason it was not run.

@@ -40,7 +40,7 @@ every milestone. Read the existing note first and retain significant changes in
 context where useful. Use an actual current thread ID when available, otherwise
 match by topic. Do not overwrite another task's note just because its title is close.
 
-The consumer's `.agents/memory/config.md` supplies explicit scopes and development evidence rules. It
+The managed memory block in the consumer's `AGENTS.md` supplies explicit scopes and development evidence rules. It
 keeps GitHub Issues authoritative; do not install upstream's `memory-tasks`.
 
 ## Client and schema differences

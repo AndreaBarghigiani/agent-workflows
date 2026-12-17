@@ -1043,12 +1043,200 @@ describe('InstallTests', () => {
     }
   });
 
-  test('test_enabled_choice_still_installs_no_memory_assets', () => {
-    // install.py never installs the memory capability; setup_memory.py does.
+  test('test_enabled_choice_links_and_checks_the_memory_setup_skill', () => {
+    capabilities('declined');
+    install();
+    capabilities('enabled');
+    const memory = join(ctx.project, '.agents/skills/setup-basic-memory');
+    const missing = throwsRegex(() => install({ check: true }));
+    assert.match(missing.message, /Missing installation:.*setup-basic-memory/);
+    assert.match(missing.message, /agent-workflows\.ts install --project \./);
+    assert.ok(!missing.message.includes('setup_memory'));
+    assert.ok(!existsSync(memory));
+    const output = install();
+    assert.ok(output.includes('installed: .agents/skills/setup-basic-memory'));
+    assert.ok(isSym(memory));
+    assert.equal(
+      resolve(dirname(memory), readlinkSync(memory)),
+      join(ctx.source, '.agents/skills/setup-basic-memory'),
+    );
+    install({ check: true });
+    assert.ok(install().includes('linked: .agents/skills/setup-basic-memory'));
+    assert.ok(!existsSync(join(ctx.project, '.claude')));
+  });
+
+  test('test_first_enablement_records_choice_and_links_in_one_run', () => {
+    const output = install({ memory: 'enabled' });
+    assert.ok(output.includes('recorded: memory enabled'));
+    assert.ok(output.includes('installed: .agents/skills/setup-basic-memory'));
+    install({ memory: 'enabled', check: true });
+  });
+
+  test('test_enabled_install_never_writes_agents_md_memory_routing', () => {
+    // The installer links the skill; the skill guides the reviewed edit of
+    // the tracked routing, so even a hand-edited block stays untouched.
+    const routing =
+      '<!-- agent-workflows:memory:start -->\n## Development memory\n\n' +
+      'Hand edited policy.\n<!-- agent-workflows:memory:end -->\n';
+    const agents = join(ctx.project, 'AGENTS.md');
+    writeText(agents, readText(agents) + '\n' + routing);
     capabilities('enabled');
     install();
     install({ check: true });
+    assert.ok(readText(agents).includes(routing));
+    // No routing block is added when none exists either.
+    writeText(agents, '# Consumer\n');
+    install();
+    assert.ok(!readText(agents).includes('agent-workflows:memory'));
+    assert.ok(!existsSync(join(ctx.project, '.agents/memory')));
+  });
+
+  test('test_enabled_claude_mirror_links_and_checks_the_memory_setup_skill', () => {
+    capabilities('declined');
+    install({ claude_skills: true });
+    capabilities('enabled');
+    const missing = throwsRegex(() => install({ check: true, claude_skills: true }));
+    assert.match(missing.message, /Missing installation:/);
+    assert.ok(missing.message.includes('--claude-skills'));
+    install({ claude_skills: true });
+    assert.ok(isSym(claudeLink('setup-basic-memory')));
+    assert.ok(isSym(join(ctx.project, '.agents/skills/setup-basic-memory')));
+    install({ claude_skills: true, check: true });
+    unlinkSync(claudeLink('setup-basic-memory'));
+    throwsRegex(
+      () => install({ claude_skills: true, check: true }),
+      /Missing installation:.*\.claude\/skills\/setup-basic-memory/,
+    );
+  });
+
+  test('test_memory_setup_skill_destinations_keep_local_and_conflicting_entries', () => {
+    capabilities('enabled');
+    const skills = join(ctx.project, '.agents/skills');
+    const destination = join(skills, 'setup-basic-memory');
+    mkdirSync(destination, { recursive: true });
+    writeText(join(destination, 'SKILL.md'), '# local\n');
+    throwsRegex(() => install(), /Local skill conflict:.*setup-basic-memory/);
+    assert.equal(readText(join(destination, 'SKILL.md')), '# local\n');
+    rmSync(destination, { recursive: true });
+    mkdirSync(join(ctx.tmp, 'elsewhere'), { recursive: true });
+    symlinkSync(join(ctx.tmp, 'elsewhere'), destination);
+    throwsRegex(() => install(), /Conflicting symlink:.*setup-basic-memory/);
+    assert.equal(
+      resolve(skills, readlinkSync(destination)),
+      join(ctx.tmp, 'elsewhere'),
+    );
+    // The same refusals hold in the Claude mirror.
+    unlinkSync(destination);
+    install({ claude_skills: true });
+    unlinkSync(claudeLink('setup-basic-memory'));
+    mkdirSync(claudeLink('setup-basic-memory'), { recursive: true });
+    throwsRegex(
+      () => install({ claude_skills: true }),
+      /Local skill conflict:.*\.claude\/skills\/setup-basic-memory/,
+    );
+  });
+
+  test('test_memory_setup_skill_links_stay_inside_the_consumer_root', () => {
+    capabilities('enabled');
+    const outside = join(ctx.tmp, 'outside-skills');
+    mkdirSync(outside, { recursive: true });
+    mkdirSync(join(ctx.project, '.agents'), { recursive: true });
+    symlinkSync(outside, join(ctx.project, '.agents/skills'));
+    throwsRegex(() => install(), /escapes the consumer root/);
+    assert.deepEqual(readdirSync(outside), []);
+    unlinkSync(join(ctx.project, '.agents/skills'));
+    mkdirSync(join(ctx.project, '.claude'), { recursive: true });
+    symlinkSync(outside, join(ctx.project, '.claude/skills'));
+    throwsRegex(
+      () => install({ claude_skills: true }),
+      /escapes the consumer root/,
+    );
+    assert.deepEqual(readdirSync(outside), []);
     assert.ok(!existsSync(join(ctx.project, '.agents/skills/setup-basic-memory')));
+  });
+
+  test('test_external_claude_skill_directory_receives_no_writes_or_retirements', () => {
+    const outside = join(ctx.tmp, 'shared-skills');
+    mkdirSync(outside);
+    mkdirSync(join(ctx.project, '.claude'));
+    symlinkSync(outside, join(ctx.project, '.claude/skills'));
+    const retired = join(outside, 'memory-notes');
+    const target = join(ctx.source, '.agents/skills/memory-notes');
+    symlinkSync(target, retired);
+
+    for (const choice of [null, 'declined', 'enabled']) {
+      if (choice !== null) capabilities(choice);
+      throwsRegex(() => install({ claude_skills: true }), /escapes the consumer root/);
+      assert.deepEqual(readdirSync(outside), ['memory-notes']);
+      assert.equal(readlinkSync(retired), target);
+    }
+    install();
+    install({ check: true });
+    assert.deepEqual(readdirSync(outside), ['memory-notes']);
+    assert.equal(readlinkSync(retired), target);
+  });
+
+  test('test_install_uses_physical_parent_for_aliased_claude_skills', () => {
+    capabilities('enabled');
+    mkdirSync(join(ctx.project, 'shared-skills'));
+    mkdirSync(join(ctx.project, '.claude'));
+    symlinkSync('../shared-skills', join(ctx.project, '.claude/skills'));
+
+    install({ claude_skills: true });
+    const target = join(ctx.source, '.agents/skills/setup-basic-memory');
+    assert.equal(installer.pyResolve(claudeLink('setup-basic-memory')), installer.pyResolve(target));
+    install({ claude_skills: true, check: true });
+  });
+
+  test('test_skill_links_do_not_enter_library_or_git_storage', () => {
+    gitOk(ctx.project, 'init', '-q');
+    mkdirSync(join(ctx.project, '.claude'));
+    const link = join(ctx.project, '.claude/skills');
+    for (const target of [join(ctx.project, '.git'), join(ctx.source, '.agents/skills')]) {
+      const before = readdirSync(target);
+      symlinkSync(target, link);
+      throwsRegex(() => install({ claude_skills: true }), /inside library or Git storage/);
+      assert.deepEqual(readdirSync(target), before);
+      unlinkSync(link);
+    }
+  });
+
+  test('test_enabled_choice_refuses_a_library_without_the_memory_setup_skill', () => {
+    capabilities('enabled');
+    rmSync(join(ctx.source, '.agents/skills/setup-basic-memory'), {
+      recursive: true,
+    });
+    throwsRegex(
+      () => install(),
+      /Expected memory skill missing from the pinned library: setup-basic-memory/,
+    );
+    assert.ok(!existsSync(join(ctx.project, '.agents/skills')));
+  });
+
+  test('test_declined_and_unknown_choices_refuse_an_existing_memory_link', () => {
+    for (const choice of ['declined', null]) {
+      if (choice !== null) capabilities(choice);
+      const skills = join(ctx.project, '.agents/skills');
+      mkdirSync(skills, { recursive: true });
+      const link = join(skills, 'setup-basic-memory');
+      symlinkSync(join(ctx.source, '.agents/skills/setup-basic-memory'), link);
+      const caught = throwsRegex(() => install({ check: true }));
+      assert.match(caught.message, /Unexpected memory skill link/);
+      assert.ok(!caught.message.includes('setup_memory'));
+      assert.ok(isSym(link));
+      unlinkSync(link);
+    }
+  });
+
+  test('test_enabled_install_refuses_the_retired_shared_workflow_memory_link', () => {
+    capabilities('enabled');
+    const skills = join(ctx.project, '.agents/skills');
+    mkdirSync(skills, { recursive: true });
+    const link = join(skills, 'workflow-memory');
+    symlinkSync(relative(skills, join(ctx.source, '.agents/skills/workflow-memory')), link);
+    throwsRegex(() => install(), /Stale library skill link:.*workflow-memory/);
+    assert.ok(isSym(link));
+    assert.ok(!existsSync(join(skills, 'setup-basic-memory')));
   });
 
   test('test_conflict_preflight_does_not_install_other_skills', () => {
@@ -1057,15 +1245,6 @@ describe('InstallTests', () => {
     mkdirSync(conflict, { recursive: true });
     throwsRegex(() => install());
     assert.ok(!existsSync(join(ctx.project, '.agents/skills/review-issue')));
-    assert.deepEqual(readFileSync(join(ctx.project, 'AGENTS.md')), before);
-  });
-
-  test('test_invalid_names_still_rejected_for_internal_use', () => {
-    const before = readFileSync(join(ctx.project, 'AGENTS.md'));
-    throwsRegex(() =>
-      installer.prepare_install(ctx.source, ctx.project, ['../outside']),
-    );
-    assert.ok(!existsSync(join(ctx.project, '.agents')));
     assert.deepEqual(readFileSync(join(ctx.project, 'AGENTS.md')), before);
   });
 
@@ -1514,7 +1693,7 @@ describe('InstallTests', () => {
   test('test_embedded_blocks_stay_in_sync_with_library_agents_md', () => {
     const library = readText(join(ROOT, 'AGENTS.md'));
     // The library's own AGENTS.md must pass its own installer unchanged.
-    const [, , existing, updated] = installer.prepare_install(ROOT, ROOT, []);
+    const [, , existing, updated] = installer.prepare_install(ROOT, ROOT);
     assert.equal(updated, existing);
     const start = library.indexOf(installer.COLLAB_START);
     const end = library.indexOf(installer.COLLAB_END) + installer.COLLAB_END.length;
@@ -1856,9 +2035,9 @@ describe('SelfConsumptionTests', () => {
     assert.ok(output.includes('self: .agents/skills/review-issue'));
     assert.ok(!output.includes('installed:'));
     assert.ok(!output.includes('linked:'));
-    // Memory skills belong to setup_memory.py; reference-only skills get
-    // the pointer block, not a managed destination.
-    assert.ok(!output.includes('setup-basic-memory'));
+    // The enabled memory setup skill is a normal managed destination;
+    // reference-only skills get the pointer block instead.
+    assert.ok(output.includes('self: .agents/skills/setup-basic-memory'));
     assert.ok(!output.includes('tailscale-web-dev'));
     for (const name of ['shape-issue', 'review-issue']) {
       const skill = join(ctx.library, '.agents/skills', name);

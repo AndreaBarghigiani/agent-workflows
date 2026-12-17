@@ -4,8 +4,12 @@
  * Every consumer receives the standard toolkit derived from the pinned
  * library version: installed links and reference-only pointers follow each
  * skill's `distribution` frontmatter. Basic Memory is one optional
- * capability; its setup skill is installed only through the setup_memory
- * command after an explicit recorded choice. Basic Memory's own skills are not
+ * capability; its setup skill joins the installed set only after an
+ * explicit recorded `enabled` choice (`--memory enabled`) and is linked and
+ * checked by this installer like any other toolkit skill, mirrored into
+ * `.claude/skills` with `--claude-skills`. The setup skill itself guides the
+ * reviewed edit of the tracked root `AGENTS.md` memory routing; no command
+ * writes it. Basic Memory's own skills are not
  * shipped here: consumers install them from upstream at the release
  * matching their server (docs/memory/upstream-skills.md). Claude Code
  * discovers project skills only from `.claude/skills`, so the same
@@ -705,6 +709,18 @@ function _retired_links(
   return found;
 }
 
+function retirement_folder_is_contained(
+  directory: string,
+  project: string,
+  source: string,
+): boolean {
+  const resolved = pyResolve(directory);
+  return (
+    inParents(resolved, project) &&
+    ![source, join(project, '.git')].some((root) => isRelativeTo(resolved, root))
+  );
+}
+
 export function retired_memory_links(
   source: string,
   project: string,
@@ -726,7 +742,9 @@ export function retired_memory_links(
   }
   return _retired_links(
     resolvedSource,
-    directories,
+    directories.filter((directory) =>
+      retirement_folder_is_contained(directory, resolvedProject, resolvedSource)
+    ),
     RETIRED_MEMORY_SKILLS,
     options,
   );
@@ -893,15 +911,8 @@ export function retired_skill_entries(
     return [[], []];
   }
   const allDirectories = retirement_folders(resolvedProject, directories);
-  const contained = (directory: string): boolean => {
-    const resolved = pyResolve(directory);
-    return (
-      isRelativeTo(resolved, resolvedProject) &&
-      ![resolvedSource, join(resolvedProject, '.git')].some((root) =>
-        isRelativeTo(resolved, root)
-      )
-    );
-  };
+  const contained = (directory: string): boolean =>
+    retirement_folder_is_contained(directory, resolvedProject, resolvedSource);
 
   const safeDirectories = allDirectories.filter(contained);
   const removable = _retired_links(
@@ -1085,8 +1096,8 @@ export function resolve_memory_choice(
     }
     console.log(
       'Basic Memory choice not recorded; the issue-only toolkit applies.' +
-        ` Record it with \`${record} --memory enabled\` (then` +
-        ' node .agent-workflows/bin/agent-workflows.ts setup_memory) or' +
+        ` Record it with \`${record} --memory enabled\` (the installer then` +
+        ' links the setup-basic-memory skill) or' +
         ` \`${record} --memory declined\`; the choice is written to` +
         ` ${CAPABILITIES_FILE}.`,
     );
@@ -1365,9 +1376,8 @@ export function report_unmanaged_links(
         `Unexpected memory skill link: ${entry} (resolves to` +
           ` ${pyResolve(entry)}); no \`enabled\` Basic Memory` +
           ` choice is recorded in ${CAPABILITIES_FILE}. To enable it,` +
-          ' record the reviewed choice with `--memory enabled` and run' +
-          ' node .agent-workflows/bin/agent-workflows.ts setup_memory;' +
-          ' otherwise remove the link only after a' +
+          ' record the reviewed choice with `--memory enabled` through the' +
+          ' installer; otherwise remove the link only after a' +
           ' reviewed decision (see docs/memory/migration.md)',
       );
     }
@@ -1603,7 +1613,7 @@ export function make_relative_link(destination: string, target: string): void {
    * the same relative links the ``--claude-skills`` mirror uses. */
   tryFs(() => mkdirSync(dirname(destination), { recursive: true }));
   tryFs(() =>
-    symlinkSync(pyRelpath(target, dirname(destination)), destination),
+    symlinkSync(pyRelpath(target, pyResolve(dirname(destination))), destination),
   );
 }
 
@@ -1614,35 +1624,51 @@ export interface PrepareOptions {
   check?: boolean;
   memory_enabled?: boolean | null;
   claude_skills?: boolean;
-  memory_options?: string[];
   install_options?: string[];
   runGitImpl?: (root: string, args: string[]) => GitResult;
+}
+
+/** Validate the parent before installing a link, without resolving its target. */
+export function check_managed_link_parent(
+  project: string,
+  source: string,
+  destination: string,
+): void {
+  const parent = pyResolve(dirname(destination));
+  if (!inParents(parent, project)) {
+    throw new ValueError(`Setup path escapes the consumer root: ${parent}`);
+  }
+  if (
+    isRelativeTo(parent, pyResolve(join(project, '.git'))) ||
+    (project !== source && isRelativeTo(parent, source))
+  ) {
+    throw new ValueError(`Setup path is inside library or Git storage: ${parent}`);
+  }
 }
 
 export function prepare_install(
   source: string,
   project: string,
-  skills: string[] | null = null,
   options: PrepareOptions = {},
 ): [plans: Plan[], agents: string, existing: string, updated: string,
     claudeImport: ClaudeImport | null] {
   /** Preflight all links and persistent instructions without writing
    * files.
    *
-   * ``skills=None`` selects the derived versioned toolkit excluding memory
-   * skills; setup_memory.py passes the library-defined memory set
-   * explicitly. No caller accepts a consumer skill selection anymore.
-   * ``memory_enabled`` reports the reconciled Basic Memory capability
-   * choice; it defaults to True for the explicit memory set (the
-   * enablement path). ``claude_skills`` mirrors the same non-reference
+   * The expected skill set is the derived versioned toolkit; no caller
+   * accepts a consumer skill selection. ``memory_enabled`` reports the
+   * reconciled Basic Memory capability choice: only an explicit ``true``
+   * adds the optional memory setup skill to that set, so the normal
+   * install path links it (and, with ``claude_skills``, mirrors it) and
+   * ``--check`` verifies it; declined or unrecorded choices leave it out
+   * and refuse an existing library-owned link to it. ``claude_skills``
+   * mirrors the same non-reference
    * links into ``.claude/skills``; without it that directory is neither
    * written nor checked, except for retired entries: broken links to the
    * vendored memory skills and proven toolkit-owned links/copies of
-   * retired toolkit skills. ``memory_options`` carries the
-   * setup_memory.py flags to preserve in the suggested memory repair
-   * command (the caller knows --share-config). ``install_options`` carries
-   * the requested install.py setup flags so suggested repair commands
-   * preserve the requested setup scope. A registered submodule source is
+   * retired toolkit skills.
+   * ``install_options`` carries the requested install.py setup flags so
+   * suggested repair commands preserve the requested setup scope. A registered submodule source is
    * validated against the consumer's recorded pin first; unsafe states
    * stop before mutation and --check also reports an attached checkout
    * without changing it. */
@@ -1651,7 +1677,6 @@ export function prepare_install(
     check = false,
     memory_enabled = null,
     claude_skills = false,
-    memory_options = [],
     install_options = [],
     runGitImpl = runGit,
   } = options;
@@ -1662,12 +1687,6 @@ export function prepare_install(
     resolvedProject,
     'install.py',
     install_options,
-  );
-  const memory_repair = repair_command(
-    resolvedSource,
-    resolvedProject,
-    'setup_memory.py',
-    memory_options.length ? memory_options : (claude_skills ? ['--claude-skills'] : []),
   );
   const pin = consumer_pin(resolvedSource, resolvedProject, runGitImpl);
   if (check && pin !== null && pin.branch !== null) {
@@ -1706,8 +1725,18 @@ export function prepare_install(
   ];
   let updated = apply_policy_blocks(migrated, managed_blocks, agents);
   const skill_root = join(resolvedSource, '.agents/skills');
-  const [installed, reference] = toolkit(resolvedSource);
-  const names = skills === null ? [...installed, ...reference] : [...skills];
+  const memory_flag = memory_enabled === true;
+  const [installed, reference] = toolkit(resolvedSource, memory_flag);
+  const names = [...installed, ...reference];
+  if (memory_flag) {
+    for (const name of MEMORY_SKILLS) {
+      if (!names.includes(name)) {
+        throw new ValueError(
+          `Expected memory skill missing from the pinned library: ${name}`,
+        );
+      }
+    }
+  }
   const plans: Plan[] = [];
   const reference_only: string[] = [];
   const claudeImport = claude_skills
@@ -1759,21 +1788,19 @@ export function prepare_install(
         ]),
     );
   }
-  // Memory-enabled installations keep their separately managed memory
-  // links; the toolkit itself never installs them (setup_memory.py owns
-  // that). Another installer's skills in the library's own checkout are
-  // not ours to report, including its links that resolve into this skill
-  // root.
+  for (const [destination] of plans) {
+    check_managed_link_parent(resolvedProject, resolvedSource, destination);
+  }
+  // Another installer's skills in the library's own checkout are not ours
+  // to report, including its links that resolve into this skill root. The
+  // optional memory setup skill is managed only when memory is enabled;
+  // an existing link to it otherwise needs a reviewed decision.
   const managed = new Set([
     ...names,
     ...installed,
     ...reference,
     ...third_party_skills(resolvedSource),
   ]);
-  if (skills !== null || memory_enabled === true) {
-    for (const name of MEMORY_SKILLS) managed.add(name);
-  }
-  const memory_flag = memory_enabled !== null ? memory_enabled : skills !== null;
   // Retired entries are ours: broken links, and for toolkit skills also
   // copies proven by the recorded content. They are reported with a repair
   // in --check and removed by install(); .claude/skills is covered
@@ -1910,8 +1937,10 @@ export function prepare_install(
       tomls = [];
     }
     for (const name of tomls.sort(compareCodePoints)) {
+      const destination = join(resolvedProject, '.codex/agents', name);
+      check_managed_link_parent(resolvedProject, resolvedSource, destination);
       plans.push([
-        join(resolvedProject, '.codex/agents', name),
+        destination,
         join(resolvedSource, '.codex/agents', name),
         true,
       ]);
@@ -1942,17 +1971,13 @@ export function prepare_install(
         );
       }
     } else if (state === 'missing' && check) {
-      const repair =
-        skills !== null && MEMORY_SKILLS.includes(basename(target))
-          ? memory_repair
-          : install_repair;
       const expected = allow_local
         ? 'an installed link or a preserved local file at'
         : 'a managed link to';
       throw new ValueError(
         `Missing installation: ${destination}; the pinned toolkit` +
           ` expects ${expected} ${target}. Repair from the consumer root:` +
-          ` \`${repair}\``,
+          ` \`${install_repair}\``,
       );
     }
   }
@@ -1978,13 +2003,11 @@ export function prepare_install(
 }
 
 export interface InstallOptions {
-  skills?: string[] | null;
   codex_agents?: boolean;
   check?: boolean;
   memory?: string | null;
   claude_skills?: boolean;
   delivery_profiles?: boolean;
-  memory_options?: string[];
   /** Internal seams the Python tests reach through `unittest.mock`; the
    * CLI never passes them. `linkHook` runs inside the link-creation loop
    * where a patched `make_relative_link` would, and `runGitImpl` replaces
@@ -2010,21 +2033,16 @@ export function install(
 ): void {
   /** Install the derived toolkit and reconcile the capability choice.
    *
-   * ``skills`` is internal-only (the library-defined memory capability set
-   * passed by setup_memory.py); it is never a consumer selection.
-   * ``delivery_profiles`` creates an empty consumer-owned delivery
-   * profiles file only when missing; an existing file is preserved
-   * byte-for-byte. ``memory_options`` forwards the caller's
-   * setup_memory.py flags so repair suggestions for memory links preserve
-   * them. */
+   * The memory setup skill joins the toolkit only for a recorded or
+   * requested ``enabled`` choice. ``delivery_profiles`` creates an empty
+   * consumer-owned delivery profiles file only when missing; an existing
+   * file is preserved byte-for-byte. */
   const {
-    skills = null,
     codex_agents = false,
     check = false,
     memory = null,
     claude_skills = false,
     delivery_profiles = false,
-    memory_options = [],
     linkHook,
     runGitImpl = runGit,
   } = options;
@@ -2046,13 +2064,11 @@ export function install(
   const [plans, agents, existing, updated, claudeImport] = prepare_install(
     source,
     resolvedProject,
-    skills,
     {
       codex_agents,
       check,
       memory_enabled: requested === 'enabled',
       claude_skills,
-      memory_options,
       install_options: installOptions,
       runGitImpl,
     },
@@ -2232,8 +2248,8 @@ const HELP_TEXT =
   'receives the standard toolkit derived from the pinned library version:\n' +
   'installed links and reference-only pointers follow each skill\'s `distribution`\n' +
   'frontmatter. Basic Memory is one optional capability; its setup skill is\n' +
-  'installed only through agent-workflows.ts setup_memory after an explicit\n' +
-  'recorded choice.\n' +
+  'linked and checked here only after an explicit recorded `enabled` choice\n' +
+  '(`--memory enabled`); that skill guides the reviewed AGENTS.md routing edit.\n' +
   'Basic Memory\'s own skills are not shipped here: consumers install them from\n' +
   'upstream at the release matching their server (docs/memory/upstream-\n' +
   'skills.md). Claude Code discovers project skills only from `.claude/skills`,\n' +

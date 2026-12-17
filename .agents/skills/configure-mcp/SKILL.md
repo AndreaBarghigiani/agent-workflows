@@ -1,6 +1,6 @@
 ---
 name: configure-mcp
-description: Declare the MCP services a project's workflows need in the tracked `.agents/mcp-requirements.json` and align them with T3 Code registrations through T3's own tools after explicit owner confirmation, with a vendor-native client CLI fallback outside T3. Use to check, add or connect a project MCP service; not for Basic Memory's own flow, which is setup-basic-memory.
+description: Declare the MCP services a project's workflows need in the tracked `.agents/mcp-requirements.json` and align them with T3 Code registrations through T3's own tools after explicit owner confirmation, with a vendor-native client CLI fallback outside T3. Use to check, add or connect a project MCP service; Basic Memory is registered through this same flow, while setup-basic-memory guides the reviewed edit of its AGENTS.md routing block.
 ---
 
 # Configure MCP
@@ -8,7 +8,9 @@ description: Declare the MCP services a project's workflows need in the tracked 
 `.agents/mcp-requirements.json` is the tracked, portable declaration of the
 MCP services a project needs. T3 Code owns registration and authentication:
 it gives its agents the servers registered there, in every worktree. This
-skill runs no toolkit command that parses or writes client configuration.
+skill runs no toolkit command that parses or writes client configuration, and uses T3 or the client CLI to manage registrations. Basic Memory follows this
+flow. `setup-basic-memory` guides the reviewed edit of its `AGENTS.md` routing block, checks skill
+and release compatibility, and inspects existing client files for legacy hooks.
 
 Read the consumer's `AGENTS.md` and the declaration first. The contract is
 in [MCP service requirements](../../../docs/mcp-requirements.md). An absent
@@ -100,9 +102,8 @@ that client's own CLI, such as `claude mcp add` or `codex mcp add`:
    client, with the owner's consent.
 
 Do not list or health-check every configured server to find one, and do not
-print raw client configuration, which can contain headers. This skill runs
-no toolkit script that writes or parses client files; Basic Memory's own
-connection setup, `setup-basic-memory`, still generates its client entries.
+print raw client configuration, which can contain headers. No toolkit script
+writes or parses client files.
 
 ## Report and stay within authorization
 
