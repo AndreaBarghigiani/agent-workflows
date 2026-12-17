@@ -18,7 +18,7 @@
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pyResolve, repair_command } from './install.ts';
-import { jsonDumps } from './memory_connections.ts';
+import { jsonDumps } from './lib/pyjson.ts';
 import { runGit } from './lib/git.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { pyRepr } from './lib/pyrepr.ts';

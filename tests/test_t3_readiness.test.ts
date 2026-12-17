@@ -28,7 +28,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ValueError } from '../scripts/lib/pyerrors.ts';
-import { jsonDumpsDefault } from '../scripts/memory_connections.ts';
+import { jsonDumpsDefault } from '../scripts/lib/pyjson.ts';
 import { MEMORY_SKILLS } from '../scripts/install.ts';
 import * as readiness from '../scripts/t3_readiness.ts';
 

@@ -60,12 +60,12 @@ import {
 } from './install.ts';
 import type { ClaudeImport, ManagedBlock, Plan } from './install.ts';
 import { ValueError, osErrorName } from './lib/pyerrors.ts';
+import { jsonDumps } from './lib/pyjson.ts';
 import {
   CONNECTION_PATHS,
   CONNECTION_STATE,
   connectionClients,
   defaultProfilePath,
-  jsonDumps,
   pruneCleanedOwnership,
 } from './memory_connections.ts';
 import {

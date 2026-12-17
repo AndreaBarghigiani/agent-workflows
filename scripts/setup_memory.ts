@@ -45,8 +45,6 @@ import {
   contained,
   defaultProfilePath,
   inspectClaudeAutoMemory,
-  jsonDumps,
-  jsonDumpsDefault,
   leftoverDiagnostics,
   nullRoutingSource,
   planClaudeAutoMemory,
@@ -55,13 +53,14 @@ import {
   readState,
   renderConnections,
   shadowReport,
-  tomlLoads,
 } from './memory_connections.ts';
 import type {
   ClaudeAutoMemoryReport,
   Plan,
 } from './memory_connections.ts';
 import { runGit } from './lib/git.ts';
+import { jsonDumps, jsonDumpsDefault } from './lib/pyjson.ts';
+import { tomlLoads } from './lib/pytoml.ts';
 import { pyDecodeUtf8, readText } from './lib/pyio.ts';
 import {
   osErrorName,

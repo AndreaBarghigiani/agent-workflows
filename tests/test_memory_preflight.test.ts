@@ -23,7 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as installer from '../scripts/install.ts';
-import { jsonDumpsDefault } from '../scripts/memory_connections.ts';
+import { jsonDumpsDefault } from '../scripts/lib/pyjson.ts';
 import { pyJsonLoads } from '../scripts/lib/pyloads.ts';
 import * as preflight from '../scripts/memory_preflight.ts';
 import * as setup from '../scripts/setup_memory.ts';

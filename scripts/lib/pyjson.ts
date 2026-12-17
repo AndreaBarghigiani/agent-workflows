@@ -14,8 +14,9 @@
  * Parsed dicts arrive as `Map`s (`sort_keys` orders them identically),
  * Python `int`s as `bigint` and floats as `PyFloat`.
  */
+import { PyTypeError } from './pyerrors.ts';
 import { PyFloat } from './pyloads.ts';
-import { pyFloatRepr } from './pyrepr.ts';
+import { pyFloatRepr, pyTypeName } from './pyrepr.ts';
 
 const JSON_ESCAPES: Record<string, string> = {
   '"': '\\"',
@@ -133,4 +134,97 @@ function joinItems(
  */
 export function pyJson(value: unknown, indent?: number): string {
   return serialize(value, indent, 0);
+}
+
+// --- Insertion-order dumps -----------------------------------------------------
+
+function serializeOrdered(
+  value: unknown,
+  level: number,
+  indent: number | undefined,
+  sorted: boolean,
+): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return 'NaN';
+    if (!Number.isFinite(value)) {
+      return value < 0 ? '-Infinity' : 'Infinity';
+    }
+    if (Object.is(value, -0)) return '-0.0';
+    return Number.isInteger(value) ? String(value) : pyFloatRepr(value);
+  }
+  if (typeof value === 'bigint') return String(value);
+  if (value instanceof PyFloat) {
+    const v = value.value;
+    if (Number.isNaN(v)) return 'NaN';
+    if (!Number.isFinite(v)) return v < 0 ? '-Infinity' : 'Infinity';
+    return pyFloatRepr(v);
+  }
+  if (typeof value === 'string') return escapeString(value);
+  const pair = (key: string, member: unknown): string =>
+    `${escapeString(key)}: ${serializeOrdered(member, level + 1, indent, sorted)}`;
+  const joinItems = (open: string, close: string, items: string[]): string => {
+    if (indent === undefined) return open + items.join(', ') + close;
+    const pad = ' '.repeat(indent * (level + 1));
+    const closing = ' '.repeat(indent * level);
+    return `${open}\n${pad}${items.join(`,\n${pad}`)}\n${closing}${close}`;
+  };
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    return joinItems(
+      '[',
+      ']',
+      value.map((v) => serializeOrdered(v, level + 1, indent, sorted)),
+    );
+  }
+  if (value instanceof Map) {
+    let entries = [...value.entries()];
+    if (sorted) {
+      entries = entries.sort(([left], [right]) =>
+        compareCodePoints(left, right),
+      );
+    }
+    const items = entries.map(([k, v]) => pair(k, v));
+    if (items.length === 0) return '{}';
+    return joinItems('{', '}', items);
+  }
+  if (typeof value === 'object') {
+    let keys = Object.keys(value);
+    if (sorted) keys = keys.sort(compareCodePoints);
+    const items = keys.map((key) =>
+      pair(key, (value as Record<string, unknown>)[key]),
+    );
+    if (items.length === 0) return '{}';
+    return joinItems('{', '}', items);
+  }
+  throw new PyTypeError(
+    `Object of type ${pyTypeName(value)} is not JSON serializable`,
+  );
+}
+
+/**
+ * `json.dumps(value, indent=2)` — unlike `pyJson`, dict order is the
+ * insertion order Python preserves through `json.loads`/`json.dumps`,
+ * which the merge paths depend on byte-for-byte.
+ */
+export function jsonDumps(value: unknown): string {
+  return serializeOrdered(value, 0, 2, false);
+}
+
+/**
+ * `json.dumps(value)` — default separators `(', ', ': ')` with insertion
+ * order preserved, the shape `setup_memory.policy` embeds in generated
+ * instructions.
+ */
+export function jsonDumpsDefault(value: unknown): string {
+  return serializeOrdered(value, 0, undefined, false);
+}
+
+/**
+ * `json.dumps(value, sort_keys=True)` — default separators `(', ', ': ')`,
+ * a mode pyJson does not cover; the alignment instructions embed it.
+ */
+export function jsonDumpsSorted(value: unknown): string {
+  return serializeOrdered(value, 0, undefined, true);
 }

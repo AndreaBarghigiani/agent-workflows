@@ -18,7 +18,7 @@ import {
   RETIRED_MEMORY_SKILLS,
   SKILLS_LOCK,
 } from './install.ts';
-import { jsonDumps } from './memory_connections.ts';
+import { jsonDumps } from './lib/pyjson.ts';
 import {
   expected_instructions,
   server_release_selection,
