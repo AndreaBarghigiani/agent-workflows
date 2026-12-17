@@ -1217,6 +1217,9 @@ test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
   const removed = 'node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check';
   for (const entries of [
     [{ ...managed, command: `${managed.command} && ${removed}` }],
+    [{ ...managed, command: `${managed.command} && NODE_ENV=test ${removed}` }],
+    [{ ...managed, command: `${managed.command} && env ${removed}` }],
+    [{ ...managed, command: `${managed.command} && /usr/bin/env NODE_ENV=test ${retired}` }],
     [{ name: 'Worktree setup', command: removed, runOnWorktreeCreate: true }, managed],
     [{ ...managed, command: `${managed.command} && ${retired}` }],
     [{ ...managed, command: [`${managed.command} && \\`, `  ${retired}`].join('\n') }],

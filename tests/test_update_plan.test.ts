@@ -1632,6 +1632,20 @@ describe('FlagDecisionTests', () => {
     assert.deepEqual(readdirSync(outside), []);
   });
 
+  test('test_claude_skills_question_refuses_library_and_git_storage', () => {
+    mkdirSync(join(ctx.project, '.claude'));
+    const link = join(ctx.project, '.claude/skills');
+    for (const target of [join(ctx.project, '.git/skills'), join(ctx.source, 'shared-skills')]) {
+      symlinkSync(target, link);
+      const document = plan();
+      const question = document.owner_questions.find((entry) => entry.code === 'claude-skills');
+      assert.ok(question);
+      assert.match(question.message, /selecting Claude would be refused: Setup path is inside library or Git storage/);
+      assert.ok(!existsSync(target));
+      rmSync(link);
+    }
+  });
+
   test('test_claude_skills_question_carries_the_import_refusal', () => {
     // install's CLAUDE.md preflight runs for the owner question too: a
     // linked CLAUDE.md without an AGENTS.md import would be refused —

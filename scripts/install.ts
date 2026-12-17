@@ -1613,7 +1613,7 @@ export function make_relative_link(destination: string, target: string): void {
    * the same relative links the ``--claude-skills`` mirror uses. */
   tryFs(() => mkdirSync(dirname(destination), { recursive: true }));
   tryFs(() =>
-    symlinkSync(pyRelpath(target, dirname(destination)), destination),
+    symlinkSync(pyRelpath(target, pyResolve(dirname(destination))), destination),
   );
 }
 
@@ -1629,10 +1629,20 @@ export interface PrepareOptions {
 }
 
 /** Validate the parent before installing a link, without resolving its target. */
-export function check_managed_link_parent(project: string, destination: string): void {
+export function check_managed_link_parent(
+  project: string,
+  source: string,
+  destination: string,
+): void {
   const parent = pyResolve(dirname(destination));
   if (!inParents(parent, project)) {
     throw new ValueError(`Setup path escapes the consumer root: ${parent}`);
+  }
+  if (
+    isRelativeTo(parent, pyResolve(join(project, '.git'))) ||
+    (project !== source && isRelativeTo(parent, source))
+  ) {
+    throw new ValueError(`Setup path is inside library or Git storage: ${parent}`);
   }
 }
 
@@ -1779,7 +1789,7 @@ export function prepare_install(
     );
   }
   for (const [destination] of plans) {
-    check_managed_link_parent(resolvedProject, destination);
+    check_managed_link_parent(resolvedProject, resolvedSource, destination);
   }
   // Another installer's skills in the library's own checkout are not ours
   // to report, including its links that resolve into this skill root. The
@@ -1928,7 +1938,7 @@ export function prepare_install(
     }
     for (const name of tomls.sort(compareCodePoints)) {
       const destination = join(resolvedProject, '.codex/agents', name);
-      check_managed_link_parent(resolvedProject, destination);
+      check_managed_link_parent(resolvedProject, resolvedSource, destination);
       plans.push([
         destination,
         join(resolvedSource, '.codex/agents', name),

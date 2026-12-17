@@ -1507,6 +1507,27 @@ function expectedRegistrationCommand(root: string): string {
   return command;
 }
 
+function runs_retired_memory_setup(command: unknown): boolean {
+  const tokens = command_tokens(command, true) ?? [];
+  const assignment = /^[a-zA-Z_][a-zA-Z_0-9]*=/;
+  return tokens.some((_, start) => {
+    if (start > 0 && tokens[start - 1] !== COMMAND_BOUNDARY) return false;
+    let index = start;
+    while (assignment.test(tokens[index] ?? '')) index += 1;
+    if (basename(tokens[index] ?? '') === 'env') {
+      index += 1;
+      if (['-i', '--ignore-environment'].includes(tokens[index])) index += 1;
+      if (tokens[index] === '--') index += 1;
+      while (assignment.test(tokens[index] ?? '')) index += 1;
+    }
+    return (
+      basename(tokens[index] ?? '') === 'node' &&
+      basename(tokens[index + 1] ?? '') === 'agent-workflows.ts' &&
+      ['setup_memory_connections', 'setup_memory'].includes(tokens[index + 2])
+    );
+  });
+}
+
 /**
  * Offline registration verdict for `--check`. T3 import derives its own
  * ID, so IDs are never compared. A command that runs the current launcher
@@ -1553,15 +1574,7 @@ export function registration_report(
     if (item !== firstCreationAction && !sameName(item) && !runsReadinessLauncher(item)) {
       continue;
     }
-    const tokens = command_tokens(dictGet(item, 'command'), true) ?? [];
-    const runsRetiredSetup = tokens.some((token, index) =>
-      (index === 0 || tokens[index - 1] === COMMAND_BOUNDARY) &&
-      basename(token) === 'node' &&
-      basename(tokens[index + 1] ?? '') === 'agent-workflows.ts' &&
-      (tokens[index + 2] === 'setup_memory_connections' ||
-        tokens[index + 2] === 'setup_memory'),
-    );
-    if (runsRetiredSetup) {
+    if (runs_retired_memory_setup(dictGet(item, 'command'))) {
       throw new ValueError(
         'T3 action registration: stale; a captured action still runs a retired' +
           ' memory command (setup_memory or setup_memory_connections). Edit the existing action in T3' +

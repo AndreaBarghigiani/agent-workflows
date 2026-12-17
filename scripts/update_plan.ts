@@ -2187,7 +2187,7 @@ function phaseLinkPreflight(state: PlanState): void {
     const parent = dirname(destination);
     if (refusedParents.has(parent)) continue;
     try {
-      check_managed_link_parent(resolvedProject, destination);
+      check_managed_link_parent(resolvedProject, resolvedSource, destination);
     } catch (error) {
       refusedParents.add(parent);
       emit((error as Error).message);

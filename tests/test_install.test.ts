@@ -1176,6 +1176,31 @@ describe('InstallTests', () => {
     assert.equal(readlinkSync(retired), target);
   });
 
+  test('test_install_uses_physical_parent_for_aliased_claude_skills', () => {
+    capabilities('enabled');
+    mkdirSync(join(ctx.project, 'shared-skills'));
+    mkdirSync(join(ctx.project, '.claude'));
+    symlinkSync('../shared-skills', join(ctx.project, '.claude/skills'));
+
+    install({ claude_skills: true });
+    const target = join(ctx.source, '.agents/skills/setup-basic-memory');
+    assert.equal(installer.pyResolve(claudeLink('setup-basic-memory')), installer.pyResolve(target));
+    install({ claude_skills: true, check: true });
+  });
+
+  test('test_skill_links_do_not_enter_library_or_git_storage', () => {
+    gitOk(ctx.project, 'init', '-q');
+    mkdirSync(join(ctx.project, '.claude'));
+    const link = join(ctx.project, '.claude/skills');
+    for (const target of [join(ctx.project, '.git'), join(ctx.source, '.agents/skills')]) {
+      const before = readdirSync(target);
+      symlinkSync(target, link);
+      throwsRegex(() => install({ claude_skills: true }), /inside library or Git storage/);
+      assert.deepEqual(readdirSync(target), before);
+      unlinkSync(link);
+    }
+  });
+
   test('test_enabled_choice_refuses_a_library_without_the_memory_setup_skill', () => {
     capabilities('enabled');
     rmSync(join(ctx.source, '.agents/skills/setup-basic-memory'), {
