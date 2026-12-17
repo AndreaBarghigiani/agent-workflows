@@ -105,8 +105,9 @@ that client's own CLI, such as `claude mcp add` or `codex mcp add`:
    client, with the owner's consent.
 
 Do not list or health-check every configured server to find one, and do not
-print raw client configuration, which can contain headers. No toolkit script
-writes or parses client files.
+print raw client configuration, which can contain headers. This skill uses no
+toolkit script to write or parse client files; other toolkit commands inspect
+them read-only where documented, such as update plan's legacy-hook checks.
 
 ## Report and stay within authorization
 
