@@ -309,6 +309,18 @@ test('test_claude_skills_mirrors_the_memory_link', withConsumer((c) => {
   c.ok('--check');
 }));
 
+test('test_claude_skills_refuses_external_parent_before_writing', withConsumer((c) => {
+  const outside = join(c.temp, 'external-claude');
+  mkdirSync(outside);
+  for (const link of ['.claude', '.claude/skills']) {
+    mkdirSync(dirname(join(c.root, link)), { recursive: true });
+    symlinkSync(outside, join(c.root, link));
+    assert.match(c.refused(...FLAGS, '--claude-skills'), /Setup path escapes the consumer root/);
+    assert.deepEqual(readdirSync(outside), []);
+    rmSync(join(c.root, link));
+  }
+}));
+
 test('test_rerun_is_idempotent', withConsumer((c) => {
   c.ok(...FLAGS, '--claude-skills');
   const before = snapshot(c.root);

@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   CAPABILITIES_FILE,
+  CLAUDE_SKILLS,
   MEMORY_SKILLS,
   SKILLS_MIGRATION,
   install,
@@ -497,6 +498,7 @@ export function setup_preflight(
   }
   const names = [...DEFAULT_SKILLS];
   memory_skill_destinations(source, root, library_has, names);
+  if (claude_skills) contained(root, join(root, CLAUDE_SKILLS));
   prepare_install(source, root, names, {
     check,
     claude_skills,

@@ -32,6 +32,10 @@ routing travels with the repository.
    `"memory": {}`). Remove the legacy `enabled` key too if present. The
    planner and readiness checks flag an old routing source.
 4. Remove `setup_memory_connections` from the `t3.json` worktree setup command.
+   If the action is already registered, edit its command in T3 project settings
+   under **Actions** to remove that step there too. Preserve other steps. Capture
+   the effective action list again and run `t3_readiness --check` with
+   `--registration-evidence` to confirm the correction.
 5. For T3-enabled consumers, refresh the tracked Node launcher in the same
    change as the manifest. Review the diff against the new pin's template:
 

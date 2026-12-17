@@ -219,6 +219,10 @@ name is stale too, while evidence with neither a matching name nor a matching
 command is missing; those cases fail as `T3 action registration: missing` and
 name the import step (**Actions → Import scripts → Import from t3.json**).
 
+If a matching action or the first worktree-creation action still invokes the
+retired `setup_memory_connections` dispatcher command, the check reports stale
+registration. Remove that step from the registered action in T3 project settings
+and recapture the evidence. See [the memory migration guide](memory/migration.md).
 When the captured entries include `runOnWorktreeCreate`, T3 runs only the first
 action with that field set to true. If the matched readiness action is not that
 first action, registration stays `registered` but the report warns that new

@@ -1522,6 +1522,26 @@ export function registration_report(
   const firstCreationAction = entries.find(
     (item) => dictGet(item, 'runOnWorktreeCreate') === true,
   );
+  for (const item of entries) {
+    if (item !== firstCreationAction && !sameName(item) && !runsReadinessLauncher(item)) {
+      continue;
+    }
+    const tokens = command_tokens(dictGet(item, 'command')) ?? [];
+    const runsRetiredSetup = tokens.some((token, index) =>
+      (index === 0 || ['&&', '||', ';'].includes(tokens[index - 1])) &&
+      basename(token) === 'node' &&
+      basename(tokens[index + 1] ?? '') === 'agent-workflows.ts' &&
+      tokens[index + 2] === 'setup_memory_connections',
+    );
+    if (runsRetiredSetup) {
+      throw new ValueError(
+        'T3 action registration: stale; a captured action still runs the retired' +
+          ' setup_memory_connections command. Edit the existing action in T3' +
+          ' project settings to remove that step, then capture the effective' +
+          ' action list and rerun --check with --registration-evidence',
+      );
+    }
+  }
   const worktreeWarning = (matched: Dict): string[] => {
     if (!entries.some((item) => dictHas(item, 'runOnWorktreeCreate'))) {
       return [];

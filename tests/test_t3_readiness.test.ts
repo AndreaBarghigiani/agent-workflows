@@ -1206,6 +1206,31 @@ test('test_registration_evidence_retired_launcher_spellings_are_stale', async (t
   }
 });
 
+test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const managed = {
+    name: dictGet(readiness.action(), 'name'),
+    command: `node ${BOOTSTRAP_MJS_NAME}`,
+  };
+  const retired = 'node .agent-workflows/bin/agent-workflows.ts setup_memory_connections --project .';
+  for (const entries of [
+    [{ ...managed, command: `${managed.command} && ${retired}` }],
+    [{ name: 'Worktree setup', command: retired, runOnWorktreeCreate: true }, managed],
+  ]) {
+    const evidence = writeEvidence(f, entries);
+    assert.throws(
+      () => readiness.registration_report(f.root, evidence),
+      /T3 action registration: stale;.*retired setup_memory_connections command.*T3 project settings/,
+    );
+  }
+  const corrected = writeEvidence(f, [
+    { ...managed, command: `${managed.command} && npm ci` },
+    { name: 'Unrelated action', command: retired },
+  ]);
+  assert.match(readiness.registration_report(f.root, corrected), /registered/);
+});
+
 test('test_registration_evidence_creation_order_warns_only_when_captured', async (t) => {
   const f = await makeFixture();
   t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
