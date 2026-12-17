@@ -38,7 +38,6 @@ const BOOTSTRAP_MJS = join(REPO, 'scripts/t3_bootstrap.mjs');
 const BOOTSTRAP_PY = '.agent-workflows-t3.py';
 const BOOTSTRAP_MJS_NAME = '.agent-workflows-t3.mjs';
 const CONFIG_NAME = '.agent-workflows-t3.json';
-const RELOCATED = '.agents/memory-routing.md';
 
 type Dict = Record<string, unknown> | Map<string, unknown>;
 
@@ -194,7 +193,6 @@ async function makeFixture(
     for (const name of [
       'install.py',
       'setup_memory.py',
-      'memory_connections.py',
       't3_readiness.py',
       't3_bootstrap.py',
     ]) {
@@ -259,7 +257,7 @@ async function makeFixture(
     ['library', '.agent-workflows'],
     ['base', runGit(root, ['rev-parse', 'HEAD'])],
     ['profiles', ['demo.toml']],
-    ['memory', new Map<string, unknown>([['routing_source', null]])],
+    ['memory', new Map<string, unknown>()],
   ]);
   writeText(join(root, CONFIG_NAME), jsonDumpsDefault(config));
   if (options.pinMode !== 'python-only') {
@@ -276,103 +274,9 @@ function selected(f: Fixture): string {
   return join(f.root, '.agents/skills/demo');
 }
 
-function route(f: Fixture): string {
-  return join(f.root, '.agents/memory/config.md');
-}
-
-function enableMemory(f: Fixture): string {
-  const source = join(f.root, 'reviewed-routing.md');
-  writeText(source, '# Reviewed non-secret routing\n');
-  dictSet(f.config, 'memory', new Map<string, unknown>([['routing_source', 'reviewed-routing.md']]));
-  save(f);
+/** Record the memory choice; the enabled toolkit then expects the memory skill link. */
+function enableMemory(f: Fixture): void {
   (f.install.write_capabilities as CallableFunction)(f.root, 'enabled');
-  return source;
-}
-
-async function memoryModule(library: string): Promise<HelperModule> {
-  return (await import(
-    pathToFileURL(join(library, 'scripts/setup_memory.ts')).href
-  )) as HelperModule;
-}
-
-/**
- * Mirrors `enable_generated_memory`: reviewed routing input under the
- * ignored generated directory plus a tracked copy named by
- * `memory.routing_source`.
- */
-async function enableGeneratedMemory(
-  f: Fixture,
-  sourceName = RELOCATED,
-  writeSource = true,
-  clients?: string[],
-): Promise<string> {
-  const setupMem = await memoryModule(f.library);
-  const memoryDir = join(f.root, '.agents/memory');
-  mkdirSync(memoryDir, { recursive: true });
-  writeText(
-    join(memoryDir, 'config.toml'),
-    'schema_version = 2\n\n[project]\nid = "demo"\n\n[memory]\n' +
-      'write_project = "demo"\nsearch_projects = ["demo"]\n' +
-      'related_projects = []\nmcp_server = "basic_memory"\n' +
-      (clients === undefined
-        ? ''
-        : '\n[connection]\nclients = [' +
-          clients.map((client) => `"${client}"`).join(', ') +
-          ']\n'),
-  );
-  const [generated, state] = (
-    setupMem.expected_instructions as CallableFunction
-  )(f.root) as [string, string];
-  assert.equal(state, 'missing');
-  if (writeSource) {
-    writeText(join(f.root, sourceName), generated);
-  }
-  dictSet(f.config, 'memory', new Map<string, unknown>([['routing_source', sourceName]]));
-  save(f);
-  (f.install.write_capabilities as CallableFunction)(f.root, 'enabled');
-  const ignore = join(f.root, '.gitignore');
-  const current = existsSync(ignore) ? readFileSync(ignore, 'utf8') : '';
-  if (!current.includes('/.agents/memory/')) {
-    writeFileSync(ignore, current + '/.agents/memory/\n');
-  }
-  await readiness.restore_missing(f.root);
-  assert.equal(readFileSync(join(memoryDir, 'config.md'), 'utf8'), generated);
-  await readiness.assess(f.root);
-  return generated;
-}
-
-/**
- * Generated memory routing with `memory.routing_source` null. When
- * `unignore` is true the generated instructions are shareable while the
- * reviewed input stays ignored, matching a worktree that receives only the
- * generated routing; when false the normal ignore entry remains so the
- * ignored-file verdict is exercised.
- */
-async function enableNullGeneratedMemory(
-  f: Fixture,
-  unignore = true,
-): Promise<string> {
-  const generated = await enableGeneratedMemory(f);
-  dictSet(
-    dictGet(f.config, 'memory') as Dict,
-    'routing_source',
-    null,
-  );
-  save(f);
-  try {
-    unlinkSync(join(f.root, RELOCATED));
-  } catch {
-    // missing_ok=True
-  }
-  if (unignore) {
-    const ignore = join(f.root, '.gitignore');
-    const lines = readFileSync(ignore, 'utf8')
-      .split('\n')
-      .filter((line) => line !== '/.agents/memory/' && line !== '');
-    lines.push('/.agents/memory/config.toml');
-    writeFileSync(ignore, `${lines.join('\n')}\n`);
-  }
-  return generated;
 }
 
 function runCli(
@@ -405,7 +309,7 @@ test('test_issue_only_reference_only_and_local_profiles', async (t) => {
   await readiness.restore_missing(f.root);
   assert.equal(readFileSync(profile, 'utf8'), 'local override\n');
   assert.equal(existsSync(join(f.root, '.agents/skills/setup-demo')), false);
-  assert.equal(existsSync(route(f)), false);
+  assert.equal(existsSync(join(f.root, '.agents/memory')), false);
 });
 
 test('test_wrong_source_and_local_skill_override_are_preserved', async (t) => {
@@ -477,74 +381,23 @@ test('test_wrong_base_prevents_preparation', async (t) => {
   assert.equal(existsSync(selected(f)), false);
 });
 
-test('test_prepare_restores_missing_selection_and_routing_then_repeats', async (t) => {
+test('test_prepare_restores_missing_selection_and_copies_no_routing_then_repeats', async (t) => {
   const f = await makeFixture();
   t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const source = enableMemory(f);
+  enableMemory(f);
+  const memorySkill = join(f.root, '.agents/skills', MEMORY_SKILLS[0]);
   unlinkSync(selected(f));
   await rejectsRegex(() => readiness.assess(f.root), /prerequisite missing/);
   await readiness.restore_missing(f.root);
   await readiness.assess(f.root);
-  assert.equal(
-    readFileSync(route(f), 'utf8'),
-    readFileSync(source, 'utf8'),
-  );
-  const before = lstatSync(route(f)).mtimeMs;
+  assert.equal(lstatSync(selected(f)).isSymbolicLink(), true);
+  assert.equal(lstatSync(memorySkill).isSymbolicLink(), true);
+  // The routing travels in the tracked AGENTS.md: nothing is generated.
+  assert.equal(existsSync(join(f.root, '.agents/memory')), false);
+  assert.equal(existsSync(join(f.root, '.agents/memory-routing.md')), false);
+  const before = lstatSync(memorySkill).mtimeMs;
   await readiness.restore_missing(f.root);
-  assert.equal(lstatSync(route(f)).mtimeMs, before);
-});
-
-test('test_routing_conflict_prevents_all_asset_writes', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  enableMemory(f);
-  mkdirSync(dirname(route(f)), { recursive: true });
-  writeText(route(f), 'custom routing\n');
-  unlinkSync(selected(f));
-  await rejectsRegex(
-    () => readiness.restore_missing(f.root),
-    /differs from source/,
-  );
-  assert.equal(existsSync(selected(f)), false);
-  assert.equal(readFileSync(route(f), 'utf8'), 'custom routing\n');
-});
-
-test('test_dangling_route_and_parent_symlinks_never_write_outside', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  enableMemory(f);
-  mkdirSync(dirname(route(f)), { recursive: true });
-  const outside = join(f.tmp, 'outside.md');
-  symlinkSync(outside, route(f));
-  await rejectsRegex(() => readiness.restore_missing(f.root), /Symlink/);
-  assert.equal(existsSync(outside), false);
-  unlinkSync(route(f));
-  rmSync(dirname(route(f)), { recursive: true });
-  const outsideDir = join(f.tmp, 'outside-dir');
-  mkdirSync(outsideDir);
-  symlinkSync(outsideDir, dirname(route(f)));
-  await rejectsRegex(() => readiness.restore_missing(f.root), /Symlink/);
-  assert.equal(readdirSync(outsideDir).length, 0);
-});
-
-test('test_routing_source_symlinks_and_missing_sources_are_refused', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const source = enableMemory(f);
-  unlinkSync(source);
-  let thrown: unknown;
-  try {
-    await readiness.restore_missing(f.root);
-  } catch (error) {
-    thrown = error;
-  }
-  assertValueError(thrown);
-  const message = (thrown as Error).message;
-  assert.match(message, new RegExp(CONFIG_NAME.replaceAll('.', '\\.')));
-  assert.match(message, /memory\.routing_source/);
-  assert.match(message, /setup_memory --project/);
-  symlinkSync(join(f.tmp, 'outside'), source);
-  await rejectsRegex(() => readiness.restore_missing(f.root), /Symlink/);
+  assert.equal(lstatSync(memorySkill).mtimeMs, before);
 });
 
 test('test_custom_library_path_works_without_shell_interpolation', async (t) => {
@@ -625,7 +478,7 @@ test('test_generate_preserves_fields_actions_and_unchanged_bytes', async (t) => 
   }
 });
 
-test('test_composed_connection_action_is_preserved_and_ready', async (t) => {
+test('test_composed_followup_action_is_preserved_and_ready', async (t) => {
   const f = await makeFixture();
   t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
   await readiness.configure(f.root);
@@ -635,7 +488,7 @@ test('test_composed_connection_action_is_preserved_and_ready', async (t) => {
   };
   data.scripts[0].command +=
     ' && node .agent-workflows/bin/agent-workflows.ts' +
-    ' setup_memory_connections --project .';
+    ' setup_memory --project . --check';
   writeText(path, JSON.stringify(data, null, 4) + '\n');
   const before = readFileSync(path);
   await readiness.configure(f.root);
@@ -768,7 +621,138 @@ test('test_memory_choice_lives_only_in_capabilities_file', async (t) => {
   await rejectsRegex(() => readiness.assess(f.root), /conflicts with the/);
   assert.deepEqual(readFileSync(join(f.root, CONFIG_NAME)), before);
   (f.install.write_capabilities as CallableFunction)(f.root, 'enabled');
-  await rejectsRegex(() => readiness.assess(f.root), /routing/);
+  await rejectsRegex(() => readiness.assess(f.root), /prerequisite missing/);
+  await readiness.restore_missing(f.root);
+  await readiness.assess(f.root);
+});
+
+const LEFTOVER = /Leftover memory\.routing_source in \.agent-workflows-t3\.json is ignored by this version; remove it \(see docs\/memory\/migration\.md\)\./;
+
+test('test_legacy_memory_keys_are_accepted_ignored_and_reported', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  enableMemory(f);
+  await readiness.restore_missing(f.root);
+  for (const [memory, reported] of [
+    [{}, false],
+    [{ routing_source: null }, true],
+    [{ routing_source: '.agents/memory-routing.md' }, true],
+    [{ enabled: true }, false],
+    [{ enabled: true, routing_source: null }, true],
+  ] as [Record<string, unknown>, boolean][]) {
+    dictSet(f.config, 'memory', new Map(Object.entries(memory)));
+    save(f);
+    readiness.validate_config(readiness.load(f.root));
+    const result = runCli(['--project', f.root, '--check']);
+    assert.equal(result.status, 0, `${JSON.stringify(memory)}: ${result.stderr}`);
+    assert.equal(LEFTOVER.test(result.stdout), reported, JSON.stringify(memory));
+    // The legacy value is never read: even an unsafe path is just ignored.
+    assert.deepEqual(await readiness.assess(f.root), [
+      'Checkout prerequisites ready; action registration, execution, ' +
+        'discovery and MCP are separate observations',
+      ...(reported ? [result.stdout.split('\n').find((l) => LEFTOVER.test(l)) as string] : []),
+    ]);
+  }
+});
+
+test('test_unknown_memory_key_and_non_object_memory_are_refused', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  for (const memory of [{ other: 1 }, { enabled: true, mcp_server: 'x' }, 'enabled', null, []]) {
+    const data = new Map(f.config);
+    data.set('memory', memory instanceof Object && !Array.isArray(memory) ? new Map(Object.entries(memory)) : memory);
+    throwsRegex(
+      () => readiness.validate_config(data),
+      /\.agent-workflows-t3\.json memory must be an empty object \(legacy enabled and routing_source keys are ignored\)/,
+    );
+  }
+  throwsRegex(
+    () => readiness.validate_config(dictSpread(f.config, 'memory', new Map([['enabled', 'yes']]))),
+    /memory enabled must be a boolean/,
+  );
+});
+
+test('test_routing_source_flags_are_rejected_by_the_parser', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  for (const flag of ['--check-routing-source', '--reconcile-routing-source']) {
+    const alone = runCli(['--project', f.root, flag]);
+    assert.equal(alone.status, 2, flag);
+    assert.match(alone.stderr, /one of the arguments --check --prepare --configure-action --record-choice is required/);
+    const withMode = runCli(['--project', f.root, '--check', flag]);
+    assert.equal(withMode.status, 2, flag);
+    assert.match(withMode.stderr, new RegExp(`unrecognized arguments: ${flag}`));
+  }
+  const help = runCli(['--help']);
+  assert.equal(help.status, 0);
+  assert.doesNotMatch(help.stdout, /routing-source/);
+  const usage = runCli(['--project', f.root]);
+  assert.doesNotMatch(usage.stderr, /routing-source/);
+  assert.equal(typeof (readiness as Record<string, unknown>).routing_source_status, 'undefined');
+  assert.equal(typeof (readiness as Record<string, unknown>).reconcile_routing_source, 'undefined');
+  assert.equal(typeof (readiness as Record<string, unknown>).source_must_move, 'undefined');
+});
+
+test('test_declined_choice_records_an_empty_memory_object', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  unlinkSync(join(f.root, CONFIG_NAME));
+  await readiness.record_choice(f.root, 'declined');
+  const data = JSON.parse(readFileSync(join(f.root, CONFIG_NAME), 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(data.memory, {});
+  assert.equal(data.choice, 'declined');
+  assert.deepEqual(readiness.load(f.root) instanceof Map, true);
+});
+
+test('test_fresh_worktree_of_a_memory_consumer_gets_only_skill_links', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  enableMemory(f);
+  await readiness.restore_missing(f.root);
+  // The tracked AGENTS.md carries the routing; the links are untracked.
+  const setupMemory = await import('../scripts/setup_memory.ts');
+  const agents = join(f.root, 'AGENTS.md');
+  writeText(
+    agents,
+    readFileSync(agents, 'utf8') +
+      '\n' + setupMemory.render_block(setupMemory.validate_routing('demo')) + '\n',
+  );
+  await readiness.configure(f.root);
+  runGit(f.root, ['add', '.gitmodules', '.agent-workflows', 'AGENTS.md', CONFIG_NAME, BOOTSTRAP_MJS_NAME, 't3.json', '.agent-workflows-capabilities.json']);
+  commit(f.root, 'memory consumer');
+  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'file' };
+  const worktree = join(f.tmp, 'fresh-worktree');
+  const add = spawnSync(
+    'git',
+    ['-C', f.root, 'worktree', 'add', '-b', 'fresh', worktree, 'HEAD'],
+    { encoding: 'utf8', env },
+  );
+  assert.equal(statusOf(add), 0, add.stderr);
+  const committed = readFileSync(join(worktree, 'AGENTS.md'));
+  const boot = spawnSync(process.execPath, [join(worktree, BOOTSTRAP_MJS_NAME)], {
+    cwd: worktree, encoding: 'utf8', env,
+  });
+  assert.equal(statusOf(boot), 0, boot.stderr);
+  const library = join(worktree, '.agent-workflows');
+  for (const mode of ['--check', '--prepare']) {
+    const result = spawnSync(
+      process.execPath,
+      [join(library, 'scripts/t3_readiness.ts'), '--project', worktree, mode],
+      { encoding: 'utf8', env },
+    );
+    assert.equal(statusOf(result), 0, `${mode}: ${result.stderr}`);
+  }
+  assert.deepEqual(readFileSync(join(worktree, 'AGENTS.md')), committed);
+  assert.equal(existsSync(join(worktree, '.agents/memory')), false);
+  assert.equal(existsSync(join(worktree, '.agents/memory-routing.md')), false);
+  const created = runGit(worktree, ['status', '--porcelain', '--untracked-files=all'])
+    .split('\n')
+    .filter(Boolean);
+  assert.ok(created.length > 0);
+  for (const line of created) {
+    assert.match(line, /^\?\? (\.agents\/skills|\.codex\/agents)\//, line);
+    assert.ok(lstatSync(join(worktree, line.slice(3))).isSymbolicLink(), line);
+  }
 });
 
 test('test_invalid_enablement_never_persists_partial_choice', async (t) => {
@@ -890,665 +874,6 @@ test('test_action_limit_and_invalid_file_prevent_partial_generation_or_choice', 
     readiness.record_choice(f.root, 'enabled', reviewed),
   );
   assert.equal(existsSync(join(f.root, CONFIG_NAME)), false);
-});
-
-test('test_detect_and_repair_deleted_tracked_source', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const generated = await enableGeneratedMemory(f);
-  const source = join(f.root, RELOCATED);
-  unlinkSync(source);
-  let result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /\.agent-workflows-t3\.json/);
-  assert.match(result.stderr, /memory\.routing_source/);
-  assert.match(result.stderr, /--reconcile-routing-source/);
-  await rejectsRegex(() => readiness.assess(f.root), /memory\.routing_source/);
-  const before = readFileSync(join(f.root, CONFIG_NAME));
-  result = runCli(['--project', f.root, '--reconcile-routing-source']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Wrote tracked routing source/);
-  assert.deepEqual(readFileSync(source), Buffer.from(generated, 'utf8'));
-  assert.deepEqual(readFileSync(join(f.root, CONFIG_NAME)), before);
-  await readiness.assess(f.root);
-  await readiness.check_action(f.root);
-  result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /no reconciliation needed/);
-  const again = await readiness.reconcile_routing_source(f.root);
-  assert.ok(again.some((line) => line.includes('already matches')));
-  assert.deepEqual(readFileSync(source), Buffer.from(generated, 'utf8'));
-});
-
-test('test_repair_repoints_paths_that_cannot_hold_the_tracked_copy', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const generated = await enableGeneratedMemory(f, '.agents/memory.toml');
-  const legacy = join(f.root, '.agents/memory.toml');
-  writeText(legacy, 'retired v1 routing\n');
-  await rejectsRegex(
-    () => readiness.routing_source_status(f.root),
-    /cannot hold the tracked/,
-  );
-  const reports = await readiness.reconcile_routing_source(f.root);
-  const relocated = join(f.root, RELOCATED);
-  assert.deepEqual(readFileSync(relocated), Buffer.from(generated, 'utf8'));
-  assert.equal(readFileSync(legacy, 'utf8'), 'retired v1 routing\n');
-  assert.ok(
-    reports.some(
-      (line) => line.includes('Repointed') && line.includes('.agents/memory.toml'),
-    ),
-  );
-  assert.ok(reports.some((line) => line.includes('untouched')));
-  assert.ok(reports.some((line) => line.includes('git status:')));
-  const data = configData(f.root);
-  assert.equal(
-    dictGet(dictGet(data, 'memory') as Dict, 'routing_source'),
-    RELOCATED,
-  );
-  await readiness.assess(f.root);
-  for (const name of ['.agents/memory/config.md', '.agents/memory/routing.md']) {
-    try {
-      unlinkSync(join(f.root, '.agents/memory/routing.md'));
-    } catch {
-      // missing_ok=True
-    }
-    dictSet(
-      dictGet(f.config, 'memory') as Dict,
-      'routing_source',
-      name,
-    );
-    save(f);
-    await readiness.reconcile_routing_source(f.root);
-    const data2 = configData(f.root);
-    assert.equal(
-      dictGet(dictGet(data2, 'memory') as Dict, 'routing_source'),
-      RELOCATED,
-    );
-    assert.deepEqual(
-      readFileSync(relocated),
-      Buffer.from(generated, 'utf8'),
-    );
-  }
-});
-
-test('test_relocated_source_inside_shared_memory_directory_stays', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const generated = await enableGeneratedMemory(f, '.agents/memory/routing.md');
-  writeFileSync(join(f.root, '.gitignore'), '');
-  assert.equal(
-    readiness.source_must_move(f.root, [
-      '.agents',
-      'memory',
-      'routing.md',
-    ]),
-    false,
-  );
-  unlinkSync(join(f.root, '.agents/memory/routing.md'));
-  const reports = await readiness.reconcile_routing_source(f.root);
-  const source = join(f.root, '.agents/memory/routing.md');
-  assert.deepEqual(readFileSync(source), Buffer.from(generated, 'utf8'));
-  const data = configData(f.root);
-  assert.equal(
-    dictGet(dictGet(data, 'memory') as Dict, 'routing_source'),
-    '.agents/memory/routing.md',
-  );
-  assert.equal(reports.some((line) => line.includes('Repointed')), false);
-});
-
-test('test_reconcile_refuses_unusable_generated_routing', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableGeneratedMemory(f);
-  const source = join(f.root, RELOCATED);
-  unlinkSync(source);
-  const routePath = route(f);
-  writeText(routePath, 'custom routing\n');
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /customized/,
-  );
-  await rejectsRegex(
-    () => readiness.routing_source_status(f.root),
-    /customized/,
-  );
-  unlinkSync(routePath);
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /setup_memory --project/,
-  );
-  assert.equal(existsSync(source), false);
-  unlinkSync(join(f.root, '.agents/memory/config.toml'));
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /portable/,
-  );
-  assert.equal(existsSync(source), false);
-});
-
-test('test_reconcile_refuses_stale_generated_routing', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const generated = await enableGeneratedMemory(f);
-  const setupMem = await memoryModule(f.library);
-  const stale = (
-    setupMem.previous_generated as CallableFunction
-  )(generated)[0] as string;
-  writeText(route(f), stale);
-  unlinkSync(join(f.root, RELOCATED));
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /stale/,
-  );
-  assert.equal(readFileSync(route(f), 'utf8'), stale);
-});
-
-test('test_python_era_connection_routing_reconciles_after_refresh', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const generated = await enableGeneratedMemory(
-    f,
-    RELOCATED,
-    true,
-    ['claude'],
-  );
-  // The exact text that releases v0.4.0 through v0.5.0 of the earlier
-  // private repository generated names the Python
-  // helper; it is stale, never customized (#139).
-  const python = generated.replace(
-    '`setup_memory_connections`',
-    '`setup_memory_connections.py`',
-  );
-  assert.notEqual(python, generated);
-  const routePath = route(f);
-  const source = join(f.root, RELOCATED);
-  writeText(routePath, python);
-  for (const check of [
-    () => readiness.routing_source_status(f.root),
-    () => readiness.reconcile_routing_source(f.root),
-  ]) {
-    await rejectsRegex(check, /stale[\s\S]*setup_memory/);
-  }
-  // Refreshed generated routing leaves the tracked Python-era source as
-  // drift; reconcile rewrites it with the current generated bytes.
-  writeText(routePath, generated);
-  writeText(source, python);
-  await rejectsRegex(
-    () => readiness.routing_source_status(f.root),
-    /drifted/,
-  );
-  await readiness.reconcile_routing_source(f.root);
-  assert.deepEqual(readFileSync(source), Buffer.from(generated, 'utf8'));
-  await readiness.routing_source_status(f.root);
-  // A genuinely customized config.md still refuses and preserves the
-  // tracked file.
-  writeText(routePath, generated + 'Local note.\n');
-  const kept = readFileSync(source);
-  for (const check of [
-    () => readiness.routing_source_status(f.root),
-    () => readiness.reconcile_routing_source(f.root),
-  ]) {
-    await rejectsRegex(check, /customized/);
-  }
-  assert.deepEqual(readFileSync(source), kept);
-});
-
-test('test_reconcile_refuses_null_source_and_declined_choices', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableGeneratedMemory(f);
-  dictSet(dictGet(f.config, 'memory') as Dict, 'routing_source', null);
-  save(f);
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /explicit setup choice/,
-  );
-  (f.install.write_capabilities as CallableFunction)(f.root, 'declined');
-  dictSet(
-    dictGet(f.config, 'memory') as Dict,
-    'routing_source',
-    RELOCATED,
-  );
-  save(f);
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /declined/,
-  );
-  dictSet(f.config, 'choice', 'declined');
-  save(f);
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /requires enabled/,
-  );
-});
-
-test('test_routing_source_check_not_applicable_states_and_mismatch', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const missing = join(f.tmp, 'elsewhere');
-  assert.match(
-    (await readiness.routing_source_status(missing))[0],
-    /not applicable/,
-  );
-  const generated = await enableGeneratedMemory(f);
-  void generated;
-  assert.match(
-    (await readiness.routing_source_status(f.root))[0],
-    /no reconciliation needed/,
-  );
-  const source = join(f.root, RELOCATED);
-  writeText(source, 'stale copy\n');
-  await rejectsRegex(() => readiness.routing_source_status(f.root), /differs/);
-  dictSet(dictGet(f.config, 'memory') as Dict, 'routing_source', null);
-  save(f);
-  await rejectsRegex(() => readiness.routing_source_status(f.root), /null/);
-});
-
-test('test_null_routing_source_tracked_current_passes_and_bootstraps', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableNullGeneratedMemory(f);
-  runGit(f.root, ['add', '-A']);
-  commit(f.root, 'share current generated routing');
-
-  const messages = await readiness.routing_source_status(f.root);
-  assert.match(messages[0], /tracked in HEAD, clean and current/);
-  const check = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(check.status, 0, check.stderr);
-  assert.match(check.stdout, /null memory\.routing_source/);
-
-  const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'file' };
-  const worktree = join(f.tmp, 'null-routing-worktree');
-  const add = spawnSync(
-    'git',
-    ['-C', f.root, 'worktree', 'add', '-b', 'null-routing', worktree, 'HEAD'],
-    { encoding: 'utf8', env },
-  );
-  assert.equal(statusOf(add), 0, add.stderr);
-  assert.equal(existsSync(join(worktree, '.agents/memory/config.md')), true);
-  assert.equal(existsSync(join(worktree, '.agents/memory/config.toml')), false);
-  const bootstrapped = spawnSync(
-    process.execPath,
-    [join(worktree, BOOTSTRAP_MJS_NAME)],
-    { cwd: worktree, encoding: 'utf8', env },
-  );
-  assert.equal(statusOf(bootstrapped), 0, bootstrapped.stderr);
-  assert.match(
-    bootstrapped.stdout ?? '',
-    /Pinned library prepared the T3 checkout/,
-  );
-});
-
-test('test_null_routing_source_still_fails_when_ignored', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableNullGeneratedMemory(f, false);
-  // Even a tracked copy is not acceptable while an ignore rule matches it:
-  // the ignore state is part of the reviewed propagation contract.
-  runGit(f.root, ['add', '-f', '.agents/memory/config.md']);
-  commit(f.root, 'track ignored generated routing');
-  const result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 1);
-  assert.match(
-    result.stderr,
-    /ignored while memory\.routing_source is null/,
-  );
-  assert.match(result.stderr, /unignored, tracked in HEAD and clean/);
-});
-
-test('test_null_routing_source_fails_when_untracked_or_only_staged', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableNullGeneratedMemory(f);
-  let result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 1);
-  assert.match(
-    result.stderr,
-    /untracked while memory\.routing_source is null/,
-  );
-  for (const mode of ['--check', '--prepare']) {
-    result = runCli(['--project', f.root, mode]);
-    assert.equal(result.status, 1, mode);
-    assert.match(
-      result.stderr,
-      /untracked while memory\.routing_source is null/,
-    );
-  }
-  runGit(f.root, ['add', '.agents/memory/config.md']);
-  result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 1);
-  assert.match(
-    result.stderr,
-    /staged but not committed in HEAD while memory\.routing_source is null/,
-  );
-});
-
-test('test_null_routing_source_fails_when_missing', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableNullGeneratedMemory(f);
-  unlinkSync(route(f));
-  const result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 1);
-  assert.match(
-    result.stderr,
-    /missing and memory\.routing_source is null/,
-  );
-  assert.match(result.stderr, /main checkout/);
-});
-
-test('test_null_routing_source_requires_a_clean_tracked_copy', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableNullGeneratedMemory(f);
-  runGit(f.root, ['add', '-A']);
-  commit(f.root, 'share current generated routing');
-
-  const input = join(f.root, '.agents/memory/config.toml');
-  writeText(
-    input,
-    readFileSync(input, 'utf8') + '\n[connection]\nclients = ["claude"]\n',
-  );
-  const setupMem = await memoryModule(f.library);
-  const [regenerated] = (
-    setupMem.expected_instructions as CallableFunction
-  )(f.root) as [string, string];
-  writeText(route(f), regenerated);
-
-  let result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /differs from HEAD in the index or working tree/);
-  runGit(f.root, ['add', '.agents/memory/config.md']);
-  result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /differs from HEAD in the index or working tree/);
-});
-
-test('test_null_routing_source_refuses_hidden_drift_index_flags', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableNullGeneratedMemory(f);
-  runGit(f.root, ['add', '-A']);
-  commit(f.root, 'share current generated routing');
-
-  for (const [flag, label] of [
-    ['skip-worktree', 'skip-worktree'],
-    ['assume-unchanged', 'assume-unchanged'],
-  ] as [string, string][]) {
-    runGit(f.root, ['update-index', `--${flag}`, '.agents/memory/config.md']);
-    const result = runCli(['--project', f.root, '--check-routing-source']);
-    assert.equal(result.status, 1, flag);
-    assert.match(result.stderr, new RegExp(label));
-    assert.match(result.stderr, /hide working-tree drift from git diff/);
-    runGit(f.root, ['update-index', `--no-${flag}`, '.agents/memory/config.md']);
-  }
-});
-
-test('test_null_routing_source_setup_commands_allow_uncommitted_generated_file', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableNullGeneratedMemory(f);
-
-  const configured = runCli(['--project', f.root, '--configure-action']);
-  assert.equal(configured.status, 0, configured.stderr);
-
-  const reviewed = join(f.tmp, 'reviewed-t3.json');
-  writeText(reviewed, readFileSync(join(f.root, CONFIG_NAME), 'utf8'));
-  unlinkSync(join(f.root, CONFIG_NAME));
-  const recorded = runCli([
-    '--project',
-    f.root,
-    '--record-choice',
-    'enabled',
-    '--config-file',
-    reviewed,
-  ]);
-  assert.equal(recorded.status, 0, recorded.stderr);
-});
-
-test('test_null_routing_source_requires_current_generated_routing', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableNullGeneratedMemory(f);
-  runGit(f.root, ['add', '-A']);
-  commit(f.root, 'share current generated routing');
-
-  // The tracked file is clean, but no longer current for the reviewed
-  // routing input: a fresh worktree would inherit pre-opt-in routing.
-  const input = join(f.root, '.agents/memory/config.toml');
-  writeText(
-    input,
-    readFileSync(input, 'utf8') + '\n[connection]\nclients = ["claude"]\n',
-  );
-  const result = runCli(['--project', f.root, '--check-routing-source']);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /config\.md is stale/);
-  assert.match(result.stderr, /setup_memory/);
-});
-
-test('test_detection_and_repair_skip_disabled_memory_or_t3', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  (f.install.write_capabilities as CallableFunction)(f.root, 'declined');
-  assert.match(
-    (await readiness.routing_source_status(f.root))[0],
-    /not applicable/,
-  );
-  dictSet(f.config, 'choice', 'declined');
-  save(f);
-  assert.match(
-    (await readiness.routing_source_status(f.root))[0],
-    /not applicable/,
-  );
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /requires enabled/,
-  );
-});
-
-test('test_relocate_target_conflict_is_preserved', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableGeneratedMemory(f, '.agents/memory.toml');
-  writeText(join(f.root, '.agents/memory.toml'), 'retired v1 routing\n');
-  const relocated = join(f.root, RELOCATED);
-  writeText(relocated, "someone else's file\n");
-  await rejectsRegex(
-    () => readiness.reconcile_routing_source(f.root),
-    /preserve and review/,
-  );
-  assert.equal(readFileSync(relocated, 'utf8'), "someone else's file\n");
-  const data = configData(f.root);
-  assert.equal(
-    dictGet(dictGet(data, 'memory') as Dict, 'routing_source'),
-    '.agents/memory.toml',
-  );
-});
-
-test('test_generated_destination_conflict_cites_repair', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableGeneratedMemory(f);
-  dictSet(
-    dictGet(f.config, 'memory') as Dict,
-    'routing_source',
-    '.agents/memory/config.md',
-  );
-  save(f);
-  await rejectsRegex(
-    () => readiness.assess(f.root),
-    /memory\.routing_source[\s\S]*--reconcile-routing-source/,
-  );
-});
-
-test('test_reconcile_refuses_ignored_fallback_without_writes', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  await enableGeneratedMemory(f, '.agents/memory.toml');
-  const before = readFileSync(join(f.root, CONFIG_NAME));
-  const target = join(f.root, RELOCATED);
-  for (const pattern of ['/.agents/memory-routing.md\n', '/.agents/\n']) {
-    writeFileSync(join(f.root, '.gitignore'), pattern);
-    await rejectsRegex(
-      () => readiness.reconcile_routing_source(f.root),
-      /review \.gitignore/,
-    );
-    assert.equal(existsSync(target), false);
-    assert.deepEqual(readFileSync(join(f.root, CONFIG_NAME)), before);
-  }
-});
-
-test('test_reconcile_preserves_exact_crlf_generated_bytes', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const generated = await enableGeneratedMemory(f);
-  const exact = Buffer.from(generated.replace(/\n/g, '\r\n'), 'utf8');
-  writeFileSync(route(f), exact);
-  await readiness.reconcile_routing_source(f.root);
-  assert.deepEqual(readFileSync(join(f.root, RELOCATED)), exact);
-  await readiness.routing_source_status(f.root);
-  await readiness.reconcile_routing_source(f.root);
-  await readiness.assess(f.root);
-});
-
-test('test_fresh_worktree_flags_routing_source_stale_before_optin', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const mem = await memoryModule(f.library);
-  const conn = (await import(
-    pathToFileURL(join(f.library, 'scripts/memory_connections.ts')).href
-  )) as HelperModule;
-  await enableGeneratedMemory(f);
-  await readiness.configure(f.root);
-  runGit(f.root, ['add', '-A']);
-  commit(f.root, 'tracked routing source before opt-in');
-  // Opt in afterwards: regenerate the ignored routing and commit only the
-  // .gitignore entries, leaving the tracked source stale.
-  const config = join(f.root, '.agents/memory/config.toml');
-  writeText(
-    config,
-    readFileSync(config, 'utf8') + '[connection]\nclients = ["claude"]\n',
-  );
-  const data = (mem.config_data as CallableFunction)(
-    (mem.parse_routing as CallableFunction)(
-      readFileSync(config, 'utf8'),
-      'test routing',
-    ),
-  );
-  writeText(
-    join(f.root, '.agents/memory/config.md'),
-    (mem.policy as CallableFunction)(data),
-  );
-  const ignore = join(f.root, '.gitignore');
-  writeText(ignore, readFileSync(ignore, 'utf8') + '/.mcp.json\n');
-  runGit(f.root, ['add', '.gitignore']);
-  commit(f.root, 'connection ignores; routing source stale');
-  const env = {
-    ...process.env,
-    GIT_ALLOW_PROTOCOL: 'file',
-  };
-  const worktree = join(f.tmp, 'optin-worktree');
-  const add = spawnSync(
-    'git',
-    ['-C', f.root, 'worktree', 'add', '-b', 'optin', worktree, 'HEAD'],
-    { encoding: 'utf8', env },
-  );
-  assert.equal(statusOf(add), 0, add.stderr);
-  const result = spawnSync(
-    process.execPath,
-    [join(worktree, BOOTSTRAP_MJS_NAME)],
-    { cwd: worktree, encoding: 'utf8', env },
-  );
-  assert.equal(statusOf(result), 0, result.stderr);
-  const marker = (conn.CONNECTION_MARKER as RegExp).exec(
-    readFileSync(join(worktree, '.agents/memory/config.md'), 'utf8'),
-  );
-  assert.equal(marker, null);
-  const profile = join(f.tmp, 'profile.toml');
-  writeText(
-    profile,
-    'schema_version = 1\nendpoint = "https://memory.example/mcp"\n',
-  );
-  const home = join(f.tmp, 'home');
-  mkdirSync(home);
-  await rejectsRegex(
-    async () =>
-      (mem.run_connections as CallableFunction)(worktree, {
-        profile,
-        home,
-      }),
-    /reconcile[\s\S]*reconcile-routing-source/,
-  );
-  await readiness.reconcile_routing_source(f.root);
-  runGit(f.root, ['add', '-A']);
-  commit(f.root, 'reconcile routing source with opt-in');
-  const fixed = join(f.tmp, 'fixed');
-  const addFixed = spawnSync(
-    'git',
-    ['-C', f.root, 'worktree', 'add', '-b', 'optin-fixed', fixed, 'HEAD'],
-    { encoding: 'utf8', env },
-  );
-  assert.equal(statusOf(addFixed), 0, addFixed.stderr);
-  const result2 = spawnSync(
-    process.execPath,
-    [join(fixed, BOOTSTRAP_MJS_NAME)],
-    { cwd: fixed, encoding: 'utf8', env },
-  );
-  assert.equal(statusOf(result2), 0, result2.stderr);
-  assert.notEqual(
-    (conn.CONNECTION_MARKER as RegExp).exec(
-      readFileSync(join(fixed, '.agents/memory/config.md'), 'utf8'),
-    ),
-    null,
-  );
-  const outcome = (mem.run_connections as CallableFunction)(fixed, {
-    profile,
-    home,
-  }) as Record<string, unknown>;
-  assert.deepEqual(outcome['rendered'], ['claude']);
-  const outcomeCheck = (mem.run_connections as CallableFunction)(fixed, {
-    check: true,
-    profile,
-    home,
-  }) as Record<string, unknown>;
-  assert.deepEqual(outcomeCheck['clients'], ['claude']);
-});
-
-test('test_end_to_end_drift_repair_then_fresh_worktree_bootstrap', async (t) => {
-  const f = await makeFixture();
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  const generated = await enableGeneratedMemory(f, '.agents/memory.toml');
-  await assert.rejects(() => readiness.routing_source_status(f.root));
-  await readiness.reconcile_routing_source(f.root);
-  await readiness.configure(f.root);
-  runGit(f.root, ['add', '-A']);
-  commit(f.root, 'reconcile tracked routing source');
-  const env = {
-    ...process.env,
-    GIT_ALLOW_PROTOCOL: 'file',
-  };
-  const worktree = join(f.tmp, 'fresh-worktree');
-  const add = spawnSync(
-    'git',
-    ['-C', f.root, 'worktree', 'add', '-b', 'fresh', worktree, 'HEAD'],
-    { encoding: 'utf8', env },
-  );
-  assert.equal(statusOf(add), 0, add.stderr);
-  assert.equal(
-    existsSync(join(worktree, '.agents/memory/config.md')),
-    false,
-  );
-  const result = spawnSync(
-    process.execPath,
-    [join(worktree, BOOTSTRAP_MJS_NAME)],
-    { cwd: worktree, encoding: 'utf8', env },
-  );
-  assert.equal(statusOf(result), 0, result.stderr);
-  assert.deepEqual(
-    readFileSync(join(worktree, '.agents/memory/config.md')),
-    Buffer.from(generated, 'utf8'),
-  );
 });
 
 // --- Offline T3 action registration evidence (issue #52) ---------------------
@@ -1693,7 +1018,7 @@ test('test_registration_evidence_matches_current_or_composed_command', async (t)
   };
   data.scripts[0].command +=
     ' && node .agent-workflows/bin/agent-workflows.ts' +
-    ' setup_memory_connections --project .';
+    ' setup_memory --project . --check';
   writeText(path, JSON.stringify(data, null, 4) + '\n');
   writeEvidence(f, [
     {
@@ -2148,51 +1473,6 @@ test('test_generated_mjs_runs_without_flag', async (t) => {
   assert.equal(t3.scripts[0].command, 'node .agent-workflows-t3.mjs');
 });
 
-/**
- * A pin missing both `memory_connections` files reports the missing
- * helper through `main` — exit 1 with the `safe_path` message, never an
- * `ERR_MODULE_NOT_FOUND` crash or a Node stack.
- */
-test('test_check_routing_source_reports_missing_memory_connections', async (t) => {
-  const f = await makeFixture({
-    omitPin: ['memory_connections.ts', 'memory_connections.py'],
-  });
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  enableMemory(f);
-  const result = runCli([
-    '--project',
-    f.root,
-    '--check-routing-source',
-  ]);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /Missing path: .*memory_connections\.py/);
-  assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND|at |Error:/);
-});
-
-/**
- * A pin carrying only `memory_connections.py` reports the needed
- * migration on the same path — one line, exit 1, no traceback.
- */
-test('test_check_routing_source_reports_python_only_memory_connections', async (t) => {
-  const f = await makeFixture({
-    omitPin: ['memory_connections.ts'],
-    stubPin: ['memory_connections.py'],
-  });
-  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
-  enableMemory(f);
-  const result = runCli([
-    '--project',
-    f.root,
-    '--check-routing-source',
-  ]);
-  assert.equal(result.status, 1);
-  assert.match(
-    result.stderr,
-    /Pinned memory_connections\.py needs migration to memory_connections\.ts/,
-  );
-  assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND|at |Error:/);
-});
-
 // --- Retired action identifier migration (issue #1; no Python counterpart) ---
 
 const RETIRED_ID = 'agent-workflows-checkout-readiness';
@@ -2320,7 +1600,7 @@ test('test_retired_id_composed_action_rewrites_only_the_id', async (t) => {
   data.scripts[0].id = RETIRED_ID;
   data.scripts[0].command +=
     ' && node .agent-workflows/bin/agent-workflows.ts' +
-    ' setup_memory_connections --project .';
+    ' setup_memory --project . --check';
   const original = { ...data.scripts[0] };
   writeText(path, JSON.stringify(data, null, 2) + '\n');
   await readiness.configure(f.root);
@@ -2412,7 +1692,7 @@ test('test_managed_action_classification', () => {
     'command',
     'node .agent-workflows-t3.mjs &&' +
       ' node .agent-workflows/bin/agent-workflows.ts' +
-      ' setup_memory_connections --project .',
+      ' setup_memory --project . --check',
   );
   const unrelated = new Map<string, unknown>([
     ['id', 'custom-readiness'],

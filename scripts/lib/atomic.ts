@@ -1,10 +1,9 @@
 /**
- * Atomic file write matching `memory_connections.atomic` in the Python
- * original: create the parent directory, `tempfile.mkstemp` in the
- * destination directory (exclusive create, mode 0600), write the text,
+ * Atomic file write: create the parent directory, make a temporary file in
+ * the destination directory (exclusive create, mode 0600), write the text,
  * publish it with rename, or link it for create-only writes, and unlink the
- * temporary file if it is still
- * there after a failure.
+ * temporary file if it is still there after a failure. `setup_memory` uses
+ * it for the tracked `AGENTS.md` routing block.
  */
 import { randomBytes } from 'node:crypto';
 import {

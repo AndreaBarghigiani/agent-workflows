@@ -62,23 +62,13 @@ import type { ClaudeImport, ManagedBlock, Plan } from './install.ts';
 import { ValueError, osErrorName } from './lib/pyerrors.ts';
 import { jsonDumps } from './lib/pyjson.ts';
 import {
-  CONNECTION_PATHS,
-  CONNECTION_STATE,
-  connectionClients,
-  defaultProfilePath,
-  pruneCleanedOwnership,
-} from './memory_connections.ts';
-import {
   buildGitAdvisory,
   renderGitAdvisoryLines,
   unavailableGitAdvisory,
   type GitAdvisory,
 } from './lib/git_advisory.ts';
 export type { GitAdvisory } from './lib/git_advisory.ts';
-import {
-  expected_instructions,
-  setup_preflight,
-} from './setup_memory.ts';
+import { setup_preflight } from './setup_memory.ts';
 import {
   BOOTSTRAP as T3_BOOTSTRAP,
   BOOTSTRAP_MJS as T3_BOOTSTRAP_MJS,
@@ -785,10 +775,7 @@ function treeCarriesUpdatePlan(
  * preview unsupported instead of wrong.
  */
 const INSTALL_GENERATOR_SEEDS = ['scripts/install.ts'];
-const MEMORY_GENERATOR_SEEDS = [
-  'scripts/setup_memory.ts',
-  'scripts/memory_connections.ts',
-];
+const MEMORY_GENERATOR_SEEDS = ['scripts/setup_memory.ts'];
 
 type GeneratorSupport = 'same' | 'changed' | 'unavailable';
 
@@ -1586,6 +1573,19 @@ function phaseCapabilities(state: PlanState): void {
     try {
       const data = validateT3Config(pyJsonLoads(readText(t3Path)));
       state.t3Choice = dictGet(data, 'choice') as 'enabled' | 'declined';
+      const memory = dictGet(data, 'memory');
+      if (
+        memory !== null &&
+        typeof memory === 'object' &&
+        (memory instanceof Map
+          ? memory.has('routing_source')
+          : Object.hasOwn(memory, 'routing_source'))
+      ) {
+        state.notes.push(
+          `${T3_CONFIG} still declares memory.routing_source; this version` +
+            ' ignores it. Remove it (see docs/memory/migration.md).',
+        );
+      }
     } catch (error) {
       state.stops.push({
         code: 't3-config',
@@ -2443,7 +2443,7 @@ function phaseT3(state: PlanState): void {
 
 /**
  * The file-level writes setup_memory's already-computed preflight promises,
- * reduced to paths and change kinds: policy content itself stays unexposed.
+ * reduced to paths and change kinds: the block itself stays unexposed.
  */
 function addMemoryEdits(
   state: PlanState,
@@ -2451,16 +2451,6 @@ function addMemoryEdits(
 ): void {
   const resolvedProject = state.project;
   const skillRoot = join(state.source, '.agents/skills');
-  if (memoryPre.updatedIgnore !== memoryPre.ignore) {
-    addPlanEdit(state, memoryPre.ignorePath, 'update memory ignore entries');
-  }
-  if (memoryPre.currentInstructions !== memoryPre.generated) {
-    addPlanEdit(
-      state,
-      memoryPre.instructions,
-      'regenerate managed memory instructions',
-    );
-  }
   if (memoryPre.updated !== memoryPre.existing) {
     addPlanEdit(state, memoryPre.agents, 'update managed Basic Memory policy');
   }
@@ -2482,58 +2472,16 @@ function addMemoryEdits(
       }
     }
   }
-  // Setup also drops stale ownership when no connection file needs writing.
-  const cleaned = pruneCleanedOwnership(
-    memoryPre.root,
-    memoryPre.connection?.[0] ?? [],
-    memoryPre.connState,
-    false,
-  );
-  let writesOwnership =
-    jsonDumps(dictGet(cleaned, 'entries')) !==
-    jsonDumps(dictGet(memoryPre.connState, 'entries') ?? {});
-  if (memoryPre.connection !== null) {
-    for (const connectionPlan of memoryPre.connection[3]) {
-      if (
-        connectionPlan.state === 'current' ||
-        connectionPlan.state === 'consumer-owned'
-      ) {
-        continue;
-      }
-      addPlanEdit(
-        state,
-        connectionPlan.path,
-        connectionPlan.state === 'missing'
-          ? 'create managed memory connection'
-          : 'update managed memory connection',
-      );
-      writesOwnership = true;
-    }
-  }
-  if (writesOwnership) {
-    addPlanEdit(state, CONNECTION_STATE, 'update memory connection ownership');
-  }
-  if (
-    memoryPre.autoMemoryPlan !== null &&
-    memoryPre.autoMemoryPlan.state !== 'current'
-  ) {
-    addPlanEdit(
-      state,
-      memoryPre.autoMemoryPlan.path,
-      'disable Claude auto-memory',
-    );
-  }
 }
 
 /**
  * Memory phase: the enabled Basic Memory capability, checked with
- * setup_memory's own rules. The plan surfaces the reviewed routing's
- * own state, then runs setup()'s complete read-only preflight — routing
- * parse, legacy capture hooks, customized instructions, memory policy,
- * machine profile, connection files and skill destinations — so every
- * refusal the scheduled helper would raise is a memory-review stop
- * carrying the helper's message and the follow-up is suppressed. An
- * absent machine profile stays an owner question, never a stop.
+ * setup_memory's own rules. The plan runs setup()'s complete read-only
+ * preflight — legacy capture hooks, the tracked AGENTS.md routing block
+ * and skill destinations — so every refusal the scheduled helper would
+ * raise, a missing or outdated block included, is a memory-review stop
+ * carrying the helper's message and the follow-up is suppressed. Legacy
+ * routing files the helper leaves in place become notes.
  */
 function phaseMemory(state: PlanState): void {
   const { run } = state;
@@ -2549,8 +2497,8 @@ function phaseMemory(state: PlanState): void {
         ? 'memory setup edit preview is unsupported across the running' +
             ' and destination revisions: scripts/setup_memory.ts or its' +
             ' runtime dependencies differ; target code is not executed,' +
-            ' so pin-only memory policy, routing, connection and' +
-            ' memory-link predictions are omitted'
+            ' so pin-only memory block and memory-link predictions are' +
+            ' omitted'
         : 'memory setup edit preview is unavailable: generator objects' +
             ' for scripts/setup_memory.ts or its runtime dependencies' +
             ' cannot be read in the pinned library',
@@ -2566,72 +2514,19 @@ function phaseMemory(state: PlanState): void {
     });
     return;
   }
-  // The helper's reviewed input is the routing TOML; the generated
-  // config.md is its product, classified the same way setup does.
-  const routingInput = '.agents/memory/config.toml';
-  let routingState = '';
-  if (!isFile(join(resolvedProject, routingInput))) {
-    state.stops.push({
-      code: 'memory-routing-missing',
-      message:
-        `memory is enabled but ${routingInput} is missing; route` +
-        ' through the setup-basic-memory skill with reviewed' +
-        ' routing input — never invent routing',
-    });
-    return;
-  }
-  try {
-    [, routingState] = expected_instructions(resolvedProject);
-  } catch (error) {
-    state.stops.push({
-      code: 'memory-routing-invalid',
-      message: (error as Error).message,
-    });
-    return;
-  }
-  if (routingState === 'customized') {
-    state.stops.push({
-      code: 'memory-instructions-customized',
-      message:
-        'Customized generated routing .agents/memory/config.md;' +
-        ' preserve and review an explicit edit — setup_memory' +
-        ' refuses to overwrite it',
-    });
-    return;
-  }
-  if (routingState === 'missing' || routingState === 'stale') {
-    state.notes.push(
-      `generated .agents/memory/config.md is ${routingState};` +
-        ' setup_memory regenerates it from the reviewed routing',
-    );
-  }
   // setup_memory's own preflight over the same inputs, read-only: every
   // refusal the scheduled helper would raise before its first write —
-  // routing, legacy hooks, customized instructions, memory policy, the
-  // machine connection profile, connection files, skill destinations —
-  // is a memory-review stop carrying the helper's exact message, and
-  // the follow-up is suppressed. The destinations probe reads the
+  // legacy hooks, the AGENTS.md routing block, skill destinations — is a
+  // memory-review stop carrying the helper's exact message, and the
+  // follow-up is suppressed. The destinations probe reads the
   // destination tree — adopted target or recorded pin — like the
   // managed-destination probes above.
   let memoryRefusal = false;
   let memoryTreeUnreadable = false;
   let memoryPre: ReturnType<typeof setup_preflight> | null = null;
-  // --share-config suppresses the .gitignore line setup_memory would
-  // add: pass it only on established consumer intent — anything under
-  // .agents/memory/ already tracked in the index. The preflight must see
-  // the same choice for its edit preview to match the follow-up.
-  const trackedMemory = run(resolvedProject, [
-    'ls-files',
-    '-z',
-    '--',
-    '.agents/memory',
-  ]);
-  const shareConfig =
-    trackedMemory.status === 0 && trackedMemory.stdout !== '';
   try {
     memoryPre = setup_preflight(resolvedSource, resolvedProject, {
       claude_skills: state.claude,
-      share_config: shareConfig,
       library_has: (name) => {
         const skillPath = `.agents/skills/${name}/SKILL.md`;
         if (
@@ -2661,15 +2556,6 @@ function phaseMemory(state: PlanState): void {
       code: 'memory-review',
       message,
     });
-    if (message.includes('machine connection profile')) {
-      markPreviewScope(
-        state,
-        'memory connection edit preview is incomplete: the machine' +
-          ' connection profile cannot be used, so connection file and' +
-          ' ownership edits are unavailable; the update never creates' +
-          ' credentials',
-      );
-    }
   }
   if (memoryTreeUnreadable && state.destinationSha !== null) {
     missingObjectsStop(state, state.destinationSha);
@@ -2691,7 +2577,6 @@ function phaseMemory(state: PlanState): void {
   if (
     !memoryRefusal &&
     memoryPre !== null &&
-    memoryPre.missingProfileError === null &&
     (state.claude || state.claudeQuestion !== null)
   ) {
     for (const name of MEMORY_SKILLS) {
@@ -2733,94 +2618,16 @@ function phaseMemory(state: PlanState): void {
   }
   if (memoryRefusal || memoryPre === null) return;
   if (state.memoryGenerator === 'same') addMemoryEdits(state, memoryPre);
-  const memoryFlags: string[] = [];
-  if (state.claude) memoryFlags.push('--claude-skills');
-  // Without established sharing intent, the missing ignore line is an
-  // owner question rather than an inferred --share-config choice.
-  if (shareConfig) {
-    memoryFlags.push('--share-config');
-  } else {
-    const ignorePath = join(resolvedProject, '.gitignore');
-    const ignore = isFile(ignorePath) ? readText(ignorePath) : '';
-    if (!ignore.split(/\r\n|\r|\n/).includes('/.agents/memory/')) {
-      state.ownerQuestions.push({
-        code: 'memory-share-config',
-        message:
-          '`.gitignore` lacks `/.agents/memory/`: setup_memory' +
-          ' will add it; pass --share-config to both' +
-          ' setup_memory commands only if the consumer' +
-          ' intentionally shares or leaves the directory' +
-          ' unignored',
-      });
-    }
-  }
-  // A reviewed [connection] table opts into generated client
-  // connection files: setup_memory needs the machine-local
-  // profile, renders the ignored files for the selected clients,
-  // and --check reports drift. Surface the opt-in's effects and
-  // ask for the profile when it is absent — the update never
-  // creates credentials.
-  const clients = connectionClients(memoryPre.data) as string[];
-  if (clients.length) {
-    const profilePath = defaultProfilePath();
-    state.notes.push(
-      `reviewed routing opts into client connections for` +
-        ` ${clients.join(', ')}; setup_memory requires the` +
-        ` machine-local connection profile ${profilePath} to` +
-        ' exist and be valid, renders the ignored client' +
-        ' connection file(s) ' +
-        clients
-          .map((client) => CONNECTION_PATHS[client])
-          .join(', ') +
-        ', and --check reports connection drift for owner' +
-        ' reconciliation',
-    );
-    if (memoryPre.missingProfileError !== null) {
-      markPreviewScope(
-        state,
-        'memory connection edit preview is incomplete: the machine' +
-          ' connection profile is absent, so connection file and' +
-          ' ownership edits are unavailable; the update never creates' +
-          ' credentials',
-      );
-      state.ownerQuestions.push({
-        code: 'memory-connection-profile',
-        message:
-          `the machine connection profile ${profilePath} is` +
-          ' absent; the update never creates credentials —' +
-          ' create a reviewed profile holding the service' +
-          ' endpoint and, when needed, the bearer-token' +
-          ' environment-variable name (never the token value;' +
-          ' see docs/memory/connections.md) before the' +
-          ' setup_memory follow-up',
-      });
-    }
-  }
-  // A recorded Claude auto-memory opt-in travels with the reviewed
-  // routing: the same setup_memory follow-up re-applies it without a
-  // flag, and its own refusals already stopped the plan above.
-  const claudeTable = dictGet(memoryPre.data, 'claude');
-  if (
-    state.claude &&
-    claudeTable !== null &&
-    typeof claudeTable === 'object' &&
-    dictGet(claudeTable, 'auto_memory') === 'off'
-  ) {
-    state.notes.push(
-      'reviewed routing records the Claude auto-memory opt-in' +
-        ' ([claude] auto_memory = "off"); the setup_memory follow-up' +
-        ' re-applies `autoMemoryEnabled: false` to the untracked' +
-        ' .claude/settings.local.json and its --check reports the' +
-        ' effective setting plus higher-precedence wins',
-    );
-  }
+  // Legacy routing files the helper reports and never touches.
+  state.notes.push(...memoryPre.leftovers);
+  const memoryFlags = state.claude ? ['--claude-skills'] : [];
   const setup = helperCommand(state, 'setup_memory.py', memoryFlags);
   state.followUps.push({
     commands: [setup, `${setup} --check`],
     when: 'after the install refresh',
     reason:
       'the recorded Basic Memory choice is enabled; refresh the' +
-      ' memory capability set and routing',
+      ' memory capability link',
   });
 }
 
@@ -2860,28 +2667,18 @@ function phaseFollowUps(state: PlanState): void {
     });
   }
 
-  if (state.t3Enabled && state.memoryChoice === 'enabled') {
-    state.followUps.push({
-      commands: [
-        helperCommand(state, 't3_readiness.py', ['--check-routing-source']),
-      ],
-      when: 'after the owner commits the pin',
-      reason:
-        'verify the tracked memory.routing_source matches the generated' +
-        ' routing; it refuses until the committed pin matches',
-    });
-  }
-
   if (state.memoryChoice === 'enabled') {
     state.notes.push(
       'memory_preflight is advisory only: ' +
-        helperCommand(state, 'memory_preflight.py', []) +
+        helperCommand(state, 'memory_preflight.py', [
+          '--server-release <release>',
+        ]) +
         ' optionally checks Basic Memory server-release /' +
         ' skills-lock.json compatibility during setup-basic-memory or' +
         ' Basic Memory server/skill upgrades; it is not required for' +
         ' routine agent-workflows pin updates and never blocks updating' +
-        ' the pin, including when [server] is unrecorded; the release is' +
-        ' never guessed from the MCP handshake',
+        ' the pin; pass the release with --server-release, it is never' +
+        ' guessed from the MCP handshake',
     );
   }
 }

@@ -170,7 +170,7 @@ function configure(
     library,
     base: baseRef,
     profiles: [],
-    memory: { routing_source: null },
+    memory: {},
   };
   writeText(join(root, '.agent-workflows-t3.json'), JSON.stringify(data));
 }
@@ -223,6 +223,42 @@ test('test_legacy_skills_array_is_ignored', async (t) => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /not initialized/);
 });
+
+/** The `memory` object accepts only the two legacy keys, in both launchers. */
+for (const [label, launch] of [
+  ['ts', (f: Fixture, args: string[]) => run(f, args)],
+  ['mjs', (f: Fixture, args: string[]) => runGenerated(f, args)],
+] as const) {
+  test(`test_legacy_memory_keys_are_ignored_and_others_refused_${label}`, async (t) => {
+    const f = makeFixture();
+    t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+    const config = join(f.worktree, '.agent-workflows-t3.json');
+    const data = JSON.parse(readFileSync(config, 'utf8')) as Record<string, unknown>;
+    for (const memory of [
+      {},
+      { routing_source: null },
+      { routing_source: '.agents/memory-routing.md' },
+      { enabled: true },
+      { enabled: false, routing_source: null },
+    ]) {
+      writeFileSync(config, JSON.stringify({ ...data, memory }));
+      // Accepted: validation passes and the run stops at the uninitialized pin.
+      const result = launch(f, ['--check']);
+      assert.match(result.stderr, /not initialized/, JSON.stringify(memory));
+    }
+    for (const memory of [{ other: 1 }, { routing_source: null, mcp_server: 'x' }, 'enabled', null, []]) {
+      writeFileSync(config, JSON.stringify({ ...data, memory }));
+      const result = launch(f, ['--check']);
+      assert.equal(result.status, 1, JSON.stringify(memory));
+      assert.match(
+        result.stderr,
+        /\.agent-workflows-t3\.json memory must be an empty object \(legacy enabled and routing_source keys are ignored\)/,
+      );
+    }
+    writeFileSync(config, JSON.stringify({ ...data, memory: { enabled: 'yes' } }));
+    assert.match(launch(f, ['--check']).stderr, /memory enabled must be a boolean/);
+  });
+}
 
 test('test_wrong_base_fails_before_initializing', async (t) => {
   const f = makeFixture();

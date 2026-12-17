@@ -142,7 +142,6 @@ function serializeOrdered(
   value: unknown,
   level: number,
   indent: number | undefined,
-  sorted: boolean,
 ): string {
   if (value === null || value === undefined) return 'null';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
@@ -163,7 +162,7 @@ function serializeOrdered(
   }
   if (typeof value === 'string') return escapeString(value);
   const pair = (key: string, member: unknown): string =>
-    `${escapeString(key)}: ${serializeOrdered(member, level + 1, indent, sorted)}`;
+    `${escapeString(key)}: ${serializeOrdered(member, level + 1, indent)}`;
   const joinItems = (open: string, close: string, items: string[]): string => {
     if (indent === undefined) return open + items.join(', ') + close;
     const pad = ' '.repeat(indent * (level + 1));
@@ -175,24 +174,16 @@ function serializeOrdered(
     return joinItems(
       '[',
       ']',
-      value.map((v) => serializeOrdered(v, level + 1, indent, sorted)),
+      value.map((v) => serializeOrdered(v, level + 1, indent)),
     );
   }
   if (value instanceof Map) {
-    let entries = [...value.entries()];
-    if (sorted) {
-      entries = entries.sort(([left], [right]) =>
-        compareCodePoints(left, right),
-      );
-    }
-    const items = entries.map(([k, v]) => pair(k, v));
+    const items = [...value.entries()].map(([k, v]) => pair(k, v));
     if (items.length === 0) return '{}';
     return joinItems('{', '}', items);
   }
   if (typeof value === 'object') {
-    let keys = Object.keys(value);
-    if (sorted) keys = keys.sort(compareCodePoints);
-    const items = keys.map((key) =>
+    const items = Object.keys(value).map((key) =>
       pair(key, (value as Record<string, unknown>)[key]),
     );
     if (items.length === 0) return '{}';
@@ -209,22 +200,13 @@ function serializeOrdered(
  * which the merge paths depend on byte-for-byte.
  */
 export function jsonDumps(value: unknown): string {
-  return serializeOrdered(value, 0, 2, false);
+  return serializeOrdered(value, 0, 2);
 }
 
 /**
  * `json.dumps(value)` — default separators `(', ', ': ')` with insertion
- * order preserved, the shape `setup_memory.policy` embeds in generated
- * instructions.
+ * order preserved.
  */
 export function jsonDumpsDefault(value: unknown): string {
-  return serializeOrdered(value, 0, undefined, false);
-}
-
-/**
- * `json.dumps(value, sort_keys=True)` — default separators `(', ', ': ')`,
- * a mode pyJson does not cover; the alignment instructions embed it.
- */
-export function jsonDumpsSorted(value: unknown): string {
-  return serializeOrdered(value, 0, undefined, true);
+  return serializeOrdered(value, 0, undefined);
 }

@@ -1044,7 +1044,7 @@ describe('InstallTests', () => {
   });
 
   test('test_enabled_choice_still_installs_no_memory_assets', () => {
-    // install.py never installs the memory capability; setup_memory.py does.
+    // install.ts never installs the memory capability; setup_memory.ts does.
     capabilities('enabled');
     install();
     install({ check: true });
@@ -1856,7 +1856,7 @@ describe('SelfConsumptionTests', () => {
     assert.ok(output.includes('self: .agents/skills/review-issue'));
     assert.ok(!output.includes('installed:'));
     assert.ok(!output.includes('linked:'));
-    // Memory skills belong to setup_memory.py; reference-only skills get
+    // Memory skills belong to setup_memory.ts; reference-only skills get
     // the pointer block, not a managed destination.
     assert.ok(!output.includes('setup-basic-memory'));
     assert.ok(!output.includes('tailscale-web-dev'));

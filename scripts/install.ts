@@ -1640,9 +1640,9 @@ export function prepare_install(
    * vendored memory skills and proven toolkit-owned links/copies of
    * retired toolkit skills. ``memory_options`` carries the
    * setup_memory.py flags to preserve in the suggested memory repair
-   * command (the caller knows --share-config). ``install_options`` carries
-   * the requested install.py setup flags so suggested repair commands
-   * preserve the requested setup scope. A registered submodule source is
+   * command (the caller knows the Claude adapter flag).
+   * ``install_options`` carries the requested install.py setup flags so
+   * suggested repair commands preserve the requested setup scope. A registered submodule source is
    * validated against the consumer's recorded pin first; unsafe states
    * stop before mutation and --check also reports an attached checkout
    * without changing it. */
