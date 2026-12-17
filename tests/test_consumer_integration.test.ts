@@ -295,12 +295,9 @@ test('the formatter list covers every tracked file setup creates', (t) => {
 
   const baseline = trackedFiles(fixture.root);
 
+  // The normal installer links the memory setup skill into both skill
+  // directories; no separate memory command creates a tracked file.
   toolkitOk(fixture, installArgs('enabled'));
-
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.',
-    '--write-project', 'pilot', '--claude-skills',
-  ]);
 
   const reviewedInputs = join(fixture.tmp, 'reviewed-t3-inputs.json');
   writeText(reviewedInputs, JSON.stringify({
@@ -345,8 +342,8 @@ test('the formatter list covers every tracked file setup creates', (t) => {
     'the Biome example matches the list',
   );
 
-  // Memory setup writes only the tracked AGENTS.md block: no routing file,
-  // connection file or ownership record exists to format or ignore.
+  // Setup writes no routing file, connection file or ownership record, so
+  // none exists to format or ignore.
   for (const path of [
     '.agents/memory', '.agents/memory-routing.md',
     '.mcp.json', '.codex/config.toml', 'opencode.json',
@@ -494,13 +491,7 @@ test('linked skill guidance resolves pinned project and adapter references', (t)
 test('nested linked reference resolves from its physical containing directory', (t) => {
   const fixture = consumerFixture(t);
   toolkitOk(fixture, installArgs('enabled'));
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.',
-    '--write-project', 'pilot', '--claude-skills',
-  ]);
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.', '--check', '--claude-skills',
-  ]);
+  toolkitOk(fixture, installArgs(undefined, true));
 
   const skillSource = join(
     fixture.library,
@@ -719,14 +710,16 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
 test('enabled consumer refresh preserves the memory block and MCP requirements', (t) => {
   const fixture = consumerFixture(t);
   toolkitOk(fixture, installArgs('enabled'));
-
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.',
-    '--write-project', 'pilot', '--claude-skills',
-  ]);
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.', '--check', '--claude-skills',
-  ]);
+  // The reviewed routing edit is the owner's, guided by the setup skill;
+  // the fixture stands in for it with a block in the shipped format.
+  const agentsPath = join(fixture.root, 'AGENTS.md');
+  writeText(
+    agentsPath,
+    readText(agentsPath) +
+      '\n<!-- agent-workflows:memory:start -->\n## Development memory\n\n' +
+      '- `write_project`: `pilot`\n- `search_projects`: `pilot`\n' +
+      '- `related_projects`: (none)\n<!-- agent-workflows:memory:end -->\n',
+  );
 
   const basicMemory = JSON.parse(
     readText(join(MCP_FIXTURES, 'basic-memory.json')),
@@ -755,9 +748,6 @@ test('enabled consumer refresh preserves the memory block and MCP requirements',
   advancePin(fixture);
   toolkitOk(fixture, installArgs());
   toolkitOk(fixture, installArgs(undefined, true));
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.', '--check', '--claude-skills',
-  ]);
   assertRefreshProbe(fixture);
 
   assertSnapshot(fixture.root, ownerState);
@@ -766,6 +756,10 @@ test('enabled consumer refresh preserves the memory block and MCP requirements',
     memory: 'enabled',
   });
   assert.ok(lstatSync(memorySkill).isSymbolicLink());
+  assertManagedLink(
+    join(fixture.root, '.claude/skills/setup-basic-memory'),
+    join(fixture.library, '.agents/skills/setup-basic-memory'),
+  );
   assert.ok(readText(join(fixture.root, 'AGENTS.md')).includes('agent-workflows:memory:start'));
   assert.equal(existsSync(join(fixture.root, '.agents/memory')), false);
 });

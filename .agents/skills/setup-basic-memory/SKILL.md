@@ -1,6 +1,6 @@
 ---
 name: setup-basic-memory
-description: Write or verify a consumer project's Basic Memory routing block in AGENTS.md, and check that Basic Memory's own skills match the server's release. Use after workflow installation or independently when enabling memory later; registering the MCP server belongs to configure-mcp, and it does not deploy the service.
+description: Guide the reviewed edit of a consumer project's Basic Memory routing block in AGENTS.md, and check that Basic Memory's own skills match the server's release. Use after workflow installation or independently when enabling memory later; registering the MCP server belongs to configure-mcp, and it does not deploy the service.
 ---
 
 # Set up Basic Memory
@@ -21,31 +21,25 @@ routing. Read the guide for each selected client:
 [Codex](../../../docs/codex.md), [Claude Code](../../../docs/claude.md), or
 [OpenCode](../../../docs/opencode.md).
 
-The routing lives in a managed block of the tracked root `AGENTS.md`: the
+Enable the capability through the normal installer: record the reviewed choice
+with `node .agent-workflows/bin/agent-workflows.ts install --project . --memory
+enabled` (add `--claude-skills` when the owner selected the Claude adapter). It
+links this skill like any other toolkit skill, and `install --check` verifies the
+link; no separate memory command exists. Setup never stages or commits.
+
+The routing lives in a short managed block of the tracked root `AGENTS.md`: the
 single routing source, shared by every checkout and linked worktree, with
-nothing generated or copied. Use the consumer's reviewed `setup_memory.ts`
-helper to write it and to link this skill:
-
-```sh
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
-  --write-project <write> --search-projects <a>,<b> --related-projects <x>,<y>
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check
-```
-
-`--write-project` is required when the block is absent or an outdated pointer;
-the other two flags default to the write scope alone and to none. The block
-commits vault names, so in a public repository or where vault names are
-private, decline the capability instead of writing it. The helper is
-noninteractive: it refuses to run when no Basic Memory choice is recorded and
-when the consumer's `.agent-workflows-capabilities.json` records `declined`.
-To enable memory later on an existing consumer, first record the reviewed
-choice with
-`node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled`,
-then run setup. Never pass `--skills`. Setup never stages or commits; the
-owner commits the `AGENTS.md` change. The helper performs local work only and
-does not call MCP. Customized blocks need a reviewed migration (see below);
-leftover `.agents/memory/` files from the earlier model are reported as
-warnings and never read, edited or deleted.
+nothing generated or copied. You guide a reviewed edit of it; no command writes
+or parses it. Follow the
+[routing reference](references/agents-md-routing.md): the shipped block names
+`write_project`, `search_projects` and `related_projects` beside a short policy,
+and an existing reviewed block (current, outdated pointer or customized) is
+handled in place there. Take every scope from the owner or existing
+configuration; never infer a vault name, project or write access. Tell agents to
+pass `project` explicitly on every scoped Basic Memory MCP call. The block
+commits vault names, so in a public repository or where they are private, omit
+it, keep a local note, or decline the capability. Leftover `.agents/memory/`
+files from the earlier model are never read; see the migration guide below.
 
 Basic Memory's own skills (`memory-notes`, `memory-capture`, `memory-continue`,
 `memory-schema`) are not part of this library. Read
@@ -88,11 +82,12 @@ fail validation, and a check that could not run. A server that refuses
 validation because no schema exists is reporting a missing schema, not a
 validation result.
 
-Verify the block and selected links with the helper's `--check`. A failed
-check names the exact artifact (the managed `AGENTS.md` block or a skill link)
-and prints the repair command when one exists: a missing block or an outdated
-pointer needs `--write-project`, and a customized block needs a reviewed
-decision. A local check failure is not evidence about MCP connectivity. Verify
+Verify the selected skill links with the installer's `--check` (the same flags
+as the install), and read the `AGENTS.md` block back after the reviewed edit. A
+failed check names the exact missing, stale or conflicting link and prints its
+repair command; the block is the owner's reviewed text, so a customized block
+needs a reviewed decision, not a command. A local check is not evidence about
+MCP connectivity. Verify
 project-scoped MCP access and schema read-back separately when the client exposes
 the tools. Do not claim memory readiness from installed files alone. Report each
 unavailable check and its reason; an incomplete memory result does not undo a
@@ -110,17 +105,17 @@ standalone rules and the missing-tool checklist. Discovery belongs to setup and
 troubleshooting; routine memory work and updates do not repeat it.
 
 For legacy hooks or policy, preserve all state and follow the specific
-[`migration procedure`](../../../docs/memory/migration.md) before setup. Routine
+[`migration procedure`](../../../docs/memory/migration.md) before editing the
+routing. Routine
 library refreshes belong to `update-agent-workflows` and do not require
 `memory_preflight` to pass. Client MCP configuration changes happen only under
 the authorization described above. This skill never authenticates, changes
 service authentication, deploys a server, writes unrelated notes, stages, or
 commits.
 
-For Claude consumers, pass `--claude-skills` to both the `setup_memory.ts`
-setup and `--check` commands to mirror this skill into `.claude/skills`.
-This is separate from the toolkit installer flag and does not configure MCP.
-The helper no longer records or replays Claude Code's auto-memory opt-out: an
+For Claude consumers, `--claude-skills` on the installer's install and
+`--check` commands mirrors this skill into `.claude/skills`. It does not
+configure MCP. The installer does not record or replay Claude Code's auto-memory opt-out: an
 owner who wants it off in this checkout sets `autoMemoryEnabled: false`
 directly in `.claude/settings.local.json` (untracked) or
 `.claude/settings.json` (tracked). See

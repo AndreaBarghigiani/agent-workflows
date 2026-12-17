@@ -49,7 +49,6 @@ interface Command {
 /** Python scripts keep their stems as subcommand names. */
 const COMMANDS = new Map<string, Command>([
   ['install', { load: () => import('../scripts/install.ts') }],
-  ['setup_memory', { load: () => import('../scripts/setup_memory.ts') }],
   ['memory_preflight', { load: () => import('../scripts/memory_preflight.ts') }],
   ['adopt_skills', { load: () => import('../scripts/adopt_skills.ts') }],
   ['t3_readiness', { load: () => import('../scripts/t3_readiness.ts') }],

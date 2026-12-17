@@ -6,8 +6,8 @@
  * pinned library checkout, installed links and recorded capability
  * choices, then names the install flags and follow-up commands for that
  * checkout. It never writes, stages, fetches or checks out; `install`,
- * `setup_memory` and `t3_readiness` stay the writes the owner runs after
- * accepting the plan.
+ * and `t3_readiness` stay the writes the owner runs after accepting the
+ * plan.
  *
  * `plan()` classifies the same unsafe checkout states `consumer_pin`
  * refuses — into data rather than exceptions — so a stopped plan still
@@ -21,7 +21,7 @@ import {
   statSync,
 } from 'node:fs';
 import { constants as osConstants } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { GitResult } from './lib/git.ts';
 import { pyJsonLoads } from './lib/pyloads.ts';
@@ -69,7 +69,6 @@ import {
   type GitAdvisory,
 } from './lib/git_advisory.ts';
 export type { GitAdvisory } from './lib/git_advisory.ts';
-import { setup_preflight } from './setup_memory.ts';
 import {
   BOOTSTRAP as T3_BOOTSTRAP,
   BOOTSTRAP_MJS as T3_BOOTSTRAP_MJS,
@@ -334,7 +333,7 @@ export interface PlanDocument {
     command: string;
     check_command: string;
     decisions: PlanDecision[];
-    /** Managed content edits the planned install and memory setup can
+    /** Managed content edits the planned install can
      * prove they would write, as paths and change kinds for owner review
      * — never file content. */
     edits: PlanEdit[];
@@ -770,13 +769,12 @@ function treeCarriesUpdatePlan(
 
 /**
  * Entry points whose transitive local runtime inputs decide whether the
- * running pin's installer and memory setup are the same implementation
- * the adopted target will run. Comparing Git objects never executes
+ * running pin's installer is the same implementation the adopted target
+ * will run. Comparing Git objects never executes
  * target code; a difference makes the corresponding cross-revision
  * preview unsupported instead of wrong.
  */
 const INSTALL_GENERATOR_SEEDS = ['scripts/install.ts'];
-const MEMORY_GENERATOR_SEEDS = ['scripts/setup_memory.ts'];
 
 type GeneratorSupport = 'same' | 'changed' | 'unavailable';
 
@@ -934,8 +932,8 @@ function generatorSupport(
  * The toolkit a library commit ships — `toolkit()`'s contract read from
  * objects, not the worktree: the `.agents/skills/<name>/SKILL.md` set
  * classified installed vs reference-only by frontmatter, minus memory
- * skills (the routine refresh never installs them) and the names a
- * third-party installer recorded in the root lock file. `null` means a
+ * skills unless the recorded Basic Memory choice is enabled and the names
+ * a third-party installer recorded in the root lock file. `null` means a
  * tree or blob is missing from a partial clone — callers report it with
  * `missingObjectsStop`; a malformed lock raises the same ValueError the
  * filesystem path does.
@@ -949,6 +947,7 @@ function treeToolkit(
   run: (root: string, args: string[]) => GitResult,
   resolvedSource: string,
   sha: string,
+  memory = false,
 ): TreeToolkit | null {
   const lockEntry = run(resolvedSource, [
     'ls-tree',
@@ -999,7 +998,7 @@ function treeToolkit(
   const installed: string[] = [];
   const referenceOnly: string[] = [];
   for (const name of [...documents.keys()].sort(compareCodePoints)) {
-    if (MEMORY_SKILLS.includes(name) || thirdParty.has(name)) continue;
+    if ((MEMORY_SKILLS.includes(name) && !memory) || thirdParty.has(name)) continue;
     const blob = run(resolvedSource, [
       'cat-file',
       'blob',
@@ -1271,7 +1270,6 @@ interface PlanState {
   destinationSha: string | null;
   destinationToolkit: TreeToolkit | null;
   installGenerator: GeneratorSupport;
-  memoryGenerator: GeneratorSupport;
   /** Canonical consumer entries the planned install is expected to retire. */
   retirementRemovals: Set<string>;
   /** Retired names whose destination behavior is unknown. */
@@ -1613,19 +1611,15 @@ function phaseToolkit(state: PlanState): void {
     state.project,
   );
   state.destinationSha = state.newPin ?? state.library.index_pin;
+  // The optional memory setup skill belongs to the planned toolkit only
+  // for a recorded `enabled` choice, as in install.
+  const memoryEnabled = state.memoryChoice === 'enabled';
   state.installGenerator = generatorSupport(
     run,
     resolvedSource,
     state.library.head,
     state.destinationSha,
     INSTALL_GENERATOR_SEEDS,
-  );
-  state.memoryGenerator = generatorSupport(
-    run,
-    resolvedSource,
-    state.library.head,
-    state.destinationSha,
-    MEMORY_GENERATOR_SEEDS,
   );
   if (state.destinationSha !== null && state.library.head !== null) {
     if (state.destinationSha === state.library.head) {
@@ -1634,7 +1628,7 @@ function phaseToolkit(state: PlanState): void {
       // inspection-error stop rather than hiding behind an empty
       // managed set.
       state.destinationToolkit = {
-        names: toolkit(resolvedSource),
+        names: toolkit(resolvedSource, memoryEnabled),
         thirdParty: third_party_skills(resolvedSource),
       };
     } else {
@@ -1642,6 +1636,7 @@ function phaseToolkit(state: PlanState): void {
         run,
         resolvedSource,
         state.destinationSha,
+        memoryEnabled,
       );
       if (state.destinationToolkit === null) {
         missingObjectsStop(state, state.destinationSha);
@@ -2229,15 +2224,12 @@ function phaseLinkPreflight(state: PlanState): void {
     // resolving into the library at a name the planned toolkit does
     // not ship — dropped by an adopted target included — is an install
     // refusal, never free text. Retired names stay install's to
-    // retire; memory-skill names belong to setup_memory's decision.
+    // retire; the memory setup skill is managed only when enabled.
     const managedNames = new Set<string>([
       ...state.destinationToolkit.names[0],
       ...state.destinationToolkit.names[1],
       ...state.destinationToolkit.thirdParty,
     ]);
-    if (state.memoryChoice === 'enabled') {
-      for (const name of MEMORY_SKILLS) managedNames.add(name);
-    }
     const retiredNames = new Set<string>([
       ...RETIRED_MEMORY_SKILLS,
       ...Object.keys(RETIRED_TOOLKIT_SKILLS),
@@ -2459,194 +2451,196 @@ function phaseT3(state: PlanState): void {
   }
 }
 
+const MEMORY_BLOCK_START = '<!-- agent-workflows:memory:start -->';
+const MEMORY_BLOCK_END = '<!-- agent-workflows:memory:end -->';
+const MEMORY_LEGACY_HOOK_FILES = [
+  '.codex/hooks.json',
+  '.codex/config.toml',
+  '.claude/settings.json',
+  '.claude/settings.local.json',
+];
+const MEMORY_SKILL_ADVICE =
+  'invoke the setup-basic-memory skill to review and edit the tracked' +
+  ' AGENTS.md routing; the update does not write it';
+
 /**
- * The file-level writes setup_memory's already-computed preflight promises,
- * reduced to paths and change kinds: the block itself stays unexposed.
+ * Read-only migration diagnostics for artifacts the retired memory stacks
+ * left behind. Nothing here is a stop, an edit or a follow-up command, and
+ * no consumer file is changed: the owner decides each item, and the
+ * tracked AGENTS.md routing is only ever mentioned, never parsed.
  */
-function addMemoryEdits(
-  state: PlanState,
-  memoryPre: ReturnType<typeof setup_preflight>,
-): void {
-  const resolvedProject = state.project;
-  const skillRoot = join(state.source, '.agents/skills');
-  if (memoryPre.updated !== memoryPre.existing) {
-    addPlanEdit(state, memoryPre.agents, 'update managed Basic Memory policy');
-  }
-  for (const name of memoryPre.names) {
-    const expected = join(skillRoot, name);
-    const destinations = [join(resolvedProject, '.agents/skills', name)];
-    if (state.claude) {
-      destinations.push(join(resolvedProject, CLAUDE_SKILLS, name));
+function memoryLegacyNotes(state: PlanState): string[] {
+  const root = state.project;
+  const notes: string[] = [];
+  // Earlier routing and connection files stay in place and are not read.
+  const memory = join(root, '.agents/memory');
+  try {
+    const stats = lstatSync(memory, { throwIfNoEntry: false });
+    const names = !stats
+      ? []
+      : stats.isDirectory()
+        ? readdirSync(memory).sort(compareCodePoints).map((name) => `.agents/memory/${name}`)
+        : ['.agents/memory'];
+    if (names.length) {
+      notes.push(
+        'Legacy memory routing files are left in place and no longer read:' +
+          ` ${names.join(', ')}. Remove them after review; see` +
+          ' docs/memory/migration.md.',
+      );
     }
-    for (const destination of destinations) {
-      let status: string;
-      try {
-        status = link_status(destination, expected);
-      } catch {
-        status = 'unresolvable';
-      }
-      if (status === 'missing') {
-        addPlanEdit(state, destination, 'install managed link');
+    if (stats && names.includes('.agents/memory/connections.json')) {
+      notes.push(
+        'Review .mcp.json, .codex/config.toml and opencode.json for possible' +
+          ' legacy Basic Memory entries; see docs/memory/migration.md.',
+      );
+    }
+  } catch {
+    // An unreadable path is reported as not found.
+  }
+  if (lstatSync(join(root, '.agents/memory-routing.md'), { throwIfNoEntry: false })) {
+    notes.push(
+      'Legacy memory routing file is left in place and no longer read:' +
+        ' .agents/memory-routing.md. Remove it after review; see' +
+        ' docs/memory/migration.md.',
+    );
+  }
+  // A worktree setup command naming a removed memory command fails there
+  // with an unknown command; the owner edits it.
+  try {
+    const t3 = join(root, 't3.json');
+    if (probeRegularFile(t3).state === 'file') {
+      const data = pyJsonLoads(readText(t3)) as unknown;
+      const scripts =
+        data !== null && typeof data === 'object' ? dictGet(data, 'scripts') : null;
+      for (const script of Array.isArray(scripts) ? scripts : []) {
+        if (script === null || typeof script !== 'object') continue;
+        const command = dictGet(script, 'command');
+        if (typeof command === 'string' && /\bsetup_memory(?:_connections)?\b/.test(command)) {
+          const label = dictGet(script, 'name') ?? dictGet(script, 'id') ?? 'unnamed';
+          notes.push(
+            `t3.json script "${String(label)}" still runs a removed memory` +
+              ' command (setup_memory or setup_memory_connections); edit the' +
+              ' command to drop it; see docs/memory/migration.md.',
+          );
+        }
       }
     }
+  } catch {
+    // An unreadable or invalid t3.json produces no note.
   }
+  // An old custom capture hook cannot be carried forward silently.
+  for (const name of MEMORY_LEGACY_HOOK_FILES) {
+    const path = join(root, name);
+    const probe = probeRegularFile(path);
+    if (probe.state === 'absent') continue;
+    if (probe.state !== 'file') {
+      const what = probe.state === 'unusual' ? probe.description : 'unreadable';
+      notes.push(
+        `${name} is ${what}; the legacy capture-hook check did not read it.` +
+          ' Preserve and review it.',
+      );
+      continue;
+    }
+    try {
+      const resolved = pyResolve(path);
+      if (!resolved.startsWith(root + sep)) {
+        notes.push(
+          `${name} resolves outside the consumer root; the legacy` +
+            ' capture-hook check did not read it. Preserve and review it.',
+        );
+      } else if (readText(resolved).includes('memory_lifecycle.py')) {
+        notes.push(
+          `Retire the old custom capture hook in ${name}; see` +
+            ' docs/memory/migration.md.',
+        );
+      }
+    } catch {
+      notes.push(
+        `${name} could not be read; the legacy capture-hook check skipped` +
+          ' it. Preserve and review it.',
+      );
+    }
+  }
+  const agents = state.agentsText;
+  if (agents !== null) {
+    if (
+      agents.includes('workflow-memory-milestone') ||
+      agents.includes('reviewed Codex/T3 Stop capture hook')
+    ) {
+      notes.push(
+        'AGENTS.md carries old memory lifecycle instructions; retire them' +
+          ' after review; see docs/memory/migration.md.',
+      );
+    }
+    // Detection only: no parsing of the human-edited routing block.
+    if (agents.includes('.agents/memory/config.md')) {
+      notes.push(
+        'AGENTS.md still points at the removed .agents/memory/config.md;' +
+          ` ${MEMORY_SKILL_ADVICE}.`,
+      );
+    } else if (
+      agents.includes(MEMORY_BLOCK_START) !== agents.includes(MEMORY_BLOCK_END)
+    ) {
+      notes.push(
+        'AGENTS.md has an unpaired Basic Memory routing marker; review it' +
+          ` by hand, then ${MEMORY_SKILL_ADVICE}.`,
+      );
+    } else if (!agents.includes(MEMORY_BLOCK_START)) {
+      notes.push(
+        'AGENTS.md has no tracked Basic Memory routing block (this is' +
+          ' expected in a public repository or with a local note); if the' +
+          ` project should route notes, ${MEMORY_SKILL_ADVICE}.`,
+      );
+    }
+  }
+  return notes;
 }
 
 /**
- * Memory phase: the enabled Basic Memory capability, checked with
- * setup_memory's own rules. The plan runs setup()'s complete read-only
- * preflight — legacy capture hooks, the tracked AGENTS.md routing block
- * and skill destinations — so every refusal the scheduled helper would
- * raise, a missing or outdated block included, is a memory-review stop
- * carrying the helper's message and the follow-up is suppressed. Legacy
- * routing files the helper leaves in place become notes.
+ * Memory phase: the enabled Basic Memory capability. The planned toolkit
+ * already carries its setup skill, so link previews and conflicts come
+ * from the same destination checks as every other skill. This phase adds
+ * what the installer cannot see: the skill must ship in the destination
+ * tree, its destinations must stay inside the consumer root, and the
+ * read-only migration notes above. It never promises an AGENTS.md edit
+ * or a follow-up command.
  */
 function phaseMemory(state: PlanState): void {
-  const { run } = state;
-  const resolvedSource = state.source;
   const resolvedProject = state.project;
-  const library = state.library;
-  const rel = library.path;
   if (state.memoryChoice !== 'enabled') return;
-  if (state.memoryGenerator !== 'same') {
-    markPreviewScope(
-      state,
-      state.memoryGenerator === 'changed'
-        ? 'memory setup edit preview is unsupported across the running' +
-            ' and destination revisions: scripts/setup_memory.ts or its' +
-            ' runtime dependencies differ; target code is not executed,' +
-            ' so pin-only memory block and memory-link predictions are' +
-            ' omitted'
-        : 'memory setup edit preview is unavailable: generator objects' +
-            ' for scripts/setup_memory.ts or its runtime dependencies' +
-            ' cannot be read in the pinned library',
-    );
-  }
-  if (rel !== '.agent-workflows' || !isFile(join(resolvedProject, 'AGENTS.md'))) {
-    state.stops.push({
-      code: 'memory-path',
-      message:
-        'setup_memory requires the consumer root with AGENTS.md and' +
-        ` its own .agent-workflows library path; this consumer's` +
-        ` library is ${rel ?? resolvedSource}`,
-    });
-    return;
-  }
-  // setup_memory's own preflight over the same inputs, read-only: every
-  // refusal the scheduled helper would raise before its first write —
-  // legacy hooks, the AGENTS.md routing block, skill destinations — is a
-  // memory-review stop carrying the helper's exact message, and the
-  // follow-up is suppressed. The destinations probe reads the
-  // destination tree — adopted target or recorded pin — like the
-  // managed-destination probes above.
-  let memoryRefusal = false;
-  let memoryTreeUnreadable = false;
-  let memoryPre: ReturnType<typeof setup_preflight> | null = null;
-  try {
-    memoryPre = setup_preflight(resolvedSource, resolvedProject, {
-      claude_skills: state.claude,
-      library_has: (name) => {
-        const skillPath = `.agents/skills/${name}/SKILL.md`;
-        if (
-          state.destinationSha === null ||
-          state.destinationSha === state.library.head
-        ) {
-          return isFile(join(resolvedSource, skillPath));
-        }
-        const entry = treeEntry(
-          run,
-          resolvedSource,
-          state.destinationSha,
-          skillPath,
-        );
-        if (entry === null) {
-          memoryTreeUnreadable = true;
-          return true;
-        }
-        return entry;
-      },
-    });
-  } catch (error) {
-    if (!(error instanceof ValueError)) throw error;
-    memoryRefusal = true;
-    const message = (error as Error).message;
-    state.stops.push({
-      code: 'memory-review',
-      message,
-    });
-  }
-  if (memoryTreeUnreadable && state.destinationSha !== null) {
-    missingObjectsStop(state, state.destinationSha);
-  }
-  // When Claude applies, setup_memory manages the same memory
-  // destinations under .claude/skills through prepare_install — its
-  // refusals stop the follow-up too. When Claude is still an owner
-  // question, the same refusal is attached to the question instead.
-  const emitMemoryClaude = (message: string): void => {
-    if (state.claude) {
-      memoryRefusal = true;
-      state.stops.push({ code: 'memory-review', message });
-    } else if (state.claudeQuestion !== null) {
-      state.claudeQuestion.message +=
-        `; selecting Claude would be refused: ${message};` +
-        ' resolve first';
-    }
-  };
-  if (
-    !memoryRefusal &&
-    memoryPre !== null &&
-    (state.claude || state.claudeQuestion !== null)
-  ) {
+  if (state.destinationToolkit !== null) {
+    const shipped = state.destinationToolkit.names[0];
     for (const name of MEMORY_SKILLS) {
-      const destination = join(resolvedProject, CLAUDE_SKILLS, name);
-      const expected = join(resolvedSource, '.agents/skills', name);
-      let status: string;
-      try {
-        status = link_status(destination, expected);
-      } catch {
-        status = 'unresolvable';
-      }
-      if (status === 'unresolvable') {
-        emitMemoryClaude(
-          `Unresolvable symlink: ${destination}; the pinned` +
-              ` toolkit expects ${expected}; preserve and review`,
-        );
-      } else if (status === 'conflict') {
-        let resolvedTo = '(unresolvable)';
-        try {
-          resolvedTo = pyResolve(destination);
-        } catch {
-          // Keep the parenthetical; the refusal stands.
-        }
-        emitMemoryClaude(
-          `Conflicting symlink: ${destination} resolves to` +
-              ` ${resolvedTo}; the pinned toolkit expects` +
-              ` ${expected}. Retarget it only after a reviewed` +
-              ' decision',
-        );
-      } else if (status === 'occupied') {
-        emitMemoryClaude(
-          `Local skill conflict: ${destination}; a consumer` +
-              ' file occupies the managed path the pinned toolkit' +
-              ` expects to link to ${expected}; choose one source` +
-              ' explicitly',
-        );
+      if (!shipped.includes(name)) {
+        state.stops.push({
+          code: 'memory-review',
+          message:
+            'Expected memory skill missing from the pinned library: ' +
+            name,
+        });
       }
     }
   }
-  if (memoryRefusal || memoryPre === null) return;
-  if (state.memoryGenerator === 'same') addMemoryEdits(state, memoryPre);
-  // Legacy routing files the helper reports and never touches.
-  state.notes.push(...memoryPre.leftovers);
-  const memoryFlags = state.claude ? ['--claude-skills'] : [];
-  const setup = helperCommand(state, 'setup_memory.py', memoryFlags);
-  state.followUps.push({
-    commands: [setup, `${setup} --check`],
-    when: 'after the install refresh',
-    reason:
-      'the recorded Basic Memory choice is enabled; refresh the' +
-      ' memory capability link',
-  });
+  const directories: [string, boolean][] = [
+    [join(resolvedProject, '.agents/skills'), true],
+    [join(resolvedProject, CLAUDE_SKILLS), state.claude],
+  ];
+  for (const [directory, applies] of directories) {
+    if (!applies) continue;
+    let resolved: string;
+    try {
+      resolved = pyResolve(directory);
+    } catch {
+      continue;
+    }
+    if (resolved === resolvedProject || !resolved.startsWith(resolvedProject + sep)) {
+      state.stops.push({
+        code: 'memory-review',
+        message: `Setup path escapes the consumer root: ${resolved}`,
+      });
+    }
+  }
+  state.notes.push(...memoryLegacyNotes(state));
 }
 
 /** Follow-up phase: the install command and the ordered follow-ups. */
@@ -2742,7 +2736,6 @@ function initialPlanState(
     destinationSha: null,
     destinationToolkit: null,
     installGenerator: 'same',
-    memoryGenerator: 'same',
     retirementRemovals: new Set<string>(),
     retirementUnknown: new Set<string>(),
     claude: false,

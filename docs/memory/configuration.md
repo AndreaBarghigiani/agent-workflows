@@ -1,9 +1,10 @@
 # Native Basic Memory project configuration
 
-Setup installs `setup-basic-memory` and writes the project's memory routing
-into the tracked `AGENTS.md`. The agent uses its client's native MCP
-connection; this library does not implement a memory transport, file backend,
-queue, replay system or hook, and it generates no routing file.
+The installer links `setup-basic-memory` for an enabled choice, and that skill
+guides a reviewed edit of the project's memory routing in the tracked
+`AGENTS.md`. The agent uses its client's native MCP connection; this library
+does not implement a memory transport, file backend, queue, replay system or
+hook, generates no routing file and ships no command that writes the routing.
 
 ## Files
 
@@ -12,14 +13,16 @@ queue, replay system or hook, and it generates no routing file.
   `<!-- agent-workflows:memory:end -->`. It is the single routing source and
   travels with the repository, so every checkout and linked worktree reads the
   same routing without copying anything.
-- `.agents/skills/`: `setup-basic-memory` from this library. Basic Memory's own
-  skills are [installed from upstream](upstream-skills.md), not by this setup.
+- `.agents/skills/`: `setup-basic-memory` from this library, linked (and with
+  `--claude-skills` mirrored into `.claude/skills`) by the normal installer
+  like any other toolkit skill. Basic Memory's own skills are
+  [installed from upstream](upstream-skills.md), not by this setup.
 
-Memory setup uses the same installation preflight as the selected workflow
-refresh. It removes only an exact recognized legacy worktree policy block;
-customized, malformed or duplicated blocks are preserved for a reviewed edit.
-The harness owns workspace binding and lifecycle; see the
-[fresh checkout guidance](../worktrees.md). Setup never stages or commits: the
+The installer applies the same preflight as the selected workflow refresh: it
+removes only an exact recognized legacy worktree policy block, and customized,
+malformed or duplicated blocks are preserved for a reviewed edit. The harness
+owns workspace binding and lifecycle; see the
+[fresh checkout guidance](../worktrees.md). Nothing here stages or commits: the
 `AGENTS.md` change stays visible to Git for the owner to review and commit.
 
 ## The managed block
@@ -42,80 +45,62 @@ Each scope is rendered in backticks and a list is joined with `, `. An empty
 stays unambiguous. The block holds no server name, endpoint, credential or
 client setting.
 
-## Setup flags
+## Editing the routing
 
-Run from the consumer's worktree root using its reviewed library:
+Enable memory with the installer, from the consumer's worktree root and its
+reviewed library:
 
 ```bash
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
-  --write-project example-app \
-  --search-projects example-app,shared-engineering \
-  --related-projects example-api,example-editor
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check
+node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled
+node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled --check
 ```
 
-| Flag | Meaning |
-| --- | --- |
-| `--write-project` | The scope notes are saved to. Required when the block is absent or an outdated pointer. |
-| `--search-projects` | Comma-separated default read scopes. Defaults to the write scope alone. |
-| `--related-projects` | Comma-separated task-specific read scopes. Defaults to none. |
-| `--claude-skills` | Also link the memory capability into `.claude/skills` (only when the owner selected the Claude adapter). |
-| `--check` | Verify the block and the skill links without writing. |
-
-`--search-projects` and `--related-projects` need `--write-project`.
+Add `--claude-skills` when the owner selected the Claude adapter. Then the
+`setup-basic-memory` skill guides the `AGENTS.md` edit; its
+[routing reference](../../.agents/skills/setup-basic-memory/references/agents-md-routing.md)
+holds the procedure for each case: no block, a block in the shipped format, an
+outdated pointer, a customized block and malformed markers. The skill, not a
+command, applies the edit after the owner reviews the diff.
 
 Use an existing Basic Memory project identity, not a guessed folder name. A
 scope is a lowercase project slug (`[a-z0-9][a-z0-9-]{0,62}`) or, on Basic
-Memory 1.0 and later, a `workspace/project` qualified name; setup keeps the
-reviewed value as written and never rewrites one form into the other. The write
-project comes first in the default read list, `search_projects` is never empty,
-no scope repeats within a list, and the default and related lists are disjoint.
+Memory 1.0 and later, a `workspace/project` qualified name; keep the reviewed
+value as written and never rewrite one form into the other. The write project
+comes first in the default read list, `search_projects` is never empty, no
+scope repeats within a list, and the default and related lists are disjoint.
 Related scopes are separate and require a task-specific reason. No `backend`,
 `file_root` or NAS mount is needed.
 
-Reruns are idempotent. Setup appends the block to the end of `AGENTS.md` when
-none exists and replaces the text between the markers in place when one does;
-rerunning with the same flags changes nothing. A rerun without flags refreshes
-the memory capability link and leaves a current block alone.
+An existing reviewed block in this format needs no change; nothing re-renders
+or rewrites it. Once routing is configured, agents use those scopes without
+asking the user to choose a project again. Pass `project` explicitly on every
+scoped tool call rather than changing or trusting the service default. Missing,
+contradictory or out-of-scope routing needs clarification. Routing identifies a
+destination; it does not grant permission to write. A memory note does not
+replace this checkout's routing.
 
-Once routing is configured, agents use those scopes without asking the user to
-choose a project again. Pass the project explicitly on scoped tools rather than
-changing or trusting the service default. Missing, contradictory or out-of-scope
-routing needs clarification. Routing identifies a destination; it does not grant
-permission to write. A memory note does not replace this checkout's routing.
+## What the checks verify
 
-## What `--check` verifies
+`install --check` verifies the skill links like any other toolkit link and
+names the exact missing, stale or conflicting one with its repair command. It
+never reads or judges the routing block. `update plan` is read-only and only
+notes, never stops on:
 
-The check reads `AGENTS.md` and classifies the block:
+- **no block**: a short note pointing to the `setup-basic-memory` skill, expected
+  in a public repository or with a local note;
+- **outdated pointer**: the earlier generated block that points at
+  `.agents/memory/config.md`;
+- **unpaired marker**: a start or end marker without its partner, for the owner
+  to fix by hand;
+- legacy files, a `t3.json` command naming a removed memory command, an old
+  capture hook or lifecycle instruction (see the [migration guide](migration.md)).
 
-- **current**: the block is exactly what its own three bullets generate. The
-  check passes and prints the routing.
-- **absent**: no block. The check fails and prints the repair command with
-  `--write-project <vault>` and the optional scope flags. Setup never invents a
-  vault name.
-- **outdated pointer**: one of the two earlier generated blocks that pointed at
-  `.agents/memory/config.md`. The check fails with the same repair command;
-  setup rewrites the block when you pass the flags.
-- **customized**: well-formed markers around other text. The check fails and
-  asks for a reviewed migration (see the [migration guide](migration.md)); setup
-  never overwrites it.
-- **malformed**: a repeated or reversed marker. The check fails and names the
-  file; fix the markers by hand.
-
-When a rerun passes different scope flags than the committed block spells, the
-check fails with `Memory routing block in AGENTS.md differs from the requested
-routing` and prints the repair command. Skill links are checked the same way as
-for a normal installation. The check does not prove MCP connectivity: verify
-native project-scoped search and read-back separately, and register Basic
-Memory through the [`configure-mcp`](../../.agents/skills/configure-mcp/SKILL.md)
-flow. A local artifact failure is not evidence about Basic Memory connectivity.
-
-Setup also reports, as warnings and never as failures, legacy files an earlier
-version generated (`.agents/memory/` and `.agents/memory-routing.md`) and the
-old `t3.json` worktree command. If the old connection record is present, setup
-points out the client files to review for possible legacy Basic Memory entries.
-Follow the [migration guide](migration.md) to review and remove retired files
-and entries.
+A current or customized block gets no note and no edit: the text is the
+owner's. Whether the block is current is a read of `AGENTS.md`. None of
+this proves MCP connectivity: verify native project-scoped search and
+read-back separately, and register Basic Memory through the
+[`configure-mcp`](../../.agents/skills/configure-mcp/SKILL.md) flow. A local
+artifact result is not evidence about Basic Memory connectivity.
 
 ## Server release
 
@@ -135,14 +120,14 @@ and nothing is recorded in the repository. Without the flag the verdict is
 ## Public repositories and private vault names
 
 The block commits the vault names to the repository. In a public repository, or
-wherever vault names are private, decline the memory capability, or keep an
-untracked local note with no managed block. Without the block `setup_memory
---check` and `update plan` report the missing block; that report is the
-expected result, not a defect to repair by inventing a name.
+wherever vault names are private, omit the block and decline the memory
+capability, or keep an untracked local note with no managed block. Without the
+block `update plan` notes it once; that note is the expected result, not a
+defect to repair by inventing a name.
 
 ## Claude Code auto memory
 
-The helper no longer records or replays the Claude Code auto-memory opt-out.
+This library no longer records or replays the Claude Code auto-memory opt-out.
 Set `autoMemoryEnabled: false` directly in the Claude settings; see the
 [Claude Code guide](../claude.md#claude-auto-memory) for the files, precedence
 and the session-level override.

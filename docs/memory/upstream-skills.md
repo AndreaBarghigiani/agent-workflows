@@ -79,12 +79,13 @@ Library versions up to 0.2.1 linked `memory-notes`, `memory-capture`,
 `memory-continue` and `memory-schema` from the pinned library. After updating
 past that version:
 
-1. Run the library installer, then `setup_memory.ts`, as for any update. The
+1. Run the library installer as for any update. The
    installer removes those links when they are broken and point into the
    pinned library. It prints one `retired:` line per link. It does not touch a
    real directory or a link that points anywhere else.
-2. Setup writes or checks the managed memory block in `AGENTS.md`; it refuses
-   and keeps a customized block.
+2. Review the managed memory block in `AGENTS.md` with the
+   `setup-basic-memory` skill; nothing rewrites it, and a customized block is
+   kept.
 3. Install the upstream skills with the command above.
 
 Do step 3 after the library update, not before: while the old links still

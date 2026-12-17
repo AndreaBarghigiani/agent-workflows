@@ -168,7 +168,7 @@ read scope, and actual outcome.
 Report these results separately, using the
 [readiness reporting contract](readiness-reporting.md):
 
-- **Local:** `setup_memory.ts --check` (the `AGENTS.md` block) and the installed skill links.
+- **Local:** `install --check` (the installed skill links) and a read of the `AGENTS.md` block.
 - **Configuration:** the inspected entry, its scope, the endpoint, and whether a
   change was made or deferred.
 - **Live:** the native read result, or the exact reason it was not run.

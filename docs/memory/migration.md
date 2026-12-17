@@ -13,15 +13,20 @@ generated connection entries or `memory.routing_source` aligns with the tracked
 `AGENTS.md` model in seven steps. Nothing is copied into worktrees afterwards: the
 routing travels with the repository.
 
-1. From the consumer root with the new pin, copy the three scopes out of the old
-   `.agents/memory/config.toml` `[memory]` table and write the tracked block:
+1. From the consumer root with the new pin, link the memory setup skill with the
+   normal installer, then use that skill to write the tracked block. Copy the
+   three scopes out of the old `.agents/memory/config.toml` `[memory]` table
+   (never infer them) and follow the skill's
+   [routing reference](../../.agents/skills/setup-basic-memory/references/agents-md-routing.md):
 
    ```bash
-   node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
-     --write-project <write> --search-projects <a>,<b> --related-projects <x>,<y>
+   node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled
    ```
 
-   Add `--claude-skills` if the consumer uses it. Commit the `AGENTS.md` change.
+   Add `--claude-skills` if the consumer uses it. There is no memory setup
+   command; the owner reviews and commits the `AGENTS.md` change. An existing
+   block already in the shipped format needs no edit, and a customized one is
+   preserved.
 2. Remove `.agents/memory/` and `.agents/memory-routing.md` after review; they are
    no longer read. Review and remove any Basic Memory entry the old connection
    stack generated in `.mcp.json`, `.codex/config.toml` and `opencode.json`, and
@@ -31,7 +36,8 @@ routing travels with the repository.
 3. Drop `memory.routing_source` from `.agent-workflows-t3.json` (leave
    `"memory": {}`). Remove the legacy `enabled` key too if present. The
    planner and readiness checks flag an old routing source.
-4. Remove `setup_memory_connections` from the `t3.json` worktree setup command.
+4. Remove `setup_memory_connections` and `setup_memory` from the `t3.json` worktree
+   setup command; both commands are gone.
    If the action is already registered, edit its command in T3 project settings
    under **Actions** to remove that step there too. Preserve other steps. Capture
    the effective action list again and run `t3_readiness --check` with
@@ -58,18 +64,18 @@ routing travels with the repository.
 6. Register Basic Memory in T3 (project scope) with the
    [`configure-mcp`](../../.agents/skills/configure-mcp/SKILL.md) flow; outside T3
    use the client's own CLI.
-7. Run `setup_memory --check`, then `install --check` and `t3_readiness --check`;
-   all three pass:
+7. Run `install --check` and `t3_readiness --check`; both pass:
 
    ```bash
-   node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check
    node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled --check
    node .agent-workflows/bin/agent-workflows.ts t3_readiness --project . --check
    ```
 
-Leftover legacy files are reported as warnings by `setup_memory` and
-`update plan`; the helpers never read, edit or delete them. Claude auto memory is
-no longer recorded or replayed by the helper: set `autoMemoryEnabled: false` in
+   Read the `AGENTS.md` block back; the install check never judges it.
+
+Leftover legacy files and commands are reported as notes by `update plan`; it
+never reads their routing and never edits or deletes them. Claude auto memory is
+no longer recorded or replayed: set `autoMemoryEnabled: false` in
 the Claude settings yourself ([guide](../claude.md#claude-auto-memory)).
 
 ## Migrate from --skills-based installations
@@ -80,8 +86,8 @@ every consumer the standard toolkit derived from its pinned library version,
 with Basic Memory included only when enabled; there is no consumer
 skill-selection manifest.
 
-1. Never rerun the old command shape. `install.ts` and `setup_memory.ts`
-   reject `--skills` with exit status 1 and this guidance:
+1. Never rerun the old command shape. `install.ts` rejects `--skills` with
+   exit status 1 and this guidance:
 
    > --skills was removed: consumers install the standard toolkit derived from
    > the pinned library version instead of a skill selection. Rerun without
@@ -103,8 +109,8 @@ skill-selection manifest.
    skills, discovery pointers, routing or memory-specific managed guidance. An
    unknown choice installs the issue-only toolkit and says so; helpers never
    enable memory silently. When memory should be enabled on an existing
-   consumer, pass `--memory enabled` and then run `setup_memory.ts` as in the
-   "Adopt and configure" section below.
+   consumer, pass `--memory enabled` and then use the `setup-basic-memory`
+   skill as in the "Adopt and configure" section below.
 4. Report unexpected local files and customized assets instead of removing
    them. Missing memory routing alone never authorizes removing an existing
    memory installation or deleting its configuration, and it never establishes
@@ -116,7 +122,7 @@ In each consumer/client, inspect all active hook sources. Remove only registrati
 that call this library's `memory_lifecycle.py` marker or capture handler, preserving
 unrelated handlers. Common project sources are `.codex/hooks.json`, inline
 `.codex/config.toml`, and Claude settings; inspect active user-level sources too.
-The new setup can detect project sources, but cannot prove global hooks are absent.
+`update plan` can detect project sources, but cannot prove global hooks are absent.
 Do not remove or change unrelated client trust. Retire the hook before changing the
 library pin so the client does not invoke a removed script between steps.
 
@@ -133,30 +139,30 @@ revision in a separate checkout, without re-enabling automatic writes.
    consumer's `.agents/skills/workflow-memory` link and remove it only if it points
    to the retired shared skill under `.agent-workflows/.agents/skills/workflow-memory`.
    Preserve a regular file/directory or a link to another local implementation for
-   separate review. Setup flags a leftover shared link instead of leaving it broken.
+   separate review. The installer flags a leftover shared link as a stale library
+   link instead of leaving it broken.
 2. Remove old prose requiring a Stop hook, evidence wrapper or
-   `workflow-memory-milestone`. Preserve other rules. Do not remove the previous
-   generated memory pointer blocks — the marked `## Development memory` block
-   that tells the agent to read `.agents/memory/config.md` — because
-   `setup_memory.ts` replaces them when you pass `--write-project`; without the
-   flags it refuses and prints the repair command, and `--check` reports the
-   outdated pointer. Customized marked blocks still need reviewed migration:
-   preserve owner intent, adjust or remove them explicitly, then rerun setup.
-   Setup refuses them rather than silently replacing them.
+   `workflow-memory-milestone`. Preserve other rules. `update plan` notes such
+   prose and a `memory_lifecycle.py` capture hook but never edits them. Do not
+   remove the previous generated memory pointer block — the marked
+   `## Development memory` block that tells the agent to read
+   `.agents/memory/config.md` — by hand: the `setup-basic-memory` skill
+   replaces it under review. A customized marked block needs a reviewed
+   migration: preserve owner intent and adjust it explicitly with the skill.
 3. Carry over the intended project and read scopes from the old routing; choose
    the existing client-native MCP connection. No `backend` or `file_root`.
-4. Run setup from the consumer root:
+4. Link the skill and review the routing from the consumer root:
 
    ```bash
-   node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
-     --write-project <write> --search-projects <a>,<b> --related-projects <x>,<y>
-   node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check
+   node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled
+   node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled --check
    ```
 
-   Setup writes the managed block into `AGENTS.md` and links `setup-basic-memory`,
-   retaining existing issue skills. Basic Memory's own skills are
-   [installed from upstream](upstream-skills.md). It never stages or commits.
-   The flags and scope rules are in [configuration](configuration.md).
+   The installer links `setup-basic-memory`, retaining existing issue skills.
+   The skill then guides the reviewed `AGENTS.md` edit; the installer never
+   writes it. Basic Memory's own skills are
+   [installed from upstream](upstream-skills.md). Nothing stages or commits.
+   The scope rules are in [configuration](configuration.md).
 5. Old v1 `.agents/memory.toml` and `.agents/memory.local.toml` are no longer read.
    Review any tracked copies before retiring them; keep unrelated config intact.
 6. Check the recorded T3 choice. `.agent-workflows-t3.json` carries

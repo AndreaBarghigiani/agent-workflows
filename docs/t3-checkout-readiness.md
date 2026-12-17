@@ -114,7 +114,7 @@ require normal reviewed setup.
 
 Memory-disabled consumers need neither a memory block nor MCP access. For
 enabled memory, the managed block in the tracked `AGENTS.md` holds the routing
-(`setup_memory --write-project ...`), so a fresh worktree needs no routing
+(a reviewed edit guided by the `setup-basic-memory` skill), so a fresh worktree needs no routing
 source, no ignored file and no extra setup command. Commit the `AGENTS.md`
 block before creating worktrees. `--check` and `--prepare` restore only skill
 and profile links; the routing is never copied. A local routing check does not
@@ -122,9 +122,9 @@ establish runtime MCP connectivity.
 
 An older manifest or `t3.json` that still names the removed pieces needs a
 cleanup: drop `memory.routing_source` from `.agent-workflows-t3.json`, and
-remove `setup_memory_connections` from the worktree setup command, which fails
-with an unknown command otherwise. `setup_memory` warns when it still finds the
-command. The `t3_readiness` routing-source check and reconcile flags no longer
+remove `setup_memory_connections` and `setup_memory` from the worktree setup
+command, which fails with an unknown command otherwise. `update plan` notes the
+command when it still finds it. The `t3_readiness` routing-source check and reconcile flags no longer
 exist.
 
 ## MCP registrations
@@ -220,8 +220,8 @@ command is missing; those cases fail as `T3 action registration: missing` and
 name the import step (**Actions → Import scripts → Import from t3.json**).
 
 If a matching action or the first worktree-creation action still invokes the
-retired `setup_memory_connections` dispatcher command, the check reports stale
-registration. Remove that step from the registered action in T3 project settings
+retired `setup_memory_connections` or `setup_memory` dispatcher command, the
+check reports stale registration. Remove that step from the registered action in T3 project settings
 and recapture the evidence. See [the memory migration guide](memory/migration.md).
 When the captured entries include `runOnWorktreeCreate`, T3 runs only the first
 action with that field set to true. If the matched readiness action is not that
@@ -259,7 +259,7 @@ preparation run, invoke `node .agent-workflows-t3.mjs`.
 
 Troubleshoot the exact failure: review a wrong base, unavailable pin or transport;
 restore a missing managed pointer through normal setup; preserve customized
-routing/actions for a reviewed decision. `install.ts` and `setup_memory.ts`
+routing/actions for a reviewed decision. `install.ts`
 check failures identify the specific missing, stale, customized or conflicting
 artifact and print either a deterministic repair command or the reviewed input
 required. Existing consumers use this procedure

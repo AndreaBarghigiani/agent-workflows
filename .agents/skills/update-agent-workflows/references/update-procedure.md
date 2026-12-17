@@ -36,13 +36,13 @@ reports:
 - `stops`: states that are refusals rather than a refresh — a missing or
   uninitialized pin, a dirty, ahead or diverged library, an unavailable or
   mismatched target, nested submodules in the library, existing links or files the installer would refuse,
-  unreadable recorded choices, or memory routing the helper cannot
-  refresh. The command exits 3. Report each reason to the
+  unreadable recorded choices, or a memory setup skill the installer cannot
+  link or the destination does not ship. The command exits 3. Report each reason to the
   owner; do not reset, clean, stash or force past it.
 - `install`: the exact `install` and `install --check` commands with the
   flags that apply to this checkout, and the reason for each decision.
-- `follow_ups`: the `setup_memory` and `t3_readiness`
-  commands that apply, in order, and when each runs.
+- `follow_ups`: the `t3_readiness` commands that apply, in order, and when
+  each runs. There is no memory follow-up command.
 - `git`: advisory findings from local Git state: the branch is behind its
   upstream, or the old and new pins have separate histories. They never become
   stops and never change the exit code.
@@ -52,8 +52,8 @@ reports:
   would change or what would refuse it, such as the `@AGENTS.md` import a
   Claude selection adds to `CLAUDE.md`; a refusal must be resolved before
   the flag is added. Selecting Claude adds
-  `--claude-skills` to both `install` commands and, for a memory-enabled
-  consumer, to both `setup_memory` commands.
+  `--claude-skills` to both `install` commands; for a memory-enabled
+  consumer that also mirrors `setup-basic-memory` into `.claude/skills`.
 - `notes`: facts to carry into the handoff.
 
 Present the Git findings to the owner with the plan review, even when there
@@ -163,22 +163,23 @@ Follow-up results that still need the owner:
   action (`t3.json` and `.agent-workflows-t3.mjs`) is committed as well,
   fresh worktrees do not bootstrap; report it as pending on a local-only
   update. The stale `.agent-workflows-t3.py` is the owner's to remove.
-- The `setup_memory` follow-up refreshes the memory capability link and checks
-  the managed `AGENTS.md` block; it passes no routing flags. A missing block,
-  an outdated pointer or a customized block is a `memory-review` stop carrying
-  the helper's own message and repair command (`--write-project <vault>` and
-  the optional scope flags); never invent a vault name. Legacy files from the
-  earlier model (`.agents/memory/`, `.agents/memory-routing.md`, a
+- For an enabled memory choice the install already links (and with Claude
+  mirrors) `setup-basic-memory`; the update neither writes nor parses the
+  `AGENTS.md` memory block. A missing block or an outdated pointer to
+  `.agents/memory/config.md` is a plan note telling the owner to invoke the
+  `setup-basic-memory` skill, never a stop, and a customized block is left
+  alone; never invent a vault name. Legacy files and commands from the earlier
+  model (`.agents/memory/`, `.agents/memory-routing.md`, a
   `memory.routing_source` key in `.agent-workflows-t3.json`, a
-  `setup_memory_connections` worktree command) appear in the plan's notes or
-  repair diagnostic. Point the owner at `docs/memory/migration.md` to review
+  `setup_memory` or `setup_memory_connections` worktree command, an old
+  capture hook or lifecycle instruction) appear as read-only plan notes and
+  are never edited. Point the owner at `docs/memory/migration.md` to review
   leftovers, check for possible legacy client entries and refresh a stale T3
   launcher alongside the manifest.
 - The update no longer records or replays Claude's auto-memory opt-out; the
   owner sets `autoMemoryEnabled: false` in the Claude settings (see
   `docs/claude.md`). Register Basic Memory through `configure-mcp`.
-- `setup_memory --check` findings are for owner reconciliation, not silent
-  repair. The update never creates, edits or reads credential values, and no
+- Migration notes are for owner reconciliation, not silent repair. The update never creates, edits or reads credential values, and no
   live MCP probe is part of these commands.
 - `memory_preflight` reads local files only and checks Basic Memory
   server-release / `skills-lock.json` compatibility. It runs during

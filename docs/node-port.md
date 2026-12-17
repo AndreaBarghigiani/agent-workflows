@@ -75,10 +75,11 @@ foundations every ported module builds on:
 - [`pytoml.ts`](../scripts/lib/pytoml.ts) — `tomlLoads`, the vendored
   smol-toml load path carrying the `tomllib`-verdict re-scan. Only
   `scripts/validate.ts` loads TOML now (Codex agent profiles).
-- [`atomic.ts`](../scripts/lib/atomic.ts) — `atomicWrite`: create parent
-  directories, `mkstemp`-style temporary file in the destination
-  directory, write text, atomic rename, and unlink the temp file if it
-  remains. `setup_memory` writes `AGENTS.md` through it.
+- `atomic.ts` — `atomicWrite`: create parent directories, `mkstemp`-style
+  temporary file in the destination directory, write text, atomic rename,
+  and unlink the temp file if it remains. Historical: removed by
+  [#105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105)
+  with `setup_memory`, its only caller.
 - [`git.ts`](../scripts/lib/git.ts) — `runGit` mirrors the scripts'
   `subprocess.run(["git", "-C", root, *args], capture_output=True,
   text=True)` over `child_process.spawnSync`, returning Python-style
@@ -676,18 +677,16 @@ the post-move signature.
 
 ## setup_memory, memory_preflight (issue #114)
 
-Two modules ported function-for-function and were then reshaped by
+Historical port record. `setup_memory` was ported function-for-function, then
+reshaped and finally removed by
 [#105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105), which
-also removed `setup_memory_connections` and `memory_connections`:
+also removed `setup_memory_connections`, `memory_connections`, `atomic.ts` and
+the dedicated `test_setup_memory.test.ts`. The dispatcher has no
+`setup_memory` command and nothing replaced it: the normal `install` links and
+checks the memory setup skill for an enabled choice, and that skill guides the
+reviewed `AGENTS.md` routing edit. `update plan` keeps a small read-only set of
+migration notes instead of the old preflight.
 
-- [`scripts/setup_memory.ts`](../scripts/setup_memory.ts) writes and checks the
-  managed `AGENTS.md` memory block (exact rendering, round-trip
-  classification into absent / outdated pointer / current / customized,
-  malformed-marker refusal), scope validation, the legacy capture-hook and
-  lifecycle-instruction refusals, leftover-file warnings, capability skill
-  links through the `install()` preflight, check mode, and a purpose-built
-  argparse-style CLI (`--opt=value`, `-h`, unrecognized/required diagnostics,
-  the `--skills` migration error). It generates no routing file.
 - [`scripts/memory_preflight.ts`](../scripts/memory_preflight.ts) is the
   read-only pre-update record — capability choice, upstream-skill state
   from `skills-lock.json` plus the link tree, reviewed release verdicts
@@ -696,26 +695,10 @@ also removed `setup_memory_connections` and `memory_connections`:
   contract and the verdict exit map. The release comes only from
   `--server-release`.
 
-Shared surface: `install.ts`'s `install`/`prepare_install`/
-`read_capabilities`/`write_capabilities` drive the setup orchestration, so the
-printed `installed:`/`linked:`/`checked:` lines come from the ported boundary.
-`ValueError`/`RuntimeError` names and message text come from `pyerrors`;
-`.agent-workflows` symlink targets resolve through `pyResolve`.
-
-### Test mapping (#114)
-
-[`tests/test_setup_memory.test.ts`](../tests/test_setup_memory.test.ts) was
-rewritten for the block model (block bytes, scope validation, idempotence,
-refusals, removed-flag exits, leftover warnings, the unusual-file refusals of
-issue #81, and the dispatcher `--json` path). The three orchestration tests
-that #113 had deferred, and the Python-era suites for connections and linked
-worktrees (`test_memory_connections.test.ts`,
-`test_claude_linked_worktrees.test.ts`), were removed.
 [`tests/test_memory_preflight.test.ts`](../tests/test_memory_preflight.test.ts)
-keeps its nine tests with the reduced record.
-
-The parity cases for these modules were deleted with the harness; the
-`setup_memory_connections` cases went with #105.
+keeps its nine tests with the reduced record. The parity cases for these
+modules were deleted with the harness; the `setup_memory_connections` cases
+went with #105.
 
 ## MCP configure module (issue #116)
 

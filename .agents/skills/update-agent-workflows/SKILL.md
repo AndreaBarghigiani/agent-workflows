@@ -38,8 +38,9 @@ approves the refresh and — unless the owner asks to keep it local-only — its
 scoped commit. Present the plan's
 Git findings with it, even when there are none; they never block the update
 or authorize a repair.
-The existing `install`, `setup_memory` and `t3_readiness` commands remain
-the writes; run the ones the plan names only after the owner has accepted
+The existing `install` and `t3_readiness` commands remain
+the writes (there is no memory setup command; `install` links the memory
+setup skill for an enabled choice); run the ones the plan names only after the owner has accepted
 the plan. The plan's Basic Memory compatibility notice is strictly
 advisory: routine pin updates never require `memory_preflight` to pass and
 never block on an unverified `skills-lock.json` state.

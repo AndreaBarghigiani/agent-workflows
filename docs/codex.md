@@ -8,7 +8,7 @@ Codex-specific commands.
 
 Codex discovers the `.agents/skills` installation and reads root `AGENTS.md`
 through the workflow install. An installed skill does not establish an MCP
-connection, and `setup_memory --check` verifies only local artifacts.
+connection, and `install --check` verifies only local links.
 
 If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
 

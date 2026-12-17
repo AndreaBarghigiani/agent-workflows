@@ -38,11 +38,12 @@ The memory capability is defined once in the library (`MEMORY_SKILLS` in
 When memory is declined, that skill is excluded from the installed set and from
 reference-only pointers, and the consumer receives no memory routing,
 configuration, managed memory instructions, or memory-specific guidance; it
-requires no MCP access. When memory is enabled, `setup_memory.ts` installs
-`setup-basic-memory` and writes the managed routing block in the tracked
-`AGENTS.md`. Missing routing alone never
-establishes a decline, and noninteractive helper use never enables memory while
-the choice is unknown.
+requires no MCP access. When memory is enabled, the normal installer links
+(and, with `--claude-skills`, mirrors) `setup-basic-memory` like any other
+installed skill and `--check` verifies it; the skill itself guides a reviewed
+edit of the managed routing block in the tracked `AGENTS.md`, which no
+command writes. Missing routing alone never establishes a decline, and
+noninteractive helper use never enables memory while the choice is unknown.
 
 ## Third-party skills
 

@@ -488,7 +488,7 @@ test('test_composed_followup_action_is_preserved_and_ready', async (t) => {
   };
   data.scripts[0].command +=
     ' && node .agent-workflows/bin/agent-workflows.ts' +
-    ' setup_memory --project . --check';
+    ' install --project . --check';
   writeText(path, JSON.stringify(data, null, 4) + '\n');
   const before = readFileSync(path);
   await readiness.configure(f.root);
@@ -710,12 +710,12 @@ test('test_fresh_worktree_of_a_memory_consumer_gets_only_skill_links', async (t)
   enableMemory(f);
   await readiness.restore_missing(f.root);
   // The tracked AGENTS.md carries the routing; the links are untracked.
-  const setupMemory = await import('../scripts/setup_memory.ts');
   const agents = join(f.root, 'AGENTS.md');
   writeText(
     agents,
     readFileSync(agents, 'utf8') +
-      '\n' + setupMemory.render_block(setupMemory.validate_routing('demo')) + '\n',
+      '\n<!-- agent-workflows:memory:start -->\n## Development memory\n\n' +
+      '- `write_project`: `demo`\n<!-- agent-workflows:memory:end -->\n',
   );
   await readiness.configure(f.root);
   runGit(f.root, ['add', '.gitmodules', '.agent-workflows', 'AGENTS.md', CONFIG_NAME, BOOTSTRAP_MJS_NAME, 't3.json', '.agent-workflows-capabilities.json']);
@@ -1018,7 +1018,7 @@ test('test_registration_evidence_matches_current_or_composed_command', async (t)
   };
   data.scripts[0].command +=
     ' && node .agent-workflows/bin/agent-workflows.ts' +
-    ' setup_memory --project . --check';
+    ' install --project . --check';
   writeText(path, JSON.stringify(data, null, 4) + '\n');
   writeEvidence(f, [
     {
@@ -1214,7 +1214,10 @@ test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
     command: `node ${BOOTSTRAP_MJS_NAME}`,
   };
   const retired = 'node .agent-workflows/bin/agent-workflows.ts setup_memory_connections --project .';
+  const removed = 'node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check';
   for (const entries of [
+    [{ ...managed, command: `${managed.command} && ${removed}` }],
+    [{ name: 'Worktree setup', command: removed, runOnWorktreeCreate: true }, managed],
     [{ ...managed, command: `${managed.command} && ${retired}` }],
     [{ ...managed, command: [`${managed.command} && \\`, `  ${retired}`].join('\n') }],
     [{ ...managed, command: `${managed.command} && npm ci; ${retired}` }],
@@ -1224,7 +1227,7 @@ test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
     const evidence = writeEvidence(f, entries);
     assert.throws(
       () => readiness.registration_report(f.root, evidence),
-      /T3 action registration: stale;.*retired setup_memory_connections command.*T3 project settings/,
+      /T3 action registration: stale;.*retired memory command \(setup_memory or setup_memory_connections\).*T3 project settings/,
     );
   }
   const corrected = writeEvidence(f, [
@@ -1664,7 +1667,7 @@ test('test_retired_id_composed_action_rewrites_only_the_id', async (t) => {
   data.scripts[0].id = RETIRED_ID;
   data.scripts[0].command +=
     ' && node .agent-workflows/bin/agent-workflows.ts' +
-    ' setup_memory --project . --check';
+    ' install --project . --check';
   const original = { ...data.scripts[0] };
   writeText(path, JSON.stringify(data, null, 2) + '\n');
   await readiness.configure(f.root);
@@ -1756,7 +1759,7 @@ test('test_managed_action_classification', () => {
     'command',
     'node .agent-workflows-t3.mjs &&' +
       ' node .agent-workflows/bin/agent-workflows.ts' +
-      ' setup_memory --project . --check',
+      ' install --project . --check',
   );
   const unrelated = new Map<string, unknown>([
     ['id', 'custom-readiness'],

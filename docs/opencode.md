@@ -2,8 +2,7 @@
 
 OpenCode discovers the existing `.agents/skills/<name>/SKILL.md` installation
 and reads root `AGENTS.md`. A working workflow installation does not establish
-an MCP connection: `setup_memory --check` verifies local skills and routing
-only. See OpenCode's official [skills](https://opencode.ai/docs/skills/),
+an MCP connection: `install --check` verifies local skill links only. See OpenCode's official [skills](https://opencode.ai/docs/skills/),
 [configuration](https://opencode.ai/docs/config/) and
 [MCP documentation](https://opencode.ai/docs/mcp-servers/).
 

@@ -41,7 +41,7 @@ to pin exact SHAs. See the [release versioning policy](docs/skill-distribution.m
 | Skills | Instructions an agent loads for a specific task. | This repository's `.agents/skills`. |
 | Development workflow | The sequence from issue definition through delivery, review and post-merge reconciliation. | The skills plus your project's rules. |
 | Workspaces | Fresh-checkout setup only; the harness owns workspace binding and lifecycle. | [`docs/worktrees.md`](docs/worktrees.md) |
-| Memory routing | Select project scope and retain development context. | The managed memory block in the consumer's tracked `AGENTS.md`. |
+| Memory routing | Select project scope and retain development context. | The managed memory block in the consumer's tracked `AGENTS.md`, edited under review with the `setup-basic-memory` skill. |
 | Capture and resume | Structure notes, save thread context and retrieve it later. | Basic Memory's own skills, installed by the project at its server's release. |
 | MCP tools | Operations such as searching, reading and writing notes. | The connected Basic Memory service. |
 
@@ -162,7 +162,7 @@ Inspect a consumer and install selected shared capabilities, apply shared polici
 
 ### `setup-basic-memory`
 
-Write or verify the Basic Memory routing block in `AGENTS.md` after workflow installation, or invoke it later for an existing consumer. It reports local installation separately from MCP and schema readiness, respects existing routing and client settings, and requires existing write authorization before schema creation.
+Guide the reviewed edit of the Basic Memory routing block in the tracked root `AGENTS.md` after the installer links the skill, or invoke it later for an existing consumer. It reports local installation separately from MCP and schema readiness, respects existing routing and client settings, and requires existing write authorization before schema creation.
 
 **Example request:**
 > “Use setup-basic-memory to configure this existing consumer from our reviewed routing choices and check which schemas are available.”
@@ -250,7 +250,7 @@ The harness owns workspace binding and worktree paths, creation, relocation and
 cleanup. Agents follow the active checkout and preserve existing work. See the
 [fresh checkout guidance](docs/worktrees.md) for the separate readiness steps:
 initialize the consumer's pinned submodules, install its derived toolkit and
-profiles, then configure the memory routing block if enabled.
+profiles; the memory routing block, if enabled, is already in the tracked `AGENTS.md`.
 
 An update removes only the exact recognized legacy worktree policy block from
 the consumer's `AGENTS.md`. Custom, malformed or duplicate blocks require a
@@ -321,24 +321,18 @@ shared [connection reference](.agents/skills/setup-basic-memory/references/clien
 
 ### 2. Optionally configure native memory
 
-Review the project identity and scopes against the [example block](docs/memory/examples/consumer-AGENTS.md.example), then run:
+Run this only when Basic Memory is selected or added later. Record the reviewed choice with the normal installer; it links `setup-basic-memory` (and mirrors it with `--claude-skills`) like any other toolkit skill, and `--check` verifies the link:
 
 ```bash
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
-  --write-project <write> --search-projects <a>,<b> --related-projects <x>,<y>
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check
+node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled
+node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled --check
 ```
 
-Run this only when Basic Memory is selected or added later. Setup links `setup-basic-memory`; install Basic Memory's own skills separately, [pinned to the server's release](docs/memory/upstream-skills.md). Inspect and read back the `Decision` and `Pattern` schema notes when MCP is available. Creating a missing schema is a remote write and requires existing explicit write authorization for that Basic Memory project; routing alone does not authorize it. If MCP or write authorization is unavailable, report memory readiness as incomplete while retaining the valid workflow installation. The `setup_memory.ts` script writes a managed memory block into the tracked `AGENTS.md`; that block is the single routing source, travels with the repository and is never copied into a worktree. It generates no routing file, does not install worktree lifecycle policy and does not access Basic Memory. `--search-projects` and `--related-projects` default to the write scope alone and to none. Customized blocks or differing routing require a reviewed edit. The block commits the vault names: in a public repository, decline the capability instead.
+There is no memory setup command. The `setup-basic-memory` skill guides a reviewed edit of the tracked root `AGENTS.md`: a short managed block names the write scope, the default read scopes and the task-specific related scopes (see the [example block](docs/memory/examples/consumer-AGENTS.md.example) and the [routing reference](.agents/skills/setup-basic-memory/references/agents-md-routing.md)). That block is the single routing source, travels with the repository and is never copied into a worktree; the installer and `update plan` never write or parse it. Agents pass `project` explicitly on every scoped Basic Memory call, and routing never authorizes a write. Install Basic Memory's own skills separately, [pinned to the server's release](docs/memory/upstream-skills.md). Inspect and read back the `Decision` and `Pattern` schema notes when MCP is available. Creating a missing schema is a remote write and requires existing explicit write authorization for that Basic Memory project. If MCP or write authorization is unavailable, report memory readiness as incomplete while retaining the valid workflow installation. The block commits vault names: in a public repository, omit or decline them, or keep an untracked local note.
 
-The block tells agents to use the configured project scopes without asking for
-project selection again. `--check` identifies a missing, outdated, customized
-or differing block and never edits anything. Check failures in both helpers
-name the missing, stale, customized or conflicting artifact and either print a
-deterministic repair command or identify the reviewed input still needed; a
-local check failure is not evidence about memory connectivity.
+`install --check` verifies the skill links only; whether the routing block is current is a read of `AGENTS.md`, never evidence about memory connectivity. `update plan` only notes a missing or outdated pointer and points to the skill.
 
-Setup changes stay uncommitted until the user stages them. Authorized schema setup does not overwrite existing project schemas. Setup preserves existing issue skills and never edits a client's configuration: register Basic Memory's MCP server through [`configure-mcp`](.agents/skills/configure-mcp/SKILL.md) (T3 Code's own registration tools in T3, the client's own CLI elsewhere). It never authenticates, deploys a server or installs hooks.
+Changes stay uncommitted until the user stages them. Authorized schema setup does not overwrite existing project schemas. Setup preserves existing issue skills and never edits a client's configuration: register Basic Memory's MCP server through [`configure-mcp`](.agents/skills/configure-mcp/SKILL.md) (T3 Code's own registration tools in T3, the client's own CLI elsewhere). It never authenticates, deploys a server or installs hooks.
 
 ### T3 Code worktree setup
 
@@ -349,7 +343,7 @@ read-only checks and manual action import. Declining requires no T3 connection.
 
 MCP registrations for T3 worktrees live in T3 Code and are managed with the [`configure-mcp`](.agents/skills/configure-mcp/SKILL.md) skill.
 
-For memory configuration, ask: “Read `.agent-workflows/.agents/skills/setup-basic-memory/SKILL.md` and configure Basic Memory in this checkout.” This works before the skill is linked. Verify actual skill discovery and native MCP access in each client; a setup check only verifies local artifacts. If the memory option is declined, no memory helper or MCP check is needed.
+For memory configuration, ask: “Read `.agent-workflows/.agents/skills/setup-basic-memory/SKILL.md` and configure Basic Memory in this checkout.” This works before the skill is linked. Verify actual skill discovery and native MCP access in each client; an installer check only verifies local links. If the memory option is declined, no memory skill or MCP check is needed.
 
 ## Everyday use
 
@@ -434,11 +428,10 @@ revision removed — currently `add-integration` and `use-integration` — while
 same-name content it cannot prove is preserved and reported; see the
 [integration reference guide](docs/integrations.md#retired-integration-skills).
 When the
-memory choice changes, record it explicitly with `--memory enabled|declined`.
-Memory-enabled consumers can use
-`setup_memory.ts` only when the consumer root has its own `.agent-workflows`
-submodule and a recorded `enabled` choice; run its
-`--check` after refresh. No memory block means initial setup is needed, not a failed Git
+memory choice changes, record it explicitly with `--memory enabled|declined`;
+the same install and `--check` commands link and verify the memory setup skill
+for an enabled choice. No memory block means the `setup-basic-memory` skill can
+guide a reviewed `AGENTS.md` edit, not a failed Git
 update. Each worktree has its own skill links; the routing travels in the tracked
 `AGENTS.md`. On another machine, pull the consumer repository's pinned submodule
 update, initialize it and connect the client to the same Basic Memory

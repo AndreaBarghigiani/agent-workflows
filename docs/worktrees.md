@@ -27,9 +27,10 @@ These are separate steps with separate purposes:
    detaches a clean attached checkout in place; dirty or diverged submodule
    state stops the install for review.
 3. Configure the routing separately when the consumer has enabled Basic
-   Memory: `setup_memory` writes it into the tracked `AGENTS.md`, which every
-   checkout reads. Skill links do not create routing, and routing does not
-   prove client discovery or service access.
+   Memory: the owner reviews and commits it in the tracked `AGENTS.md`
+   (guided by the `setup-basic-memory` skill), which every checkout reads.
+   Skill links do not create routing, and routing does not prove client
+   discovery or service access.
 
 The install step writes the clone-local `submodule.recurse=true` to the shared
 `.git/config` of a Git consumer; it is not staged, committed or written to

@@ -49,9 +49,9 @@ Record these and keep them with the update handoff:
 - the recorded memory choice in `.agent-workflows-capabilities.json`;
 - the owner-confirmed server release, read on the service host; nothing in the
   repository records it;
-- the managed memory block in `AGENTS.md`. `setup_memory.ts --check` reports
-  whether it is current, an outdated pointer or customized; Git holds the
-  tracked text, so a committed block can be restored from history.
+- the managed memory block in `AGENTS.md`, if any. Nothing parses or rewrites
+  it during an update; Git holds the tracked text, so a committed block can be
+  restored from history.
 
 ## Update
 
@@ -59,9 +59,11 @@ Record these and keep them with the update handoff:
    [`update-agent-workflows`](../../.agents/skills/update-agent-workflows/SKILL.md).
    The installer prints a `retired:` line for each vendored memory link it
    removes.
-2. Run `setup_memory.ts`. A current block is left alone; an outdated pointer
-   needs `--write-project` (it prints the repair command), and a customized
-   block is refused and kept; reconcile it by hand.
+2. The installer links `setup-basic-memory` for an enabled choice. The update
+   never edits the memory block: a current or customized block is left alone,
+   and `update plan` only notes an absent block or an outdated pointer to
+   `.agents/memory/config.md`. Review either with the `setup-basic-memory`
+   skill, which guides a reviewed edit.
 3. Install the upstream skills at the release matching the server, following
    [installing Basic Memory's skills](upstream-skills.md).
 4. Run the preflight, the local compatibility check that applies to
@@ -76,9 +78,9 @@ Record these and keep them with the update handoff:
 
    It prints a record of the pin, the memory choice, each skill's source and
    ref and the server release, followed by a verdict.
-5. Run both `--check` commands, then the consumer's own required checks. With
-   a customized block, `setup_memory.ts --check` keeps failing until the
-   block is reconciled; that is the existing protection, not a new fault.
+5. Run the installer's `--check`, then the consumer's own required checks.
+   A customized block never fails it; reconcile the block by hand when the
+   owner wants it to match the shipped format.
 
 | Verdict | Exit code | Meaning |
 |---|---|---|
@@ -131,10 +133,11 @@ routing from its own reviewed input with that pin's helper.
    have one before.
 2. Check out the recorded commit in the library, as for any pin change.
 3. Run that pin's `install.py` with the recorded flags.
-4. Run that pin's `setup_memory.py` with its reviewed routing input, so the
-   vendored links are restored. The older setup refuses the newer managed
-   `AGENTS.md` block as customized: move it aside for the rollback and put the
-   committed text back afterwards, not a version reconciled to the older one.
+4. Run that older pin's own `setup_memory.py` (this version ships no such
+   command) with its reviewed routing input, so the vendored links are
+   restored. The older setup refuses the newer managed `AGENTS.md` block as
+   customized: move it aside for the rollback and put the committed text back
+   afterwards, not a version reconciled to the older one.
 5. Run that pin's `--check` commands.
 
 Step 4 matters: without it the older setup stops before it links the vendored

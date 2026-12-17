@@ -1558,12 +1558,13 @@ export function registration_report(
       (index === 0 || tokens[index - 1] === COMMAND_BOUNDARY) &&
       basename(token) === 'node' &&
       basename(tokens[index + 1] ?? '') === 'agent-workflows.ts' &&
-      tokens[index + 2] === 'setup_memory_connections',
+      (tokens[index + 2] === 'setup_memory_connections' ||
+        tokens[index + 2] === 'setup_memory'),
     );
     if (runsRetiredSetup) {
       throw new ValueError(
-        'T3 action registration: stale; a captured action still runs the retired' +
-          ' setup_memory_connections command. Edit the existing action in T3' +
+        'T3 action registration: stale; a captured action still runs a retired' +
+          ' memory command (setup_memory or setup_memory_connections). Edit the existing action in T3' +
           ' project settings to remove that step, then capture the effective' +
           ' action list and rerun --check with --registration-evidence',
       );

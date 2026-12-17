@@ -80,14 +80,13 @@ reviewed step (`update-agent-workflows`); this procedure does not change it.
 3. Run the same installer command as before with `--claude-skills` added. If
    the capabilities file exists, omit `--memory` to reuse the recorded choice;
    a different value is refused. Then run the same command with `--check`.
-4. For an existing memory-enabled consumer whose `AGENTS.md` already carries
-   the managed memory block, also run:
-   `node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-skills`
-   and repeat with `--check`. A consumer without the block needs the flags
-   described in `setup-basic-memory` first. These commands create local links
-   only; register Claude's MCP connection separately through
-   [`configure-mcp`](../.agents/skills/configure-mcp/SKILL.md) under the
-   consumer's existing authorization.
+4. For a memory-enabled consumer the same installer run also mirrors the
+   `setup-basic-memory` link into `.claude/skills`, and its `--check` verifies
+   it; no other command is needed. A consumer without a routing block uses the
+   `setup-basic-memory` skill to review and edit `AGENTS.md`. These commands
+   create local links only; register Claude's MCP connection separately
+   through [`configure-mcp`](../.agents/skills/configure-mcp/SKILL.md) under
+   the consumer's existing authorization.
 5. Review the result. Expected changes are new symlinks under `.claude/skills/`
    and no edit to existing files. Existing `AGENTS.md` policy blocks should be
    unchanged.
@@ -113,8 +112,8 @@ broken link or byte-exact copy of a retired toolkit skill (currently
 
 ## Gaps
 
-- The `setup-basic-memory` link requires `setup_memory.ts --claude-skills`, and
-  Basic Memory's own skills come from the
+- The `setup-basic-memory` link for an enabled consumer comes from the
+  installer's `--claude-skills`, and Basic Memory's own skills come from the
   [upstream installer](memory/upstream-skills.md); local
   installation does not establish a working Claude MCP connection.
 - T3 worktree checkouts (`scripts/t3_readiness.ts`) do not create
@@ -140,16 +139,17 @@ to the bounded scanner are likewise reported before writes.
 For a memory-enabled consumer, retain `.agent-workflows-capabilities.json`
 and the managed memory block in the tracked `AGENTS.md`, which holds the
 reviewed routing. Do not infer a project from the checkout name or another
-client's default. Run local memory setup and validation from the consumer root:
+client's default. Run the local link check from the consumer root:
 
 ```bash
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-skills
-node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --claude-skills --check
+node .agent-workflows/bin/agent-workflows.ts install --project . --claude-skills --check
 ```
 
-These refresh commands leave a current block alone; a consumer without the
-block passes `--write-project` (see [configuration](memory/configuration.md)).
-Memory declined means this procedure is not applicable.
+The installer owns the `setup-basic-memory` link in both skill directories;
+the routing block is the owner's reviewed edit, guided by that skill, and a
+consumer without the block follows the skill's routing reference (see
+[configuration](memory/configuration.md)). Memory declined means this
+procedure is not applicable.
 
 If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
 
