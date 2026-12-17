@@ -1215,7 +1215,12 @@ test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
   };
   const retired = 'node .agent-workflows/bin/agent-workflows.ts setup_memory_connections --project .';
   const removed = 'node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check';
+  const antigravity = 'node .agent-workflows/bin/agent-workflows.ts setup_antigravity_mcp --project .';
   for (const entries of [
+    [{ ...managed, command: `${managed.command} && ${antigravity}` }],
+    [{ ...managed, command: `${managed.command} && NODE_ENV=test ${antigravity}` }],
+    [{ ...managed, command: `${managed.command} && env ${antigravity}` }],
+    [{ name: 'Worktree setup', command: antigravity, runOnWorktreeCreate: true }, managed],
     [{ ...managed, command: `${managed.command} && ${removed}` }],
     [{ ...managed, command: `${managed.command} && NODE_ENV=test ${removed}` }],
     [{ ...managed, command: `${managed.command} && env ${removed}` }],
@@ -1230,17 +1235,31 @@ test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
     const evidence = writeEvidence(f, entries);
     assert.throws(
       () => readiness.registration_report(f.root, evidence),
-      /T3 action registration: stale;.*retired memory command \(setup_memory or setup_memory_connections\).*T3 project settings/,
+      /T3 action registration: stale;.*retired command \(setup_(?:memory_connections|memory|antigravity_mcp)\).*T3 project settings.*docs\/memory\/migration\.md/,
+    );
+  }
+  for (const [command, name] of [
+    [antigravity, 'setup_antigravity_mcp'],
+    [removed, 'setup_memory'],
+    [retired, 'setup_memory_connections'],
+  ]) {
+    const evidence = writeEvidence(f, [{ ...managed, command: `${managed.command} && ${command}` }]);
+    assert.throws(
+      () => readiness.registration_report(f.root, evidence),
+      new RegExp(`retired command \\(${name}\\)`),
     );
   }
   const corrected = writeEvidence(f, [
     { ...managed, command: `${managed.command} && npm ci` },
     { name: 'Unrelated action', command: retired },
+    { name: 'Other action', command: antigravity },
   ]);
   assert.match(readiness.registration_report(f.root, corrected), /registered/);
   for (const command of [
     `${managed.command} && echo ';' ${retired}`,
     `${managed.command} && npm ci # example; ${retired}`,
+    `${managed.command} && echo ';' ${antigravity}`,
+    `${managed.command} && npm ci # example; ${antigravity}`,
   ]) {
     const evidence = writeEvidence(f, [{ ...managed, command }]);
     assert.match(readiness.registration_report(f.root, evidence), /registered/);

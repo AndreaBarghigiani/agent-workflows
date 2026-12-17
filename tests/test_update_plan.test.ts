@@ -2020,7 +2020,7 @@ describe('FollowUpTests', () => {
       const document = plan();
       assert.equal(document.status, 'ready', JSON.stringify(document.stops));
       assert.ok(document.notes.some((note) => note.includes('.agents/memory/config.toml')));
-      assert.ok(document.notes.some((note) => note.includes('still runs a removed memory command')));
+      assert.ok(document.notes.some((note) => note.includes('still runs a removed command (setup_memory)')));
       assert.ok(!document.notes.some((note) => note.includes('no tracked Basic Memory routing block')));
       assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
     }
@@ -3214,12 +3214,56 @@ describe('HelperRefusalTests', () => {
       assert.ok(
         document.notes.some(
           (note) =>
-            note.includes(`t3.json script "${label}" still runs a removed memory command`) &&
+            note.includes(`t3.json script "${label}" still runs a removed command`) &&
             note.includes('docs/memory/migration.md'),
         ),
         document.notes.join('\n'),
       );
     }
+    assert.deepEqual(readFileSync(join(ctx.project, 't3.json')), before);
+  });
+
+  test('test_t3_json_script_running_retired_antigravity_command_is_a_note', () => {
+    writeText(
+      join(ctx.project, 't3.json'),
+      JSON.stringify({
+        scripts: [
+          {
+            id: 'antigravity',
+            name: 'Antigravity setup',
+            command:
+              'node .agent-workflows/bin/agent-workflows.ts setup_antigravity_mcp --project .',
+          },
+          {
+            id: 'both',
+            name: 'Combined',
+            command:
+              'node .agent-workflows/bin/agent-workflows.ts setup_memory --project . &&' +
+              ' node .agent-workflows/bin/agent-workflows.ts setup_antigravity_mcp',
+          },
+          { id: 'clean', name: 'Clean', command: 'npm ci' },
+        ],
+      }) + '\n',
+    );
+    const before = readFileSync(join(ctx.project, 't3.json'));
+    const document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    assert.ok(
+      document.notes.includes(
+        't3.json script "Antigravity setup" still runs a removed command' +
+          ' (setup_antigravity_mcp); edit the command to drop it; see docs/memory/migration.md.',
+      ),
+      document.notes.join('\n'),
+    );
+    assert.ok(
+      document.notes.some(
+        (note) =>
+          note.includes('t3.json script "Combined"') &&
+          note.includes('(setup_memory, setup_antigravity_mcp)'),
+      ),
+      document.notes.join('\n'),
+    );
+    assert.ok(!document.notes.some((note) => note.includes('t3.json script "Clean"')));
     assert.deepEqual(readFileSync(join(ctx.project, 't3.json')), before);
   });
 

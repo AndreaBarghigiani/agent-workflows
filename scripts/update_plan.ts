@@ -2515,8 +2515,8 @@ function memoryLegacyNotes(state: PlanState): string[] {
         ' docs/memory/migration.md.',
     );
   }
-  // A worktree setup command naming a removed memory command fails there
-  // with an unknown command; the owner edits it.
+  // A worktree setup command naming a removed setup command (memory or
+  // Antigravity MCP) fails there with an unknown command; the owner edits it.
   try {
     const t3 = join(root, 't3.json');
     if (probeRegularFile(t3).state === 'file') {
@@ -2526,11 +2526,19 @@ function memoryLegacyNotes(state: PlanState): string[] {
       for (const script of Array.isArray(scripts) ? scripts : []) {
         if (script === null || typeof script !== 'object') continue;
         const command = dictGet(script, 'command');
-        if (typeof command === 'string' && /\bsetup_memory(?:_connections)?\b/.test(command)) {
+        const found =
+          typeof command === 'string'
+            ? [
+                ...new Set(
+                  command.match(/\bsetup_(?:memory(?:_connections)?|antigravity_mcp)\b/g) ?? [],
+                ),
+              ]
+            : [];
+        if (found.length) {
           const label = dictGet(script, 'name') ?? dictGet(script, 'id') ?? 'unnamed';
           notes.push(
-            `t3.json script "${String(label)}" still runs a removed memory` +
-              ' command (setup_memory or setup_memory_connections); edit the' +
+            `t3.json script "${String(label)}" still runs a removed` +
+              ` command (${found.join(', ')}); edit the` +
               ' command to drop it; see docs/memory/migration.md.',
           );
         }

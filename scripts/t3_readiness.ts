@@ -1507,11 +1507,22 @@ function expectedRegistrationCommand(root: string): string {
   return command;
 }
 
-function runs_retired_memory_setup(command: unknown): boolean {
+const RETIRED_SETUP_COMMANDS = [
+  'setup_memory_connections',
+  'setup_memory',
+  'setup_antigravity_mcp',
+];
+
+/**
+ * The retired launcher subcommand a captured command runs, or null. These
+ * commands were deleted with the memory and native MCP engines, so a worktree
+ * action still running one fails with `unknown command`.
+ */
+function retired_setup_command(command: unknown): string | null {
   const tokens = command_tokens(command, true) ?? [];
   const assignment = /^[a-zA-Z_][a-zA-Z_0-9]*=/;
-  return tokens.some((_, start) => {
-    if (start > 0 && tokens[start - 1] !== COMMAND_BOUNDARY) return false;
+  for (let start = 0; start < tokens.length; start += 1) {
+    if (start > 0 && tokens[start - 1] !== COMMAND_BOUNDARY) continue;
     let index = start;
     while (assignment.test(tokens[index] ?? '')) index += 1;
     if (basename(tokens[index] ?? '') === 'env') {
@@ -1520,12 +1531,15 @@ function runs_retired_memory_setup(command: unknown): boolean {
       if (tokens[index] === '--') index += 1;
       while (assignment.test(tokens[index] ?? '')) index += 1;
     }
-    return (
+    if (
       basename(tokens[index] ?? '') === 'node' &&
       basename(tokens[index + 1] ?? '') === 'agent-workflows.ts' &&
-      ['setup_memory_connections', 'setup_memory'].includes(tokens[index + 2])
-    );
-  });
+      RETIRED_SETUP_COMMANDS.includes(tokens[index + 2])
+    ) {
+      return tokens[index + 2];
+    }
+  }
+  return null;
 }
 
 /**
@@ -1574,12 +1588,14 @@ export function registration_report(
     if (item !== firstCreationAction && !sameName(item) && !runsReadinessLauncher(item)) {
       continue;
     }
-    if (runs_retired_memory_setup(dictGet(item, 'command'))) {
+    const retired = retired_setup_command(dictGet(item, 'command'));
+    if (retired !== null) {
       throw new ValueError(
         'T3 action registration: stale; a captured action still runs a retired' +
-          ' memory command (setup_memory or setup_memory_connections). Edit the existing action in T3' +
+          ` command (${retired}). Edit the existing action in T3` +
           ' project settings to remove that step, then capture the effective' +
-          ' action list and rerun --check with --registration-evidence',
+          ' action list and rerun --check with --registration-evidence; see' +
+          ' docs/memory/migration.md',
       );
     }
   }

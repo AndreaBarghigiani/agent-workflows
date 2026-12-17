@@ -41,10 +41,10 @@ routing travels with the repository.
 3. Drop `memory.routing_source` from `.agent-workflows-t3.json` (leave
    `"memory": {}`). Remove the legacy `enabled` key too if present. The
    planner and readiness checks flag an old routing source.
-4. Remove `setup_memory_connections` and `setup_memory` from the `t3.json` worktree
-   setup command; both commands are gone.
+4. Remove `setup_memory_connections`, `setup_memory` and `setup_antigravity_mcp`
+   from the `t3.json` worktree setup command; all three commands are gone.
    If the action is already registered, edit its command in T3 project settings
-   under **Actions** to remove that step there too. Preserve other steps. Capture
+   under **Actions** to remove those steps there too. Preserve other steps. Capture
    the effective action list again and run `t3_readiness --check` with
    `--registration-evidence` to confirm the correction.
 5. For T3-enabled consumers, refresh the tracked Node launcher in the same
