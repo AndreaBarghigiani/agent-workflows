@@ -1266,6 +1266,55 @@ test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
   }
 });
 
+function composeTracked(f: Fixture, suffix: string): void {
+  const path = join(f.root, 't3.json');
+  const data = JSON.parse(readFileSync(path, 'utf8')) as {
+    scripts: { command: string }[];
+  };
+  data.scripts[0].command += suffix;
+  writeText(path, JSON.stringify(data, null, 4) + '\n');
+}
+
+test('test_tracked_retired_setup_command_fails_check_with_and_without_evidence', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const managed = {
+    name: dictGet(readiness.action(), 'name'),
+    command: `node ${BOOTSTRAP_MJS_NAME}`,
+  };
+  const evidence = writeEvidence(f, [managed]);
+  const launcher = ' && node .agent-workflows/bin/agent-workflows.ts ';
+  for (const name of [
+    'setup_antigravity_mcp',
+    'setup_memory',
+    'setup_memory_connections',
+  ]) {
+    composeTracked(f, `${launcher}${name} --project .`);
+    for (const args of [[], ['--registration-evidence', evidence]]) {
+      const result = runCli(['--project', f.root, '--check', ...args]);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(
+        result.stderr,
+        new RegExp(
+          `T3 worktree action: stale;.*tracked t3\\.json action still runs a retired command \\(${name}\\).*T3 project settings.*docs/memory/migration\\.md`,
+        ),
+      );
+      assert.doesNotMatch(result.stdout, /registered/);
+    }
+    // Restore the clean tracked action for the next command.
+    const data = JSON.parse(readFileSync(join(f.root, 't3.json'), 'utf8')) as {
+      scripts: { command: string }[];
+    };
+    data.scripts[0].command = `node ${BOOTSTRAP_MJS_NAME}`;
+    writeText(join(f.root, 't3.json'), JSON.stringify(data, null, 4) + '\n');
+  }
+  // A clean tracked action with clean registration still passes.
+  composeTracked(f, ' && npm ci');
+  const clean = runCli(['--project', f.root, '--check', '--registration-evidence', evidence]);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /T3 action registration: registered/);
+});
+
 test('test_registration_evidence_creation_order_warns_only_when_captured', async (t) => {
   const f = await makeFixture();
   t.after(() => rmSync(f.tmp, { recursive: true, force: true }));

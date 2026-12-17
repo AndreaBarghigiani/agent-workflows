@@ -92,7 +92,8 @@ notes, never stops on:
   `.agents/memory/config.md`;
 - **unpaired marker**: a start or end marker without its partner, for the owner
   to fix by hand;
-- legacy files, a `t3.json` command naming a removed memory command, an old
+- legacy files, a `t3.json` command naming a retired setup command (`setup_memory`,
+  `setup_memory_connections` or `setup_antigravity_mcp`), an old
   capture hook or lifecycle instruction (see the [migration guide](migration.md)).
 
 A current or customized block gets no note and no edit: the text is the

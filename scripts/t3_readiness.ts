@@ -1387,6 +1387,35 @@ export async function check_action(
   }
 }
 
+/**
+ * `--check` only: a tracked managed action whose composed command still runs
+ * a retired setup command passes `check_action` byte-for-byte but fails at
+ * execution with `unknown command`, so it is reported stale like a captured
+ * action. Runs with or without registration evidence.
+ */
+export function check_tracked_retired_setup(root: string): void {
+  const path = safe_path(root, 't3.json', { allowMissing: true });
+  if (!isFile(path)) return;
+  const data = jsonLoadsBytes(tryFs(() => readFileSync(path)));
+  if (!isDict(data)) return;
+  const scripts = dictGetOr(data, 'scripts', []);
+  if (!Array.isArray(scripts)) return;
+  for (const item of scripts) {
+    if (!isDict(item) || dictGetOr(item, 'id', null) !== ACTION_ID) continue;
+    const retired = retired_setup_command(dictGetOr(item, 'command', null));
+    if (retired !== null) {
+      throw new ValueError(
+        'T3 worktree action: stale; the tracked t3.json action still runs a' +
+          ` retired command (${retired}). Edit the command in t3.json to` +
+          ' remove that step and, if the action is registered, edit the' +
+          ' existing action in T3 project settings too; then rerun --check' +
+          ' (with --registration-evidence for a registered action); see' +
+          ' docs/memory/migration.md',
+      );
+    }
+  }
+}
+
 // --- Offline registration evidence ------------------------------------------------
 
 /**
@@ -2134,7 +2163,10 @@ async function runMain(argv: string[]): Promise<number> {
       const declined = messages.some((message) =>
         message.startsWith('T3 readiness declined'),
       );
-      if (!declined) await check_action(root);
+      if (!declined) {
+        await check_action(root);
+        check_tracked_retired_setup(root);
+      }
       for (const message of messages) {
         console.log(message);
       }

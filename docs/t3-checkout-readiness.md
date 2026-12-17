@@ -219,10 +219,15 @@ name is stale too, while evidence with neither a matching name nor a matching
 command is missing; those cases fail as `T3 action registration: missing` and
 name the import step (**Actions → Import scripts → Import from t3.json**).
 
-If a matching action or the first worktree-creation action still invokes the
-retired `setup_memory_connections` or `setup_memory` dispatcher command, the
-check reports stale registration. Remove that step from the registered action in T3 project settings
-and recapture the evidence. See [the memory migration guide](memory/migration.md).
+If the tracked `t3.json` action, or a captured matching action or first
+worktree-creation action, still invokes a retired `setup_memory_connections`,
+`setup_memory` or `setup_antigravity_mcp` dispatcher command, `--check` fails
+as stale and names the command. The tracked check runs with or without
+registration evidence and reports `T3 worktree action: stale`; a captured
+action reports `T3 action registration: stale`. Remove that step from the
+tracked `t3.json` command and from the registered action in T3 project
+settings, then recapture the evidence. See
+[the memory migration guide](memory/migration.md).
 When the captured entries include `runOnWorktreeCreate`, T3 runs only the first
 action with that field set to true. If the matched readiness action is not that
 first action, registration stays `registered` but the report warns that new
