@@ -115,8 +115,7 @@ its `install --check` command, then each follow-up in order. Never pass
 enablement or decline transition that is part of the update is the owner's
 choice, recorded explicitly with `--memory enabled` or `--memory declined`
 on the `install` command (the helper refuses to overwrite a different
-recorded choice); then run the plan again, since the memory follow-ups
-depend on the recorded choice. Otherwise leave
+recorded choice); then run the plan again, so its preview uses the recorded choice. Otherwise leave
 `.agent-workflows-capabilities.json` untouched.
 
 The mutating install write also sets the clone-local

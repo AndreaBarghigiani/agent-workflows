@@ -1155,6 +1155,27 @@ describe('InstallTests', () => {
     assert.ok(!existsSync(join(ctx.project, '.agents/skills/setup-basic-memory')));
   });
 
+  test('test_external_claude_skill_directory_receives_no_writes_or_retirements', () => {
+    const outside = join(ctx.tmp, 'shared-skills');
+    mkdirSync(outside);
+    mkdirSync(join(ctx.project, '.claude'));
+    symlinkSync(outside, join(ctx.project, '.claude/skills'));
+    const retired = join(outside, 'memory-notes');
+    const target = join(ctx.source, '.agents/skills/memory-notes');
+    symlinkSync(target, retired);
+
+    for (const choice of [null, 'declined', 'enabled']) {
+      if (choice !== null) capabilities(choice);
+      throwsRegex(() => install({ claude_skills: true }), /escapes the consumer root/);
+      assert.deepEqual(readdirSync(outside), ['memory-notes']);
+      assert.equal(readlinkSync(retired), target);
+    }
+    install();
+    install({ check: true });
+    assert.deepEqual(readdirSync(outside), ['memory-notes']);
+    assert.equal(readlinkSync(retired), target);
+  });
+
   test('test_enabled_choice_refuses_a_library_without_the_memory_setup_skill', () => {
     capabilities('enabled');
     rmSync(join(ctx.source, '.agents/skills/setup-basic-memory'), {

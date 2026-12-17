@@ -709,6 +709,18 @@ function _retired_links(
   return found;
 }
 
+function retirement_folder_is_contained(
+  directory: string,
+  project: string,
+  source: string,
+): boolean {
+  const resolved = pyResolve(directory);
+  return (
+    inParents(resolved, project) &&
+    ![source, join(project, '.git')].some((root) => isRelativeTo(resolved, root))
+  );
+}
+
 export function retired_memory_links(
   source: string,
   project: string,
@@ -730,7 +742,9 @@ export function retired_memory_links(
   }
   return _retired_links(
     resolvedSource,
-    directories,
+    directories.filter((directory) =>
+      retirement_folder_is_contained(directory, resolvedProject, resolvedSource)
+    ),
     RETIRED_MEMORY_SKILLS,
     options,
   );
@@ -897,15 +911,8 @@ export function retired_skill_entries(
     return [[], []];
   }
   const allDirectories = retirement_folders(resolvedProject, directories);
-  const contained = (directory: string): boolean => {
-    const resolved = pyResolve(directory);
-    return (
-      isRelativeTo(resolved, resolvedProject) &&
-      ![resolvedSource, join(resolvedProject, '.git')].some((root) =>
-        isRelativeTo(resolved, root)
-      )
-    );
-  };
+  const contained = (directory: string): boolean =>
+    retirement_folder_is_contained(directory, resolvedProject, resolvedSource);
 
   const safeDirectories = allDirectories.filter(contained);
   const removable = _retired_links(
@@ -1621,6 +1628,14 @@ export interface PrepareOptions {
   runGitImpl?: (root: string, args: string[]) => GitResult;
 }
 
+/** Validate the parent before installing a link, without resolving its target. */
+export function check_managed_link_parent(project: string, destination: string): void {
+  const parent = pyResolve(dirname(destination));
+  if (!inParents(parent, project)) {
+    throw new ValueError(`Setup path escapes the consumer root: ${parent}`);
+  }
+}
+
 export function prepare_install(
   source: string,
   project: string,
@@ -1763,17 +1778,8 @@ export function prepare_install(
         ]),
     );
   }
-  if (memory_flag) {
-    // The optional memory skill's destinations must resolve inside the
-    // consumer root: a linked `.agents` or `.claude/skills` folder pointing
-    // elsewhere never receives a managed link.
-    for (const [destination] of plans) {
-      if (!MEMORY_SKILLS.includes(basename(destination))) continue;
-      const parent = pyResolve(dirname(destination));
-      if (parent === resolvedProject || !parent.startsWith(resolvedProject + sep)) {
-        throw new ValueError(`Setup path escapes the consumer root: ${parent}`);
-      }
-    }
+  for (const [destination] of plans) {
+    check_managed_link_parent(resolvedProject, destination);
   }
   // Another installer's skills in the library's own checkout are not ours
   // to report, including its links that resolve into this skill root. The
@@ -1921,8 +1927,10 @@ export function prepare_install(
       tomls = [];
     }
     for (const name of tomls.sort(compareCodePoints)) {
+      const destination = join(resolvedProject, '.codex/agents', name);
+      check_managed_link_parent(resolvedProject, destination);
       plans.push([
-        join(resolvedProject, '.codex/agents', name),
+        destination,
         join(resolvedSource, '.codex/agents', name),
         true,
       ]);

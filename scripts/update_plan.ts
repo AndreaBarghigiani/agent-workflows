@@ -43,6 +43,7 @@ import {
   RETIRED_TOOLKIT_SKILLS,
   SKILLS_LOCK,
   apply_policy_blocks,
+  check_managed_link_parent,
   compareCodePoints,
   is_reference_only_text,
   link_status,
@@ -2181,7 +2182,17 @@ function phaseLinkPreflight(state: PlanState): void {
       emitClaude(`Local skill conflict: ${directory}; preserve and review`);
     }
   }
+  const refusedParents = new Set<string>();
   for (const [[destination, target, allowLocal], emit, planned] of linkPlans) {
+    const parent = dirname(destination);
+    if (refusedParents.has(parent)) continue;
+    try {
+      check_managed_link_parent(resolvedProject, destination);
+    } catch (error) {
+      refusedParents.add(parent);
+      emit((error as Error).message);
+      continue;
+    }
     const [status, conflict] = managedLinkState(
       destination,
       target,
@@ -2585,7 +2596,7 @@ function memoryLegacyNotes(state: PlanState): string[] {
         'AGENTS.md has an unpaired Basic Memory routing marker; review it' +
           ` by hand, then ${MEMORY_SKILL_ADVICE}.`,
       );
-    } else if (!agents.includes(MEMORY_BLOCK_START)) {
+    } else if (state.memoryChoice === 'enabled' && !agents.includes(MEMORY_BLOCK_START)) {
       notes.push(
         'AGENTS.md has no tracked Basic Memory routing block (this is' +
           ' expected in a public repository or with a local note); if the' +
@@ -2596,17 +2607,9 @@ function memoryLegacyNotes(state: PlanState): string[] {
   return notes;
 }
 
-/**
- * Memory phase: the enabled Basic Memory capability. The planned toolkit
- * already carries its setup skill, so link previews and conflicts come
- * from the same destination checks as every other skill. This phase adds
- * what the installer cannot see: the skill must ship in the destination
- * tree, its destinations must stay inside the consumer root, and the
- * read-only migration notes above. It never promises an AGENTS.md edit
- * or a follow-up command.
- */
+/** Verify the optional skill at the destination and report migration notes. */
 function phaseMemory(state: PlanState): void {
-  const resolvedProject = state.project;
+  state.notes.push(...memoryLegacyNotes(state));
   if (state.memoryChoice !== 'enabled') return;
   if (state.destinationToolkit !== null) {
     const shipped = state.destinationToolkit.names[0];
@@ -2621,26 +2624,6 @@ function phaseMemory(state: PlanState): void {
       }
     }
   }
-  const directories: [string, boolean][] = [
-    [join(resolvedProject, '.agents/skills'), true],
-    [join(resolvedProject, CLAUDE_SKILLS), state.claude],
-  ];
-  for (const [directory, applies] of directories) {
-    if (!applies) continue;
-    let resolved: string;
-    try {
-      resolved = pyResolve(directory);
-    } catch {
-      continue;
-    }
-    if (resolved === resolvedProject || !resolved.startsWith(resolvedProject + sep)) {
-      state.stops.push({
-        code: 'memory-review',
-        message: `Setup path escapes the consumer root: ${resolved}`,
-      });
-    }
-  }
-  state.notes.push(...memoryLegacyNotes(state));
 }
 
 /** Follow-up phase: the install command and the ordered follow-ups. */

@@ -1618,6 +1618,20 @@ describe('FlagDecisionTests', () => {
     assert.ok(question.message.includes('explicitly selects'));
   });
 
+  test('test_claude_skills_question_carries_the_external_directory_refusal', () => {
+    enableMemory();
+    const outside = join(ctx.tmp, 'shared-skills');
+    mkdirSync(outside);
+    mkdirSync(join(ctx.project, '.claude'));
+    symlinkSync(outside, join(ctx.project, '.claude/skills'));
+    const document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    const question = document.owner_questions.find((entry) => entry.code === 'claude-skills');
+    assert.ok(question);
+    assert.match(question.message, /selecting Claude would be refused: Setup path escapes the consumer root/);
+    assert.deepEqual(readdirSync(outside), []);
+  });
+
   test('test_claude_skills_question_carries_the_import_refusal', () => {
     // install's CLAUDE.md preflight runs for the owner question too: a
     // linked CLAUDE.md without an AGENTS.md import would be refused —
@@ -1979,6 +1993,23 @@ describe('FollowUpTests', () => {
       JSON.stringify(document.install.edits),
     );
     assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
+  });
+
+  test('test_legacy_memory_artifacts_are_reported_without_enabled_memory', () => {
+    writeText(join(ctx.project, '.agents/memory/config.toml'), 'schema_version = 2\n');
+    writeText(join(ctx.project, 't3.json'), JSON.stringify({
+      scripts: [{ name: 'Worktree setup', command: 'node .agent-workflows/bin/agent-workflows.ts setup_memory' }],
+    }));
+    for (const choice of [null, 'declined']) {
+      if (choice !== null) writeCapabilities(choice);
+      const before = fileTree(ctx.project, /^\.git(\/|$)/);
+      const document = plan();
+      assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+      assert.ok(document.notes.some((note) => note.includes('.agents/memory/config.toml')));
+      assert.ok(document.notes.some((note) => note.includes('still runs a removed memory command')));
+      assert.ok(!document.notes.some((note) => note.includes('no tracked Basic Memory routing block')));
+      assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
+    }
   });
 
   test('test_absent_or_outdated_routing_is_a_skill_note_never_a_stop', () => {
@@ -3022,7 +3053,7 @@ describe('HelperRefusalTests', () => {
     );
   });
 
-  test('test_memory_skill_directories_outside_the_root_stop_the_plan', () => {
+  test('test_skill_directories_outside_the_root_stop_the_plan', () => {
     enableMemory();
     const outside = join(ctx.tmp, 'outside-skills');
     mkdirSync(outside, { recursive: true });
@@ -3033,7 +3064,7 @@ describe('HelperRefusalTests', () => {
     assert.ok(
       document.stops.some(
         (stop) =>
-          stop.code === 'memory-review' &&
+          stop.code === 'link-conflict' &&
           stop.message.includes('escapes the consumer root'),
       ),
       JSON.stringify(document.stops),
