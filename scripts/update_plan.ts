@@ -13,7 +13,6 @@
  * refuses — into data rather than exceptions — so a stopped plan still
  * says why and what the owner must resolve.
  */
-import { antigravitySetupNotice } from './lib/antigravity_setup.ts';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -69,14 +68,6 @@ import {
   jsonDumps,
   pruneCleanedOwnership,
 } from './memory_connections.ts';
-import {
-  buildMcpAdvisory,
-  renderMcpAdvisoryLines,
-  unavailableMcpAdvisory,
-  type McpAdvisory,
-  type McpAdvisoryInput,
-} from './lib/mcp_advisory.ts';
-export type { McpAdvisory, McpHarnessFinding } from './lib/mcp_advisory.ts';
 import {
   buildGitAdvisory,
   renderGitAdvisoryLines,
@@ -359,7 +350,6 @@ export interface PlanDocument {
   };
   follow_ups: PlanFollowUp[];
   git: GitAdvisory;
-  mcp: McpAdvisory;
 }
 
 export interface PlanOptions {
@@ -372,8 +362,6 @@ export interface PlanOptions {
     args: string[],
     extraEnv?: Record<string, string>,
   ) => GitResult;
-  /** Test seam: the machine the advisory MCP section inspects. */
-  machine?: Omit<McpAdvisoryInput, 'root'>;
 }
 
 interface LibraryState {
@@ -792,16 +780,14 @@ function treeCarriesUpdatePlan(
 /**
  * Entry points whose transitive local runtime inputs decide whether the
  * running pin's installer and memory setup are the same implementation
- * the adopted target will run. `mcp_configure.ts` is a memory seed even
- * though `memory_connections.ts` reaches it through a deferred require.
- * Comparing Git objects never executes target code; a difference makes
- * the corresponding cross-revision preview unsupported instead of wrong.
+ * the adopted target will run. Comparing Git objects never executes
+ * target code; a difference makes the corresponding cross-revision
+ * preview unsupported instead of wrong.
  */
 const INSTALL_GENERATOR_SEEDS = ['scripts/install.ts'];
 const MEMORY_GENERATOR_SEEDS = [
   'scripts/setup_memory.ts',
   'scripts/memory_connections.ts',
-  'scripts/mcp_configure.ts',
 ];
 
 type GeneratorSupport = 'same' | 'changed' | 'unavailable';
@@ -1195,7 +1181,6 @@ function inspectionFallbackDocument(
     },
     follow_ups: [],
     git: unavailableGitAdvisory('the plan stopped before this check'),
-    mcp: unavailableMcpAdvisory('the plan stopped before this check'),
   };
 }
 
@@ -1310,7 +1295,6 @@ interface PlanState {
   cutover: PlanFollowUp | null;
   command: string;
   checkCommand: string;
-  machine: PlanOptions['machine'];
 }
 
 function missingObjectsStop(state: PlanState, sha: string | null): void {
@@ -2951,7 +2935,6 @@ function initialPlanState(
     cutover: null,
     command: '',
     checkCommand: '',
-    machine: options.machine,
   };
 }
 
@@ -2985,15 +2968,6 @@ function gitAdvisoryFor(state: PlanState): GitAdvisory {
   }
 }
 
-/** The advisory section; a failure in it never affects the plan. */
-function mcpAdvisoryFor(state: PlanState): McpAdvisory {
-  try {
-    return buildMcpAdvisory({ ...state.machine, root: state.project });
-  } catch {
-    return unavailableMcpAdvisory('the inspection failed');
-  }
-}
-
 function documentFromState(state: PlanState): PlanDocument {
   return {
     status: state.stops.length === 0 ? 'ready' : 'stop',
@@ -3012,7 +2986,6 @@ function documentFromState(state: PlanState): PlanDocument {
     },
     follow_ups: state.followUps,
     git: gitAdvisoryFor(state),
-    mcp: mcpAdvisoryFor(state),
   };
 }
 
@@ -3024,8 +2997,6 @@ function finishPlan(state: PlanState): PlanDocument {
       ' not a verified clean plan';
     if (!state.notes.includes(note)) state.notes.push(note);
   }
-  const mcpNotice = antigravitySetupNotice(state.project);
-  if (mcpNotice !== null) state.notes.push(mcpNotice);
   return documentFromState(state);
 }
 
@@ -3036,7 +3007,6 @@ export function renderText(document: PlanDocument): string {
   const lines: string[] = [
     `status: ${document.status}`,
     `git findings: ${document.git.finding_count} to review`,
-    `mcp findings: ${document.mcp.finding_count} to review, ${document.mcp.unknown_count} unknown (${document.mcp.scope})`,
   ];
   lines.push(...renderGitAdvisoryLines(document.git));
   for (const stop of document.stops) {
@@ -3077,8 +3047,6 @@ export function renderText(document: PlanDocument): string {
   for (const edit of document.install.edits) {
     lines.push(`edit: ${edit.path} — ${edit.change}`);
   }
-
-  lines.push(...renderMcpAdvisoryLines(document.mcp));
 
   for (const followUp of document.follow_ups) {
     lines.push(`follow-up (${followUp.when}): ${followUp.reason}`);

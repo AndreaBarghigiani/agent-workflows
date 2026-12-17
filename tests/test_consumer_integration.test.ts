@@ -38,7 +38,6 @@ const CONFIG_T3 = '.agent-workflows-t3.json';
 const BOOTSTRAP_T3 = '.agent-workflows-t3.mjs';
 const DELIVERY_PROFILES = '.agents/delivery-profiles.json';
 const ADOPTED_MANIFEST = '.agents/adopted-skills.json';
-const MCP_CONFIG = '.agents/mcp_config.json';
 const CAPABILITIES = '.agent-workflows-capabilities.json';
 
 interface RunResult {
@@ -294,26 +293,6 @@ function assertRefreshProbe(fixture: ConsumerFixture): void {
 test('the formatter list covers every tracked file setup creates', (t) => {
   const fixture = consumerFixture(t);
 
-  // Antigravity setup reads owner-reviewed inputs; seed them before the
-  // baseline so only setup output is compared with the documented list.
-  const publicRemote = JSON.parse(
-    readText(join(MCP_FIXTURES, 'public-remote.json')),
-  ) as { services: { guidance: string[] }[] };
-  publicRemote.services[0].guidance = ['AGENTS.md'];
-  writeText(
-    join(fixture.root, '.agents/mcp-requirements.json'),
-    JSON.stringify(publicRemote, null, 2) + '\n',
-  );
-  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
-    version: 1,
-    services: {
-      'shared-docs': { registration: 'shared_docs' },
-    },
-  }, null, 2) + '\n');
-  gitOk(fixture.root, [
-    'add', '.agents/mcp-requirements.json', '.agents/antigravity-mcp.json',
-  ]);
-  commit(fixture.root, 'review MCP registration inputs');
   const baseline = trackedFiles(fixture.root);
 
   toolkitOk(fixture, installArgs('enabled'));
@@ -358,7 +337,6 @@ clients = ["claude", "codex", "opencode"]
     join(fixture.root, '.agents/memory-routing.md'),
   );
 
-  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
   const reviewedInputs = join(fixture.tmp, 'reviewed-t3-inputs.json');
   writeText(reviewedInputs, JSON.stringify({
     choice: 'enabled',
@@ -690,18 +668,6 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
     join(fixture.root, '.agents/mcp-requirements.json'),
     JSON.stringify(publicRemote, null, 2) + '\n',
   );
-  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
-    version: 1,
-    services: {
-      'shared-docs': { registration: 'shared_docs' },
-    },
-  }, null, 2) + '\n');
-  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
-  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
-    mcpServers: {
-      shared_docs: { serverUrl: 'https://docs.example.test/mcp' },
-    },
-  });
 
   writeText(join(fixture.root, 't3.json'), JSON.stringify({
     unrelated: { keep: true },
@@ -737,11 +703,9 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
   const ownerState = snapshotPaths(fixture.root, [
     DELIVERY_PROFILES,
     ADOPTED_MANIFEST,
-    MCP_CONFIG,
     CAPABILITIES,
     'CLAUDE.md',
     '.agents/mcp-requirements.json',
-    '.agents/antigravity-mcp.json',
     '.agents/skills/palette/SKILL.md',
     '.codex/agents/issue-implementer.toml',
   ]);
@@ -763,7 +727,6 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
   assertRun(bootstrap, 'fresh worktree bootstrap');
   assert.ok(existsSync(join(worktree, '.agents/skills/shape-issue')));
   assert.ok(existsSync(join(worktree, '.codex/agents/issue-reviewer.toml')));
-  assert.ok(existsSync(join(worktree, MCP_CONFIG)));
 
   advancePin(fixture);
   const refresh = toolkitOk(fixture, installArgs());
@@ -796,7 +759,7 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
   }
 });
 
-test('enabled consumer refresh preserves memory routing, connections and Antigravity MCP registration', (t) => {
+test('enabled consumer refresh preserves memory routing, connections and MCP requirements', (t) => {
   const fixture = consumerFixture(t);
   toolkitOk(fixture, installArgs('enabled'));
 
@@ -844,30 +807,13 @@ clients = ["claude"]
     join(fixture.root, '.agents/mcp-requirements.json'),
     JSON.stringify(basicMemory, null, 2) + '\n',
   );
-  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
-    version: 1,
-    services: {
-      'basic-memory': {
-        registration: 'basic_memory',
-        source: { client: 'claude', registration: 'basic_memory' },
-      },
-    },
-  }, null, 2) + '\n');
-  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
-  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
-    mcpServers: {
-      basic_memory: { serverUrl: 'https://memory.example.test/mcp' },
-    },
-  });
 
   const ownerState = snapshotPaths(fixture.root, [
     CAPABILITIES,
     '.agents/memory/config.toml',
     '.agents/memory/config.md',
     '.mcp.json',
-    MCP_CONFIG,
     '.agents/mcp-requirements.json',
-    '.agents/antigravity-mcp.json',
     'AGENTS.md',
     'CLAUDE.md',
   ]);
@@ -878,7 +824,7 @@ clients = ["claude"]
   const memorySkill = join(fixture.root, '.agents/skills/setup-basic-memory');
   assert.ok(lstatSync(memorySkill).isSymbolicLink());
   gitOk(fixture.root, ['add', '-A']);
-  commit(fixture.root, 'configure memory and MCP');
+  commit(fixture.root, 'configure memory and MCP requirements');
 
   advancePin(fixture);
   toolkitOk(fixture, installArgs());
@@ -895,9 +841,4 @@ clients = ["claude"]
     memory: 'enabled',
   });
   assert.ok(lstatSync(memorySkill).isSymbolicLink());
-  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
-    mcpServers: {
-      basic_memory: { serverUrl: 'https://memory.example.test/mcp' },
-    },
-  });
 });

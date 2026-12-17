@@ -83,10 +83,10 @@ describe('ValidateYaml11Tests', () => {
   });
 
   for (const [label, command] of [
-    ['dispatcher command', 'node bin/agent-workflows.ts mcp_configure check'],
+    ['dispatcher command', 'node bin/agent-workflows.ts update plan'],
     ['bare dispatcher path', 'Use `bin/agent-workflows.ts` here'],
-    ['direct script command', 'node scripts/mcp_configure.ts check'],
-    ['inline script command', '7. Run `node scripts/mcp_discover.ts` first'],
+    ['direct script command', 'node scripts/update_plan.ts plan'],
+    ['inline script command', '7. Run `node scripts/adopt_skills.ts` first'],
   ]) {
     test(`library-only ${label} in a skill fails with file and line`, () => {
       const root = makeRoot('a string');
@@ -116,7 +116,7 @@ describe('ValidateYaml11Tests', () => {
     mkdirSync(references);
     writeFileSync(
       join(references, 'commands.md'),
-      'Run:\n\nnode bin/agent-workflows.ts mcp_configure check\n',
+      'Run:\n\nnode bin/agent-workflows.ts update plan\n',
     );
     const result = validate(root);
     assert.equal(result.status, 1);
@@ -131,24 +131,13 @@ describe('ValidateYaml11Tests', () => {
     writeFileSync(
       join(root, '.agents', 'skills', 'yaml-words', 'SKILL.md'),
       skillText(
-        'node .agent-workflows/bin/agent-workflows.ts mcp_configure check\n' +
-          'node vendor/workflow-library/bin/agent-workflows.ts mcp_configure check\n' +
+        'node .agent-workflows/bin/agent-workflows.ts update plan\n' +
+          'node vendor/workflow-library/bin/agent-workflows.ts update plan\n' +
           'node scripts/check-links.ts',
       ),
     );
     const result = validate(root);
     assert.equal(result.status, 0, result.stderr);
-  });
-
-  test('library-only path in a consumer command doc fails', () => {
-    const root = makeRoot('a string');
-    writeFileSync(
-      join(root, 'docs', 'mcp-discovery.md'),
-      'node bin/agent-workflows.ts mcp_configure discover\n',
-    );
-    const result = validate(root);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /docs\/mcp-discovery\.md:1/);
   });
 
   test('the repository itself validates', () => {

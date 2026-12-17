@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "solo": {
-      "command": "solo-mcp",
-      "args": ["--serve"]
-    }
-  }
-}

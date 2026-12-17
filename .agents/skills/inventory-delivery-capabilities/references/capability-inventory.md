@@ -1,23 +1,7 @@
 # Capability inventory details
 
-Supports [`inventory-delivery-capabilities`](../SKILL.md), which says when each
-part applies.
-
-## Model-listing commands
-
-| Harness ID | Command | Confirmed by |
-| --- | --- | --- |
-| `antigravity` | `agy models` | [The Antigravity guide](../../../../docs/antigravity.md) records the command, but only a run that answered "Please sign in". Never complete that sign-in. |
-| `codex` | `codex debug models` | `codex debug --help`: "Render the raw model catalog as JSON". An entry may not be offered to this account. |
-| `devin` | `devin models list --format json --process-model in-process` | `devin models list --help`. Without `--process-model in-process` it may start a background process. |
-| `grok` | `grok models` | `grok --help`. |
-| `opencode` | `opencode models --standalone` | `opencode models --help`. Without `--standalone` it may use a background service. |
-
-No listing command is confirmed for `claude`, `cursor`, `jetbrains` or `zed`.
-
-For a harness without a command here, or a version that rejects it, read that
-CLI's `--help`. Run a command only if the help text explicitly describes a
-non-interactive model listing. Otherwise report the list as not checked.
+Supports [`inventory-delivery-capabilities`](../SKILL.md), which says when it
+applies.
 
 ## T3 model searches
 

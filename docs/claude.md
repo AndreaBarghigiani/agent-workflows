@@ -175,10 +175,15 @@ same exact name was in T3 and the project file, Claude showed one entry and
 T3's entry answered; user-level files were not tested. See the shared
 [same-name results](../.agents/skills/setup-basic-memory/references/client-connection.md#same-name-registrations-in-t3-sessions).
 
-Agent-led setup must stay inside the checkout. Although `--scope local` is
-the CLI default, it writes a checkout-specific entry to `~/.claude.json`
-outside the checkout; `--scope user` also writes there. `configure-mcp`
-therefore uses only project-scope `.mcp.json` and verifies the resolved
+In a T3 session, MCP registrations are owned by T3: read them with
+`t3_mcp_servers_read` and change them with `t3_mcp_server_update`, never by
+editing `settings.json` (see
+[`configure-mcp`](../.agents/skills/configure-mcp/SKILL.md)). Outside T3, the
+owner, or an agent with explicit authorization, uses
+`claude mcp add --scope project`, which writes `.mcp.json` inside the checkout.
+Agent-led setup must stay inside the checkout: although `--scope local` is the
+CLI default, it writes a checkout-specific entry to `~/.claude.json` outside
+the checkout, and `--scope user` also writes there. Verify the resolved
 destination independently of Claude's scope label. Never run
 `claude mcp add --scope local` or edit `~/.claude.json` as part of agent-led
 setup. A manual owner-authorized home edit is a separate operation, outside
@@ -203,9 +208,8 @@ in a settings file, or from a one-time interactive prompt. When it counts:
 
 A `permissions.allow` rule such as `mcp__<name>` is separate: it permits
 tool calls without asking, but it does not approve the `.mcp.json` server.
-`configure-mcp` records only the selected server in `enabledMcpjsonServers`
-and never adds that permission rule, so Claude asks before using a newly
-configured server's tools unless the owner allows them separately.
+Without such a rule, Claude asks before using a newly configured server's tools
+unless the owner allows them separately.
 
 In a linked worktree, checked with Claude Code 2.1.346 on macOS:
 
@@ -225,11 +229,7 @@ This is not verified here: the recorded sandbox run retained the user entry.
 The live pilot must check both `claude -p` and T3/SDK sessions without recorded approval.
 Runtime-only sources (`--settings`, `--setting-sources`, permission modes)
 cannot be inspected and are documented here as a limitation. Merging preserves
-unrelated `.mcp.json` content, and a tracked `.mcp.json` is refused. For
-`configure-mcp`, an empty or whitespace-only `.mcp.json` is readable as zero
-registrations, and an empty or whitespace-only
-`.claude/settings.local.json` is readable as no recorded approval settings;
-malformed or undecodable files remain unreadable.
+unrelated `.mcp.json` content, and a tracked `.mcp.json` is refused.
 See [project-scope client connections](memory/connections.md).
 
 Use the reviewed service endpoint or launch command and the configured Claude
@@ -244,12 +244,12 @@ scope (`MCP server ... already exists in local config`, exit 1), so a repeat add
 creates no duplicate. A conflicting entry still needs review: stop and report it;
 do not remove or redirect it.
 
-An authorized connection change uses the installed CLI's syntax, checked with
-`claude mcp add --help`: `--transport http` (or `-t http`), `--scope local|project|user`
-(or `-s`), the server name, and the reviewed endpoint. `-H` is variadic, so put the
-name and endpoint before it. For a bearer token, reference an environment variable
-with the placeholder and keep the argument in single quotes so the shell does not
-expand it:
+Outside T3, an authorized connection change uses the installed CLI's syntax,
+checked with `claude mcp add --help`: `--transport http` (or `-t http`),
+`--scope local|project|user` (or `-s`), the server name, and the reviewed
+endpoint. `-H` is variadic, so put the name and endpoint before it. For a
+bearer token, reference an environment variable with the placeholder, and
+keep the argument in single quotes so the shell does not expand it:
 
 ```bash
 claude mcp add --transport http --scope project <server-name> "<reviewed-endpoint>" \

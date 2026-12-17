@@ -111,73 +111,12 @@ reported as an explicit "unverified" diagnostic rather than silently
 skipped. See
 [project-scope client connections](memory/connections.md).
 
-`configure-mcp check`, `plan` and `apply` inspect the same four project files
-as discovery: `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`
-and `.opencode/opencode.jsonc`. The OpenCode client block reports these
-fields:
-
-- `files`: per-file state objects in inspection order, each naming `path`,
-  `present`, `readable`, `outside_checkout`, `symlink` and a redacted
-  diagnostic when the file cannot be inspected. Only regular files are read;
-  symlinks are followed only while the resolved target stays inside the
-  checkout.
-- `canonical_present`: whether `opencode.json` itself exists.
-- `write_file`: the automated write destination (`opencode.json`) or `null`
-  when writing would create a competing OpenCode file.
-- `paste_file`: the highest-precedence existing alternate file offered for a
-  manual edit, or `null`.
-- `registration_file` on a service result: the file carrying a confirmed or
-  reused registration.
-- `candidate_files` on an OpenCode service result: each heuristic candidate
-  name mapped to every project file defining that name. The field is omitted
-  for clients without multiple OpenCode-style project files.
-- `manual` on a plan action: the manual-edit target plus `key_path`,
-  `key_form`, `form_note`, a redacted whole-document `snippet`, merge
-  `instructions`, per-placeholder `placeholders` (what each placeholder
-  stands for and where the owner finds the value), `private_value_boundary`
-  and `reason`. The document-shaped snippet is context only: merge its entry
-  at `key_path`; do not paste a second top-level `mcp` key. A `command_ref`
-  or `source_ref` placeholder in a command stands for the executable followed
-  by each argument as separate array items. Private endpoints, commands and
-  argv are never printed, while non-private structure such as the OpenCode
-  `type` and environment-variable reference forms remains visible.
-
-The inspection order is `opencode.json`, `opencode.jsonc`,
-`.opencode/opencode.json`, then `.opencode/opencode.jsonc`; within
-`.opencode/` this means `opencode.json` before `opencode.jsonc`, matching the
-layer order used by `scripts/memory_connections.ts`. This project-file order
-is not confirmed against a live OpenCode client. Although OpenCode precedence
-would let a higher layer replace a lower same-name entry, the helper treats a
-name in two project files as a conflict naming both files rather than
-guessing which object the owner intended.
-
-The helper's automated OpenCode destination remains `opencode.json`: an
-existing canonical file stays the destination, and the file may be created
-when the project has no OpenCode file. If the project has only alternate
-OpenCode files (`opencode.jsonc` and/or `.opencode/` files), the
-helper never rewrites them and never creates a second OpenCode file beside
-them. A missing service is planned as a manual edit that writes nothing and
-shows the exact redacted entry and the highest-precedence existing file to
-paste it into, preserving comments and unrelated settings. When the redacted
-entry resolves to private or machine-local values and the target is inside a
-Git worktree, the manual instruction first requires the same repository
-`.gitignore` boundary that `apply` enforces. An empty or whitespace-only
-OpenCode JSON/JSONC file is readable as zero registrations, but it still
-counts as an existing file for this destination choice: an empty canonical
-`opencode.json` can receive the confirmed write, while an empty alternate-only
-project keeps the manual paste action and no competing canonical file is
-created. Unreadable, malformed, non-regular, symlink-looping or
-outside-checkout OpenCode files never count as absent; a symlink whose
-regular-file target stays inside the checkout is inspected like the target. A
-dangling link counts as present when its target would be inside the checkout,
-and as absent when it points outside. `apply` re-checks all four project-file
-slots immediately before writing.
-
-Known limit: when `opencode.json` is itself a link to another OpenCode project
-file, an applied write replaces the link with a regular file and leaves the
-target unchanged, as it did before these files were inspected. The next `check`
-then reports names defined in both files as a conflict. Edit the target file by
-hand instead.
+OpenCode project configuration can live in `opencode.json`, `opencode.jsonc`,
+`.opencode/opencode.json` or `.opencode/opencode.jsonc`. The helper reads
+`.opencode/` configs as higher layers than the direct files, and
+`opencode.json` as the lowest; this project-file order is not confirmed
+against a live OpenCode client. In a T3 session, MCP servers come from the T3
+registration; see [configure-mcp](../.agents/skills/configure-mcp/SKILL.md).
 
 In OpenCode 2.2.0, `opencode debug config --standalone` can normalize a
 legacy `mcp.<server>` entry to `mcp.servers.<server>`. If the active

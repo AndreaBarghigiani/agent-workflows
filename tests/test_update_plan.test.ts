@@ -27,7 +27,6 @@ import { fileURLToPath } from 'node:url';
 import { fileTree } from './testlib/tree.ts';
 import * as install from '../scripts/install.ts';
 import * as updatePlan from '../scripts/update_plan.ts';
-import { antigravitySetupNotice } from '../scripts/lib/antigravity_setup.ts';
 import * as setupMemory from '../scripts/setup_memory.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -136,19 +135,6 @@ function machineXdg(): string {
 
 function machinePath(): string {
   return join(ctx.tmp, 'machine-path');
-}
-
-/** The throwaway machine an in-process plan inspects. */
-function machine(): updatePlan.PlanOptions['machine'] {
-  return {
-    env: {
-      HOME: machineHome(),
-      XDG_CONFIG_HOME: machineXdg(),
-      PATH: machinePath(),
-    },
-    home: machineHome(),
-    platform: 'linux',
-  };
 }
 
 function prepareMachineFixture(): void {
@@ -362,8 +348,8 @@ function buildFixture(options: FixtureOptions = {}): void {
   }
   if (options.targetMemoryDependency) {
     writeText(
-      join(ctx.upstream, 'scripts/mcp_configure.ts'),
-      readFileSync(join(ctx.upstream, 'scripts/mcp_configure.ts'), 'utf8') +
+      join(ctx.upstream, 'scripts/lib/empty_config.ts'),
+      readFileSync(join(ctx.upstream, 'scripts/lib/empty_config.ts'), 'utf8') +
         '\n// target-only memory dependency revision\n',
     );
   }
@@ -433,7 +419,6 @@ function plan(
 ): updatePlan.PlanDocument {
   return updatePlan.plan(ctx.source, ctx.project, {
     target,
-    machine: machine(),
     ...options,
   });
 }
@@ -650,121 +635,6 @@ describe('UpdatePlanTests', () => {
 
   afterEach(() => {
     rmSync(ctx.tmp, { recursive: true, force: true });
-  });
-
-  test('reports missing Antigravity configuration without changing the upgrade', () => {
-    cpSync(
-      join(REPO, 'tests/fixtures/mcp-requirements/public-remote.json'),
-      join(ctx.project, '.agents/mcp-requirements.json'),
-    );
-    const before = fileTree(ctx.project);
-    const document = plan();
-    assert.equal(document.status, 'ready');
-    assert.match(document.notes.join('\n'), /mcp_config.json is absent/);
-    assert.deepEqual(fileTree(ctx.project), before);
-  });
-
-  test('unusual MCP requirements manifest is reported without hanging', () => {
-    if (process.platform === 'win32') return;
-    const cases = [
-      { kind: 'fifo', description: 'a named pipe' },
-      { kind: 'broken-link', description: 'a broken symbolic link' },
-      { kind: 'directory', description: 'a directory' },
-    ];
-    for (const testCase of cases) {
-      const manifest = join(ctx.project, '.agents/mcp-requirements.json');
-      try {
-        mkdirSync(dirname(manifest), { recursive: true });
-        if (testCase.kind === 'fifo') {
-          const fifo = spawnSync('mkfifo', [manifest], { encoding: 'utf8' });
-          assert.equal(fifo.status, 0, fifo.stderr);
-        } else if (testCase.kind === 'broken-link') {
-          symlinkSync('missing-target', manifest);
-        } else {
-          mkdirSync(manifest, { recursive: true });
-        }
-        const script =
-          `import * as updatePlan from './scripts/update_plan.ts';\n` +
-          `const home = ${JSON.stringify(machineHome())};\n` +
-          `const document = updatePlan.plan(\n` +
-          `  ${JSON.stringify(ctx.source)},\n` +
-          `  ${JSON.stringify(ctx.project)},\n` +
-          '  {\n' +
-          '    target: null,\n' +
-          '    machine: {\n' +
-          '      env: {\n' +
-          '        HOME: home,\n' +
-          `        XDG_CONFIG_HOME: ${JSON.stringify(machineXdg())},\n` +
-          `        PATH: ${JSON.stringify(machinePath())},\n` +
-          '      },\n' +
-          '      home,\n' +
-          "      platform: 'linux',\n" +
-          '    },\n' +
-          '  },\n' +
-          ');\n' +
-          `process.stdout.write(JSON.stringify({\n` +
-          `  notice: document.notes.find((note) =>\n` +
-          `    note.includes('.agents/mcp-requirements.json')\n` +
-          '  ) ?? null,\n' +
-          '}));\n';
-        const child = spawnSync(
-          process.execPath,
-          ['--input-type=module', '-e', script],
-          { cwd: REPO, encoding: 'utf8', timeout: 5000 },
-        );
-        assert.equal(child.error, undefined, `${testCase.kind} timed out`);
-        assert.equal(child.status, 0, child.stderr);
-        const outcome = JSON.parse(child.stdout) as { notice: string | null };
-        assert.ok(
-          outcome.notice?.includes(
-            `.agents/mcp-requirements.json is ${testCase.description}`,
-          ),
-          `${testCase.kind}: ${outcome.notice}`,
-        );
-        const stats = lstatSync(manifest);
-        if (testCase.kind === 'fifo') assert.ok(stats.isFIFO());
-        else if (testCase.kind === 'directory') assert.ok(stats.isDirectory());
-        else assert.ok(stats.isSymbolicLink());
-      } finally {
-        rmSync(manifest, { recursive: true, force: true });
-      }
-    }
-  });
-
-  test('requirements manifest symlink to a regular file still counts', () => {
-    const target = join(ctx.project, '.agents/requirements-target.json');
-    const manifest = join(ctx.project, '.agents/mcp-requirements.json');
-    cpSync(
-      join(REPO, 'tests/fixtures/mcp-requirements/public-remote.json'),
-      target,
-    );
-    symlinkSync('requirements-target.json', manifest);
-    const notice = antigravitySetupNotice(ctx.project);
-    assert.match(notice ?? '', /mcp_config\.json is absent/);
-    assert.ok(isSymlink(manifest));
-  });
-
-  test('mcp advisory failure stays inside the section and never blocks', () => {
-    const document = plan(null, {
-      machine: {
-        env: {
-          get CLAUDE_CONFIG_DIR(): string {
-            throw new Error('fixture exception must not leak');
-          },
-        },
-      },
-    });
-
-    assert.equal(document.status, 'ready');
-    assert.equal(document.mcp.state, 'incomplete');
-    assert.equal(document.mcp.finding_count, 1);
-    assert.equal(document.mcp.manifest.state, 'could-not-be-checked');
-    const output = `${updatePlan.renderText(document)}\n${JSON.stringify(document)}`;
-    assert.ok(!output.includes('fixture exception must not leak'));
-    assert.match(
-      updatePlan.renderText(document),
-      /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m,
-    );
   });
 
   test('test_routine_refresh_is_ready', () => {
@@ -1038,7 +908,6 @@ describe('UpdatePlanTests', () => {
     const local: string[][] = [];
     const document = updatePlan.plan(ctx.source, ctx.project, {
       target: ctx.target,
-      machine: machine(),
       runGitImpl: (root, args, extraEnv) => {
         if (extraEnv?.GIT_NO_LAZY_FETCH === '1') local.push(args);
         return updatePlan.runPlanGit(root, args, extraEnv);
@@ -1057,7 +926,6 @@ describe('UpdatePlanTests', () => {
       const calls: string[][] = [];
       updatePlan.plan(ctx.source, ctx.project, {
         target,
-        machine: machine(),
         runGitImpl: (root, args) => {
           calls.push(args);
           return updatePlan.runPlanGit(root, args);
@@ -1118,17 +986,13 @@ describe('UpdatePlanTests', () => {
 
   test('test_unregistered_or_missing_pin_stops_not_pinned', () => {
     // The upstream checkout is outside the consumer.
-    const outside = updatePlan.plan(ctx.upstream, ctx.project, {
-      machine: machine(),
-    });
+    const outside = updatePlan.plan(ctx.upstream, ctx.project);
     assert.equal(outside.status, 'stop');
     assert.deepEqual(stopCodes(outside), ['not-pinned']);
     // A copied library directory inside the consumer is not a pin.
     const copy = join(ctx.project, 'library-copy');
     cpSync(ctx.source, copy, { recursive: true });
-    const copied = updatePlan.plan(copy, ctx.project, {
-      machine: machine(),
-    });
+    const copied = updatePlan.plan(copy, ctx.project);
     assert.equal(copied.status, 'stop');
     assert.deepEqual(stopCodes(copied), ['not-pinned']);
   });
@@ -1342,7 +1206,6 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
-      machine: machine(),
       runGitImpl: () => {
         throw failure;
       },
@@ -1368,7 +1231,6 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
-      machine: machine(),
       runGitImpl: (root, args) => {
         if (
           args.length === 4 &&
@@ -4053,7 +3915,6 @@ describe('DispatcherTests', () => {
     );
     assert.equal(dirty.status, 3);
     assert.match(dirty.stdout, /stop \[dirty\]/);
-    assert.match(dirty.stdout, /^mcp findings: 0 to review, 0 unknown \(this machine only\)$/m);
     unlinkSync(join(ctx.source, 'dirty.txt'));
   });
 
@@ -4084,51 +3945,6 @@ describe('DispatcherTests', () => {
     assert.equal(document.git.branch.state, 'behind');
     assert.equal(document.git.branch.behind, 1);
     assert.equal(document.git.finding_count, 1);
-  });
-
-  test('test_pinned_dispatcher_reports_mcp_findings_without_changing_exit', () => {
-    buildFixture({ dispatcher: true });
-    enableMemory();
-    const endpoint = 'https://memory.example.test/mcp';
-    writeText(
-      join(ctx.project, '.mcp.json'),
-      JSON.stringify({
-        mcpServers: { basic_memory: { type: 'http', url: endpoint } },
-      }),
-    );
-    writeText(
-      join(machineHome(), '.claude/settings.json'),
-      JSON.stringify({ enabledMcpjsonServers: ['basic_memory'] }),
-    );
-    const run = (...flags: string[]) => {
-      const result = runDispatcher(
-        join(ctx.source, 'bin/agent-workflows.ts'),
-        ['update', 'plan', '--project', '.', ...flags],
-        ctx.project,
-      );
-      assert.equal(result.status, 0);
-      assert.equal(result.stderr, '');
-      assert.ok(!result.stdout.includes(endpoint));
-      return result.stdout;
-    };
-
-    const parsed = JSON.parse(run('--json')) as updatePlan.PlanDocument;
-    assert.equal(parsed.status, 'ready');
-    assert.equal(parsed.mcp.finding_count, 1);
-    assert.ok(parsed.mcp.manifest.notice?.includes('configure-mcp'));
-    assert.deepEqual(parsed.mcp.memory.harnesses, [
-      {
-        id: 'claude',
-        name: 'Claude Code',
-        status: 'registered',
-        reason: 'enabled entry `basic_memory` in project scope',
-      },
-    ]);
-
-    const text = run();
-    assert.match(text, /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m);
-    assert.match(text, /^MCP findings \(this machine only\):$/m);
-    assert.match(text, /Claude Code: registered/);
   });
 
   test('test_unrecorded_server_release_never_blocks_the_pin_plan', () => {
