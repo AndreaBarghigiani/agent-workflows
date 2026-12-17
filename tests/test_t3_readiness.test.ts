@@ -1421,6 +1421,35 @@ test('test_configure_writes_mjs_and_migrates_action', async (t) => {
   assert.equal(result.status, 0, result.stderr);
 });
 
+test('test_upgrade_preserves_stale_node_launcher_until_reviewed_refresh', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const launcher = join(f.root, BOOTSTRAP_MJS_NAME);
+  const template = join(f.library, 'scripts/t3_bootstrap.mjs');
+  // Model the previous template's rule with the trimmed manifest used by this pin.
+  const legacyLauncher = `import { readFileSync } from 'node:fs';
+const { memory } = JSON.parse(readFileSync('.agent-workflows-t3.json', 'utf8'));
+if (!Object.hasOwn(memory, 'routing_source')) {
+  throw new Error('memory must declare routing_source');
+}
+`;
+  writeText(launcher, legacyLauncher);
+  const old = spawnSync(process.execPath, [launcher], { cwd: f.root, encoding: 'utf8' });
+  assert.equal(old.status, 1);
+  assert.match(old.stderr, /memory must declare routing_source/);
+  const stale = runCli(['--project', f.root, '--check']);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /Generated root launcher is customized or stale/);
+  await rejectsRegex(() => readiness.configure(f.root), /review an explicit refresh/);
+  assert.equal(readFileSync(launcher, 'utf8'), legacyLauncher);
+
+  cpSync(template, launcher);
+  const check = runCli(['--project', f.root, '--check']);
+  assert.equal(check.status, 0, check.stderr);
+  const prepare = spawnSync(process.execPath, [launcher], { cwd: f.root, encoding: 'utf8' });
+  assert.equal(prepare.status, 0, prepare.stderr);
+});
+
 /**
  * The generated `.mjs` runs on Node: delegated bootstrap checks report
  * through `main`, like `node .agent-workflows-t3.mjs --check`.

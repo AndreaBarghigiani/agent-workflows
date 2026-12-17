@@ -291,9 +291,6 @@ function scan_capture_hooks(root: string): void {
     const path = join(root, name);
     const probe = probeRegularFile(path);
     if (probe.state === 'absent') continue;
-    if (probe.state === 'unusual' && probe.description === 'a broken symbolic link') {
-      continue;
-    }
     if (probe.state !== 'file') {
       const what = probe.state === 'unusual' ? probe.description : 'unreadable';
       throw new ValueError(
@@ -361,19 +358,11 @@ export function scan_leftovers(root: string): string[] {
   } catch {
     // An unreadable or invalid t3.json produces no warning.
   }
-  // Only the retired stack's own ownership record proves it wrote these.
-  if (exists(join(root, '.agents/memory/connections.json'))) {
-    const found = ['.mcp.json', '.codex/config.toml', 'opencode.json'].filter(
-      (name) => exists(join(root, name)),
+  if (exists(join(memory, 'connections.json'))) {
+    warnings.push(
+      'Review .mcp.json, .codex/config.toml and opencode.json for possible' +
+        ' legacy Basic Memory entries; see docs/memory/migration.md.',
     );
-    if (found.length) {
-      warnings.push(
-        'The retired connection stack generated Basic Memory entries in' +
-          ` ${found.join(', ')}. They are left in place: review and remove` +
-          ' them, then register Basic Memory in T3; see' +
-          ' docs/memory/migration.md.',
-      );
-    }
   }
   return warnings;
 }
@@ -467,6 +456,10 @@ export function setup_preflight(
   const repair = (routing: Routing | null) =>
     `\`${repair_command(source, root, 'setup_memory.py', repairOptions(claude_skills, routing))}\``;
   const needsFlags = check || requested === null;
+  const leftovers = scan_leftovers(root);
+  const migrationRefusal = (message: string): never => {
+    throw new ValueError([message, ...leftovers].join('\n'));
+  };
   if (found.state === 'customized') {
     throw new ValueError(
       `Existing memory policy block in ${path} ${marks} needs reviewed` +
@@ -474,14 +467,14 @@ export function setup_preflight(
     );
   }
   if (found.state === 'legacy_pointer' && needsFlags) {
-    throw new ValueError(
+    migrationRefusal(
       `The memory policy block in ${path} ${marks} is an outdated pointer` +
         ' to the removed .agents/memory/config.md. Repair from the consumer' +
         ` root with the reviewed vault scopes: ${repair(null)}.`,
     );
   }
   if (found.state === 'absent' && needsFlags) {
-    throw new ValueError(
+    migrationRefusal(
       `Missing memory routing block in ${path} ${marks}. Repair from the` +
         ` consumer root with the reviewed vault scopes: ${repair(null)}; do` +
         ' not invent routing (see docs/memory/configuration.md). Local' +
@@ -503,7 +496,6 @@ export function setup_preflight(
         : existing.slice(0, found.start) + block + existing.slice(found.end);
   }
   const names = [...DEFAULT_SKILLS];
-  const leftovers = scan_leftovers(root);
   memory_skill_destinations(source, root, library_has, names);
   prepare_install(source, root, names, {
     check,

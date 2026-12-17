@@ -1991,11 +1991,13 @@ describe('FollowUpTests', () => {
     assert.match(stop.message, /setup_memory --project \. --write-project <vault> \[--search-projects <a>,<b>\] \[--related-projects <x>,<y>\]/);
     assert.deepEqual(followUpKinds(document), []);
     enableMemory('legacy');
+    writeText(join(ctx.project, '.agents/memory/config.toml'), 'schema_version = 2\n');
     document = plan();
     stop = document.stops.find((entry) => entry.code === 'memory-review');
     assert.ok(stop, JSON.stringify(document.stops));
     assert.match(stop.message, /is an outdated pointer to the removed \.agents\/memory\/config\.md/);
     assert.match(stop.message, /--write-project <vault>/);
+    assert.match(stop.message, /Legacy memory routing files are left in place.*config\.toml.*docs\/memory\/migration\.md/);
     assert.deepEqual(followUpKinds(document), []);
     assert.ok(!stopCodes(document).includes('memory-routing-missing'));
   });
@@ -2555,6 +2557,23 @@ describe('FollowUpTests', () => {
     assert.ok(
       decision(document, '--memory').reason.includes('no choice is recorded'),
     );
+  });
+
+  test('test_t3_stale_launcher_requires_reviewed_refresh', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    writeT3Config({});
+    const launcher = join(ctx.project, '.agent-workflows-t3.mjs');
+    const template = join(ctx.source, 'scripts/t3_bootstrap.mjs');
+    writeText(launcher, '// previous generated launcher\n');
+    const document = plan();
+    assert.ok(document.notes.some((note) =>
+      note.startsWith('Review .agent-workflows-t3.mjs') &&
+      note.includes('docs/memory/migration.md'),
+    ), document.notes.join('\n'));
+    assert.equal(readFileSync(launcher, 'utf8'), '// previous generated launcher\n');
+    writeText(launcher, readFileSync(template, 'utf8'));
+    assert.ok(!plan().notes.some((note) => note.startsWith('Review .agent-workflows-t3.mjs')));
   });
 
   test('test_t3_cutover_migration_commands', () => {

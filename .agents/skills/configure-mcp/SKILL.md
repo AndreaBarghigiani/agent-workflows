@@ -8,7 +8,9 @@ description: Declare the MCP services a project's workflows need in the tracked 
 `.agents/mcp-requirements.json` is the tracked, portable declaration of the
 MCP services a project needs. T3 Code owns registration and authentication:
 it gives its agents the servers registered there, in every worktree. This
-skill runs no toolkit command that parses or writes client configuration, and no toolkit code touches client files. Basic Memory is registered here like any other service; `setup-basic-memory` owns its routing block in `AGENTS.md` and the skill and release checks.
+skill runs no toolkit command that parses or writes client configuration, and uses T3 or the client CLI to manage registrations. Basic Memory follows this
+flow. `setup-basic-memory` manages its `AGENTS.md` routing block, checks skill
+and release compatibility, and inspects existing client files for legacy hooks.
 
 Read the consumer's `AGENTS.md` and the declaration first. The contract is
 in [MCP service requirements](../../../docs/mcp-requirements.md). An absent

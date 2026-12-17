@@ -10,7 +10,7 @@ Existing consumers do not update themselves, and their shared notes are preserve
 
 A consumer that still carries the earlier `.agents/memory/` routing, its
 generated connection entries or `memory.routing_source` aligns with the tracked
-`AGENTS.md` model in six steps. Nothing is copied into worktrees afterwards: the
+`AGENTS.md` model in seven steps. Nothing is copied into worktrees afterwards: the
 routing travels with the repository.
 
 1. From the consumer root with the new pin, copy the three scopes out of the old
@@ -29,16 +29,32 @@ routing travels with the repository.
    `/.codex/config.toml`, `/opencode.json` and `/.agents/memory/connections.json`
    lines in `.gitignore` when nothing else needs them.
 3. Drop `memory.routing_source` from `.agent-workflows-t3.json` (leave
-   `"memory": {}`). The legacy `enabled` and `routing_source` keys are still
-   accepted and ignored, and `t3_readiness --check` reports a leftover
-   `routing_source`.
-4. Remove `setup_memory_connections` from the `t3.json` worktree setup command;
-   the action fails with an unknown command otherwise. `setup_memory` warns when
-   it still finds it.
-5. Register Basic Memory in T3 (project scope) with the
+   `"memory": {}`). Remove the legacy `enabled` key too if present. The
+   planner and readiness checks flag an old routing source.
+4. Remove `setup_memory_connections` from the `t3.json` worktree setup command.
+5. For T3-enabled consumers, refresh the tracked Node launcher in the same
+   change as the manifest. Review the diff against the new pin's template:
+
+   ```bash
+   git diff --no-index -- .agent-workflows-t3.mjs .agent-workflows/scripts/t3_bootstrap.mjs
+   ```
+
+   If the launcher is the old generated copy, replace it with the pinned
+   template:
+
+   ```bash
+   cp .agent-workflows/scripts/t3_bootstrap.mjs .agent-workflows-t3.mjs
+   ```
+
+   Review any customizations before replacing the launcher. If the launcher is
+   missing, use `t3_readiness --project . --configure-action` after committing
+   the pin. Commit the reviewed launcher, manifest and action changes together.
+   The old launcher requires `routing_source`; `--configure-action` preserves
+   existing launchers whose contents differ from the template.
+6. Register Basic Memory in T3 (project scope) with the
    [`configure-mcp`](../../.agents/skills/configure-mcp/SKILL.md) flow; outside T3
    use the client's own CLI.
-6. Run `setup_memory --check`, then `install --check` and `t3_readiness --check`;
+7. Run `setup_memory --check`, then `install --check` and `t3_readiness --check`;
    all three pass:
 
    ```bash

@@ -27,6 +27,7 @@ import type { GitResult } from './lib/git.ts';
 import { pyJsonLoads } from './lib/pyloads.ts';
 import { pyRepr } from './lib/pyrepr.ts';
 import { readText } from './lib/pyio.ts';
+import { probeRegularFile } from './lib/regular_file.ts';
 import {
   CAPABILITIES_FILE,
   CLAUDE_SKILLS,
@@ -2318,6 +2319,23 @@ function phaseT3(state: PlanState): void {
   const library = state.library;
   if (!state.t3Enabled) return;
   const newTree = state.newPin ?? library.index_pin;
+  const launcher = join(resolvedProject, T3_BOOTSTRAP_MJS);
+  if (newTree !== null && probeRegularFile(launcher).state === 'file') {
+    const template = run(resolvedSource, ['show', `${newTree}:scripts/t3_bootstrap.mjs`]);
+    let current: string | null = null;
+    try {
+      current = readText(launcher);
+    } catch {
+      // Readiness reports the unreadable launcher. The plan remains read-only.
+    }
+    if (template.status === 0 && current !== template.stdout) {
+      state.notes.push(
+        `Review ${T3_BOOTSTRAP_MJS} against the destination's scripts/t3_bootstrap.mjs.` +
+          ' After the pin is committed, refresh the tracked launcher as described' +
+          ' in docs/memory/migration.md before running the T3 action.',
+      );
+    }
+  }
   const oldHas =
     state.oldPin === null
       ? false

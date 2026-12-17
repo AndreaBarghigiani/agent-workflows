@@ -111,10 +111,11 @@ Memory through the [`configure-mcp`](../../.agents/skills/configure-mcp/SKILL.md
 flow. A local artifact failure is not evidence about Basic Memory connectivity.
 
 Setup also reports, as warnings and never as failures, legacy files an earlier
-version generated (`.agents/memory/`, `.agents/memory-routing.md`, the client
-entries an ownership record lists) and the old `t3.json` worktree command. It
-never reads, edits or deletes them; remove them after review as the
-[migration guide](migration.md) describes.
+version generated (`.agents/memory/` and `.agents/memory-routing.md`) and the
+old `t3.json` worktree command. If the old connection record is present, setup
+points out the client files to review for possible legacy Basic Memory entries.
+Follow the [migration guide](migration.md) to review and remove retired files
+and entries.
 
 ## Server release
 

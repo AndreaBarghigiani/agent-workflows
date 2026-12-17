@@ -44,10 +44,10 @@ preparation — an unknown choice cannot derive the expected toolkit. A legacy
 flag that disagrees with the recorded choice is refused. Omit local skill
 overrides from consideration; the derived toolkit reports them instead of
 overwriting them. Existing regular profile overrides are permitted and
-preserved. The `memory` object is empty: the legacy `enabled` and
-`routing_source` keys are still accepted and ignored, any other key is refused,
-and `--check` reports a leftover `memory.routing_source` so you can remove it
-(see [the memory migration guide](memory/migration.md)). Match the derived reference-only expectations to the pinned
+preserved. Use an empty `memory` object. `--check` reports a leftover
+`memory.routing_source` so you can remove it and refresh the root launcher
+(see [the memory migration guide](memory/migration.md)). Match the derived
+reference-only expectations to the pinned
 skill's frontmatter and the exact installer-owned pointer in `AGENTS.md`.
 The `library` path is relative to this checkout, supports nondefault locations,
 and must identify its committed submodule gitlink. The index and initialized

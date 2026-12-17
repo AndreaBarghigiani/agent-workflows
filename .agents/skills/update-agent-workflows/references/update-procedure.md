@@ -168,15 +168,15 @@ Follow-up results that still need the owner:
   an outdated pointer or a customized block is a `memory-review` stop carrying
   the helper's own message and repair command (`--write-project <vault>` and
   the optional scope flags); never invent a vault name. Legacy files from the
-  earlier model (`.agents/memory/`, `.agents/memory-routing.md`, entries an
-  ownership record lists, a `memory.routing_source` key in
-  `.agent-workflows-t3.json`, a `setup_memory_connections` worktree command)
-  appear among the plan's notes: report them, never read, edit or delete them,
-  and point the owner at `docs/memory/migration.md`.
+  earlier model (`.agents/memory/`, `.agents/memory-routing.md`, a
+  `memory.routing_source` key in `.agent-workflows-t3.json`, a
+  `setup_memory_connections` worktree command) appear in the plan's notes or
+  repair diagnostic. Point the owner at `docs/memory/migration.md` to review
+  leftovers, check for possible legacy client entries and refresh a stale T3
+  launcher alongside the manifest.
 - The update no longer records or replays Claude's auto-memory opt-out; the
   owner sets `autoMemoryEnabled: false` in the Claude settings (see
-  `docs/claude.md`). No toolkit command touches client MCP files; Basic Memory
-  is registered through `configure-mcp`.
+  `docs/claude.md`). Register Basic Memory through `configure-mcp`.
 - `setup_memory --check` findings are for owner reconciliation, not silent
   repair. The update never creates, edits or reads credential values, and no
   live MCP probe is part of these commands.

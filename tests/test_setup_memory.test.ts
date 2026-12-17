@@ -629,6 +629,15 @@ function warnings(out: Record<string, unknown>): string[] {
   return (out.warnings as string[] | undefined) ?? [];
 }
 
+test('test_leftovers_are_reported_while_routing_is_missing', withConsumer((c) => {
+  const legacy = join(c.root, '.agents/memory/config.toml');
+  writeText(legacy, 'schema_version = 2\n');
+  const message = c.refused('--check');
+  assert.match(message, /Missing memory routing block/);
+  assert.match(message, /Legacy memory routing files are left in place.*config\.toml.*docs\/memory\/migration\.md/);
+  assert.equal(readText(legacy), 'schema_version = 2\n');
+}));
+
 test('test_leftover_memory_directory_is_reported_not_touched', withConsumer((c) => {
   writeText(join(c.root, '.agents/memory/config.toml'), 'schema_version = 2\n');
   writeText(join(c.root, '.agents/memory/config.md'), 'generated\n');
@@ -639,12 +648,12 @@ test('test_leftover_memory_directory_is_reported_not_touched', withConsumer((c) 
     'Legacy memory routing files are left in place and no longer read:' +
     ' .agents/memory/config.md, .agents/memory/config.toml, .agents/memory/connections.json.' +
     ' Remove them after review; see docs/memory/migration.md.';
-  assert.deepEqual(warnings(out), [expected]);
+  assert.equal(warnings(out)[0], expected);
   const after = snapshot(c.root);
   for (const [name, bytes] of before) {
     if (name !== 'AGENTS.md') assert.equal(after.get(name), bytes, name);
   }
-  assert.deepEqual(warnings(c.ok('--check')), [expected]);
+  assert.equal(warnings(c.ok('--check'))[0], expected);
   // A plain file where the directory was is listed by its own path.
   rmSync(join(c.root, '.agents/memory'), { recursive: true });
   writeText(join(c.root, '.agents/memory'), 'x');
@@ -688,14 +697,14 @@ test('test_t3_json_script_running_the_removed_command_is_reported', withConsumer
   assert.match(warnings(c.ok('--check'))[0], /t3\.json script "abc" still runs/);
 }));
 
-test('test_ownership_record_proves_generated_client_entries', withConsumer((c) => {
+test('test_ownership_record_prompts_review_of_possible_legacy_client_entries', withConsumer((c) => {
   writeText(join(c.root, '.agents/memory/connections.json'), '{"server": "basic_memory", "entries": {}}\n');
   writeText(join(c.root, '.mcp.json'), '{"mcpServers": {}}\n');
   writeText(join(c.root, 'opencode.json'), '{}\n');
   const before = snapshot(c.root);
   const out = c.ok(...FLAGS);
   assert.equal(warnings(out).length, 2);
-  assert.ok(warnings(out)[1].startsWith('The retired connection stack generated Basic Memory entries in .mcp.json, opencode.json. They are left in place: review and remove them, then register Basic Memory in T3; see docs/memory/migration.md'));
+  assert.match(warnings(out)[1], /possible legacy Basic Memory entries; see docs\/memory\/migration\.md/);
   for (const [name, bytes] of before) {
     if (name !== 'AGENTS.md') assert.equal(snapshot(c.root).get(name), bytes, name);
   }
@@ -743,10 +752,12 @@ test('test_directory_or_special_file_at_a_client_file_is_named', withConsumer((c
   assert.ok(message.startsWith('.claude/settings.json is a directory; the legacy capture-hook check cannot read it.'), message);
 }));
 
-test('test_dangling_link_at_a_client_file_is_nothing_to_read', withConsumer((c) => {
+test('test_dangling_link_at_a_client_file_is_named_and_preserved', withConsumer((c) => {
   mkdirSync(join(c.root, '.claude'), { recursive: true });
   symlinkSync('nowhere.json', join(c.root, '.claude/settings.json'));
-  c.ok(...FLAGS);
+  for (const flags of [FLAGS, ['--check']]) {
+    assert.match(c.refused(...flags), /\.claude\/settings\.json is a broken symbolic link/);
+  }
   assert.ok(lstatSync(join(c.root, '.claude/settings.json')).isSymbolicLink());
 }));
 
