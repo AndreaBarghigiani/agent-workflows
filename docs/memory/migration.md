@@ -1,10 +1,14 @@
 # Migrate from custom checkpoints to native Basic Memory
 
-This revision removes `scripts/memory.py`, `memory_mcp.py` and
-`memory_lifecycle.py`, their runtime tests, and the custom capture/replay workflow.
-The `workflow-memory` skill is also removed; routing lives in a managed block of the
-consumer's tracked `AGENTS.md`. Basic Memory's own skills are [installed from upstream](upstream-skills.md) by each project.
-Existing consumers do not update themselves, and their shared notes are preserved.
+This guide covers migrating a consumer from `.agents/memory/` routing and
+generated connection entries to tracked `AGENTS.md` routing and T3-first
+[`configure-mcp`](../../.agents/skills/configure-mcp/SKILL.md) registration
+(with vendor-native client CLIs outside T3). Basic Memory's own skills are
+[installed from upstream](upstream-skills.md) by each project. Existing
+consumers do not update themselves, and their shared notes are preserved.
+Consumers upgrading from an older `--skills`-based install or the retired
+`workflow-memory` / `memory_lifecycle.py` custom-checkpoint stack can follow
+the dedicated sections below.
 
 ## Align an existing consumer (about two minutes)
 
@@ -23,7 +27,8 @@ routing travels with the repository.
    node .agent-workflows/bin/agent-workflows.ts install --project . --memory enabled
    ```
 
-   Add `--claude-skills` if the consumer uses it. There is no memory setup
+   Add `--claude-skills` if the consumer uses it, and `--codex-agents` if the
+   consumer installs Codex agent profiles. There is no memory setup
    command; the owner reviews and commits the `AGENTS.md` change. An existing
    block already in the shipped format needs no edit, and a customized one is
    preserved.

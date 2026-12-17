@@ -35,11 +35,11 @@ redacted, and write it after they agree:
 Never write a secret value, a private endpoint or a machine path into it.
 
 Validate from the consumer root. Silence and exit 0 mean the manifest is
-valid; otherwise it exits non-zero and names the problem without printing a
+valid; otherwise it exits non-zero and lists the problems without printing a
 rejected URL, credential reference or machine-local pointer:
 
 ```bash
-node --input-type=module -e "import { load } from './.agent-workflows/scripts/mcp_requirements.ts'; load('.agents/mcp-requirements.json')"
+node --input-type=module -e "import { load } from './.agent-workflows/scripts/mcp_requirements.ts'; try { load('.agents/mcp-requirements.json') } catch (e) { console.error(e.message); process.exit(1) }"
 ```
 
 For another submodule path, replace `.agent-workflows` as described in
@@ -63,7 +63,7 @@ Use this whenever the T3 tools are available.
 
    | Service | Required | Proposed action | Scope |
    | --- | --- | --- | --- |
-   | `<id>` | required / optional | add / update `<name>` | project |
+   | `<id>` | required / optional | add / update `<name>` | project / all projects |
 
    Get the owner's explicit confirmation before any write. Ask for anything
    the manifest only names, such as the endpoint behind a
@@ -72,7 +72,10 @@ Use this whenever the T3 tools are available.
    Without `projectId` the change applies environment-wide, to every project:
    this is the all-projects scope that T3's OAuth gateway uses. Use it only
    after explicit owner confirmation, and warn first that it affects all
-   projects in the environment.
+   projects in the environment. On T3 `0.1.16` an OAuth server offers no
+   sign-in at project scope, so propose all-projects scope for it from the
+   start, with that confirmation and warning; see the
+   [observed scope behavior](../../../docs/mcp-requirements.md#use-with-configure-mcp).
 5. **Apply** the approved changes with `t3_mcp_server_update`, one server at
    a time, then re-read to confirm each. A remote server takes `url` (plus
    `headers` or `oauth`); a stdio server takes `command` (plus `args` and

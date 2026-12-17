@@ -36,6 +36,11 @@ numbering restarts here.
 
 - `update plan` no longer blocks on a named pipe, or touches an unusual file, at the client files its legacy-hook note still reads (`.codex/hooks.json`, `.codex/config.toml`, `.claude/settings.json` and `.claude/settings.local.json`); it names what is at the path in a note and writes nothing. The scan for a removed memory command skips non-regular `t3.json` files. See [issue #81](https://github.com/AndreaBarghigiani/agent-workflows/issues/81) and [issue #105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105).
 - The `.agents/mcp-requirements.json` validator no longer echoes a rejected URL, credential reference or machine-local pointer in its diagnostics, and refuses to read a file that is not a regular file instead of blocking on a named pipe. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+- The documented manifest validation command in `configure-mcp` and `docs/mcp-requirements.md` prints only the validator's message on failure; before, an uncaught stack trace exposed the library's absolute path. See [issue #106](https://github.com/AndreaBarghigiani/agent-workflows/issues/106).
+
+### Verified
+
+- Owner-supervised live pilot on T3 Code `0.1.16` (pinned to `milestone/5-v0.6.0`) confirmed consumer migration via the seven-step checklist (`update plan`, `install --check`, `t3_readiness --check`, and the refreshed T3 launcher check all passed), fresh T3 worktree Basic Memory reads from tracked `AGENTS.md` routing via a T3 project-scoped registration across Claude Code `2.1.351` and Antigravity `1.5.32` with no generated client files and zero duplicate tools, consented read-only OAuth MCP calls in fresh worktrees across both harnesses using T3 all-projects scope (required on T3 `0.1.16` to surface Settings and inline chat sign-in, while non-OAuth project-scoped servers worked despite being hidden in Settings), and standalone manifest validation plus project-scoped `claude mcp add` fallback outside T3. See [issue #106](https://github.com/AndreaBarghigiani/agent-workflows/issues/106).
 
 ## [0.5.0] - 2026-12-15
 

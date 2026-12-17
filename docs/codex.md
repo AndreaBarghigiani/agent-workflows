@@ -67,7 +67,8 @@ live-tested. See the shared
   effective value. **`codex mcp add` overwrites an existing entry with that name
   without warning.** Stop and report the conflict before changing the entry.
 - **Missing, with authorization:** the endpoint is the reviewed HTTP URL. Add it
-  with the server name recorded in local routing:
+  with the owner-chosen or existing server name (for example `basic_memory`;
+  `AGENTS.md` routing does not store a server name):
 
   ```bash
   codex mcp add <server-name> --url <reviewed-endpoint>
