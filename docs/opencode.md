@@ -12,7 +12,7 @@ If an expected MCP tool is missing, use the shared [missing-tool checklist](../.
 ## Register the connection
 
 Follow the shared [client connection reference](../.agents/skills/setup-basic-memory/references/client-connection.md)
-for the inspect, reuse, conflict and reporting rules. Read `.agents/memory/config.toml`
+for the inspect, reuse, conflict and reporting rules. Read the managed memory block in `AGENTS.md`
 and confirm the already agreed server name, project scopes, service endpoint and
 authentication mode. Use the consumer's deployment documentation for the endpoint.
 A mounted NAS share does not prove that the MCP endpoint is reachable.
@@ -93,26 +93,8 @@ non-OAuth endpoint or change the shared service's authentication policy. The
 scripts do not edit OpenCode config, install Basic Memory locally, deploy a server
 or install hooks.
 
-For an opted-in consumer (routing `[connection] clients` includes `opencode`),
-the helpers instead generate a git-ignored root `opencode.json` carrying
-`mcp.servers.<name>` in the v2 shape — `"type": "remote"`, the profile
-endpoint, `"oauth": false` (the header-only path recorded in the reviewed
-opt-in), and a `Bearer {env:VAR}` header when the profile names a variable.
-The merge preserves unrelated file content; a legacy `mcp.<name>` entry, a
-conflicting same-name entry and a tracked file are refused. Shadowing
-detection inspects these accessible layers: the global file,
-`OPENCODE_CONFIG`, ancestor `opencode.json`/`opencode.jsonc` files (lower
-precedence — a same-name entry there is a duplicate warning), all discovered
-`.opencode/` directory configs, the checkout's `opencode.jsonc`,
-`OPENCODE_CONFIG_CONTENT`, `/etc/opencode/*.json(c)`
-(higher precedence — a same-name entry there shadows the generated entry and
-fails). Configs are parsed as JSONC; a layer that cannot be parsed safely is
-reported as an explicit "unverified" diagnostic rather than silently
-skipped. See
-[project-scope client connections](memory/connections.md).
-
 OpenCode project configuration can live in `opencode.json`, `opencode.jsonc`,
-`.opencode/opencode.json` or `.opencode/opencode.jsonc`. The helper reads
+`.opencode/opencode.json` or `.opencode/opencode.jsonc`. When inspecting, treat
 `.opencode/` configs as higher layers than the direct files, and
 `opencode.json` as the lowest; this project-file order is not confirmed
 against a live OpenCode client. In a T3 session, MCP servers come from the T3
@@ -162,7 +144,7 @@ memory tool to suppress prompts.
 
 ## Use the configured project without repeated selection
 
-Read `.agents/memory/config.md` before memory work. Pass the configured write
+Read the managed memory block in `AGENTS.md` before memory work. Pass the configured write
 project explicitly on scoped write tools and use the configured default read
 projects in order; related reads require the configured task-specific reason.
 Do not ask the user to choose an already configured project again, and do not

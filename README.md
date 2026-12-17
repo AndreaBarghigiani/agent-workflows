@@ -41,11 +41,11 @@ to pin exact SHAs. See the [release versioning policy](docs/skill-distribution.m
 | Skills | Instructions an agent loads for a specific task. | This repository's `.agents/skills`. |
 | Development workflow | The sequence from issue definition through delivery, review and post-merge reconciliation. | The skills plus your project's rules. |
 | Workspaces | Fresh-checkout setup only; the harness owns workspace binding and lifecycle. | [`docs/worktrees.md`](docs/worktrees.md) |
-| Memory routing | Select project scope and retain development context. | The consumer's `.agents/memory/config.md`. |
+| Memory routing | Select project scope and retain development context. | The managed memory block in the consumer's tracked `AGENTS.md`. |
 | Capture and resume | Structure notes, save thread context and retrieve it later. | Basic Memory's own skills, installed by the project at its server's release. |
 | MCP tools | Operations such as searching, reading and writing notes. | The connected Basic Memory service. |
 
-A skill teaches the agent when and how to use a capability. An MCP tool performs an operation. Installing skills does not configure a client's MCP connection.
+A skill teaches the agent when and how to use a capability. An MCP tool performs an operation. Installing skills does not configure a client's MCP connection; register Basic Memory through the `configure-mcp` flow.
 
 ## Skills
 
@@ -162,7 +162,7 @@ Inspect a consumer and install selected shared capabilities, apply shared polici
 
 ### `setup-basic-memory`
 
-Configure or verify local Basic Memory routing after workflow installation, or invoke it later for an existing consumer. It reports local installation separately from MCP and schema readiness, respects existing routing and client settings, and requires existing write authorization before schema creation.
+Write or verify the Basic Memory routing block in `AGENTS.md` after workflow installation, or invoke it later for an existing consumer. It reports local installation separately from MCP and schema readiness, respects existing routing and client settings, and requires existing write authorization before schema creation.
 
 **Example request:**
 > “Use setup-basic-memory to configure this existing consumer from our reviewed routing choices and check which schemas are available.”
@@ -171,7 +171,7 @@ Configure or verify local Basic Memory routing after workflow installation, or i
 
 ### `configure-mcp`
 
-Declare the MCP services a project's workflows need in `.agents/mcp-requirements.json` and align them with T3 Code registrations. The skill reads the declaration and T3's registrations, presents a redacted summary of what is missing or changed, and writes through T3's own tools only after explicit owner confirmation: project scope by default, the all-projects scope only with a warning. Outside T3 it follows the client's own CLI. The skill runs no toolkit script that writes or parses client configuration — Basic Memory's own connection setup still does — and it reports registered, signed in and verified separately. Unlike `setup-basic-memory`, which drives Basic Memory's profile-driven routing flow, `configure-mcp` covers the general service set declared by the [MCP requirements manifest](docs/mcp-requirements.md).
+Declare the MCP services a project's workflows need in `.agents/mcp-requirements.json` and align them with T3 Code registrations. The skill reads the declaration and T3's registrations, presents a redacted summary of what is missing or changed, and writes through T3's own tools only after explicit owner confirmation: project scope by default, the all-projects scope only with a warning. Outside T3 it follows the client's own CLI. No toolkit script writes or parses client configuration, and registered, signed in and verified are reported separately. `configure-mcp` registers every service declared by the [MCP requirements manifest](docs/mcp-requirements.md), Basic Memory included; `setup-basic-memory` owns the routing block and the skill and release checks.
 
 **Example request:**
 > “Check this project's MCP requirements and register what is missing in T3 Code.”
@@ -250,7 +250,7 @@ The harness owns workspace binding and worktree paths, creation, relocation and
 cleanup. Agents follow the active checkout and preserve existing work. See the
 [fresh checkout guidance](docs/worktrees.md) for the separate readiness steps:
 initialize the consumer's pinned submodules, install its derived toolkit and
-profiles, then configure optional local routing if enabled.
+profiles, then configure the memory routing block if enabled.
 
 An update removes only the exact recognized legacy worktree policy block from
 the consumer's `AGENTS.md`. Custom, malformed or duplicate blocks require a
@@ -315,40 +315,30 @@ keeps its state. See the
 Claude Code reads project skills only from `.claude/skills`. Add `--claude-skills` to mirror the same toolkit there (opt-in, idempotent). For instruction loading and the upgrade path for existing consumers, see [Claude Code setup](docs/claude.md).
 
 OpenCode discovers the same `.agents/skills` installation. Add `--codex-agents` if you want the Codex profiles. See [OpenCode setup](docs/opencode.md) for
-native MCP registration, session reload, discovery checks and project routing.
+native MCP registration, session reload and discovery checks.
 Codex MCP setup is in [Codex setup](docs/codex.md). Devin runs through T3 Code's ACP integration; see [Devin setup](docs/devin.md). Grok delegates run through T3's provider integration; see [Grok setup](docs/grok.md). Antigravity Gemini delegates run through T3's Antigravity ACP integration; see [Antigravity setup](docs/antigravity.md). The Codex, Claude Code, OpenCode, Devin, Grok and Antigravity guides follow the
 shared [connection reference](.agents/skills/setup-basic-memory/references/client-connection.md).
 
 ### 2. Optionally configure native memory
 
-Review the project identity, scopes and client server name in a [v2 example](docs/memory/examples), then run:
+Review the project identity and scopes against the [example block](docs/memory/examples/consumer-AGENTS.md.example), then run:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts setup_memory --project . \
-  --portable <reviewed-config.toml>
+  --write-project <write> --search-projects <a>,<b> --related-projects <x>,<y>
 node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check
 ```
 
-Run this only when Basic Memory is selected or added later. Setup links `setup-basic-memory`; install Basic Memory's own skills separately, [pinned to the server's release](docs/memory/upstream-skills.md). Inspect and read back the `Decision` and `Pattern` schema notes when MCP is available. Creating a missing schema is a remote write and requires existing explicit write authorization for that Basic Memory project; routing alone does not authorize it. If MCP or write authorization is unavailable, report memory readiness as incomplete while retaining the valid workflow installation. The `setup_memory.ts` script writes local routing and instructions under `.agents/memory/` and adds a reference in `AGENTS.md`. It does not install worktree lifecycle policy or access Basic Memory. Omit `--portable` once configuration exists. Customized instructions or differing routing require a reviewed edit.
+Run this only when Basic Memory is selected or added later. Setup links `setup-basic-memory`; install Basic Memory's own skills separately, [pinned to the server's release](docs/memory/upstream-skills.md). Inspect and read back the `Decision` and `Pattern` schema notes when MCP is available. Creating a missing schema is a remote write and requires existing explicit write authorization for that Basic Memory project; routing alone does not authorize it. If MCP or write authorization is unavailable, report memory readiness as incomplete while retaining the valid workflow installation. The `setup_memory.ts` script writes a managed memory block into the tracked `AGENTS.md`; that block is the single routing source, travels with the repository and is never copied into a worktree. It generates no routing file, does not install worktree lifecycle policy and does not access Basic Memory. `--search-projects` and `--related-projects` default to the write scope alone and to none. Customized blocks or differing routing require a reviewed edit. The block commits the vault names: in a public repository, decline the capability instead.
 
-Generated instructions tell agents to use the configured project scopes without
-asking for project selection again. Updating from the previous unmodified v2
-instructions adds this guidance on the next setup run; `--check` identifies the
-stale file and never edits anything. Customized instructions stay protected.
-Check failures in both helpers name the missing, stale, customized or
-conflicting artifact and either print a deterministic repair command or
-identify the reviewed input still needed; a local check failure is not evidence
-about memory connectivity.
+The block tells agents to use the configured project scopes without asking for
+project selection again. `--check` identifies a missing, outdated, customized
+or differing block and never edits anything. Check failures in both helpers
+name the missing, stale, customized or conflicting artifact and either print a
+deterministic repair command or identify the reviewed input still needed; a
+local check failure is not evidence about memory connectivity.
 
-Local setup files stay uncommitted until the user stages them. Authorized schema setup does not overwrite existing project schemas. `--share-config` skips adding the memory-directory ignore but never removes existing ignore rules or stages files. Setup preserves existing issue skills and connects clients only through the explicitly enabled project-connection option. It never authenticates, deploys a server or installs hooks.
-
-Optionally, a reviewed `[connection] clients = [...]` routing table makes
-setup render git-ignored project-scope connection files (`.mcp.json`,
-`.codex/config.toml`, `opencode.json`) from a machine-local profile holding
-the endpoint and a credential env-var name — never a value — so memory works
-in every checkout and worktree without editing home-folder client config.
-`setup_memory_connections.ts` regenerates them per checkout and composes into
-the T3 worktree setup action. See [project-scope client connections](docs/memory/connections.md).
+Setup changes stay uncommitted until the user stages them. Authorized schema setup does not overwrite existing project schemas. Setup preserves existing issue skills and never edits a client's configuration: register Basic Memory's MCP server through [`configure-mcp`](.agents/skills/configure-mcp/SKILL.md) (T3 Code's own registration tools in T3, the client's own CLI elsewhere). It never authenticates, deploys a server or installs hooks.
 
 ### T3 Code worktree setup
 
@@ -448,10 +438,10 @@ memory choice changes, record it explicitly with `--memory enabled|declined`.
 Memory-enabled consumers can use
 `setup_memory.ts` only when the consumer root has its own `.agent-workflows`
 submodule and a recorded `enabled` choice; run its
-`--check` after refresh. No memory config means initial setup is needed, not a failed Git
-update. Each worktree has its own configuration and skill links. On another
-machine, pull the consumer repository's pinned submodule update, initialize it,
-configure local routing and connect the client to the same Basic Memory
+`--check` after refresh. No memory block means initial setup is needed, not a failed Git
+update. Each worktree has its own skill links; the routing travels in the tracked
+`AGENTS.md`. On another machine, pull the consumer repository's pinned submodule
+update, initialize it and connect the client to the same Basic Memory
 service. Routine updates do not create or change schema notes. Avoid automatic
 `--remote` updates.
 
@@ -463,13 +453,8 @@ service. Routine updates do not create or change schema notes. Avoid automatic
 | `.agents/delivery-profiles.json` | Optional consumer-owned delivery model profiles; created empty only on explicit opt-in. | User chooses what to track or ignore; preserved byte-for-byte by install and update. |
 | `.agents/mcp-requirements.json` | Optional consumer-owned [MCP service requirements](docs/mcp-requirements.md); written by hand, or by an agent after owner review; install and update never create or populate it. | User chooses what to track or ignore; preserved byte-for-byte by install and update. |
 | `.agents/skills/`, `.codex/agents/` | Selected links and optional profiles. | User chooses what to track or ignore; preserve overrides. |
-| `.agents/memory/config.toml` | Project routing and native client server name. | Ignored by default; user may choose to share. |
-| `.agents/memory/config.md` | Local memory instructions. | Same memory-directory choice. |
-| `AGENTS.md` | Consumer rules, collaboration guidance and optional memory reference. | Tracked edits stay visible to Git. |
-| Generated memory connection entries | Opted-in Claude, Codex and OpenCode project connections. | Ignored; generated from the machine profile, preserving unrelated settings. |
-| `.agents/memory/connections.json` | Ownership of helper-written entries. | Ignored; helper-managed, never evidence of permission for remote writes. |
-| Machine connection profile | Endpoint and authentication variable name. | Owner-managed outside the checkout; never committed. |
-| Client MCP settings | Connection and authentication. | Managed locally by the client; without the project-connection opt-in, the install and memory helpers never edit them. `setup-basic-memory` changes one only with explicit authorization. |
+| `AGENTS.md` | Consumer rules, collaboration guidance and the managed memory block (routing and policy). | Tracked edits stay visible to Git. |
+| Client MCP settings | Connection and authentication. | Managed locally by the client or by T3 Code; no toolkit command edits them. Register Basic Memory through `configure-mcp`. |
 
 `submodule.recurse=true` is clone state in the shared `.git/config`. It is not
 staged, committed or written to `.gitmodules`; another clone stays unset until

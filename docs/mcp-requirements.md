@@ -153,9 +153,11 @@ A Basic Memory requirement references the existing contract rather than
 copying it: guidance names
 [`client-connection.md`](../.agents/skills/setup-basic-memory/references/client-connection.md)
 and the `connection` uses `local_config_ref` to point at the machine-local
-profile that already holds the endpoint and bearer-token env-var name (see
-[project-scope client connections](memory/connections.md)). The profile is
-not copied into the manifest and no universal connection store is created.
+setting that holds the endpoint and bearer-token env-var name. Basic Memory is
+registered through the same T3-first
+[`configure-mcp`](../.agents/skills/configure-mcp/SKILL.md) flow as every other
+service. The reference is not copied into the manifest and no universal
+connection store is created.
 General services follow the same reference-only pattern through their own
 consumer documentation, per the
 [integration reference guide](integrations.md).

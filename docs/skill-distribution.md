@@ -39,7 +39,8 @@ When memory is declined, that skill is excluded from the installed set and from
 reference-only pointers, and the consumer receives no memory routing,
 configuration, managed memory instructions, or memory-specific guidance; it
 requires no MCP access. When memory is enabled, `setup_memory.ts` installs
-`setup-basic-memory` and the routing artifacts. Missing routing alone never
+`setup-basic-memory` and writes the managed routing block in the tracked
+`AGENTS.md`. Missing routing alone never
 establishes a decline, and noninteractive helper use never enables memory while
 the choice is unknown.
 

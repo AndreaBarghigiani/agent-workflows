@@ -68,11 +68,17 @@ foundations every ported module builds on:
   `json.dumps(value, ensure_ascii=True, sort_keys=True)` byte-for-byte in
   both modes the scripts use: compact `separators=(",", ":")` and
   `indent=2` `separators=(",", ": ")`, including non-ASCII escaping,
-  float repr and non-finite values.
-- [`atomic.ts`](../scripts/lib/atomic.ts) — `atomicWrite` mirrors
-  `memory_connections.atomic`: create parent directories, `mkstemp`-style
-  temporary file in the destination directory, write text, atomic
-  rename, and unlink the temp file if it remains.
+  float repr and non-finite values. `jsonDumps` (`indent=2`, insertion
+  order preserved) and `jsonDumpsDefault` (compact, Python's default
+  `(', ', ': ')` separators) cover the two shapes the CLI records and the
+  tests use.
+- [`pytoml.ts`](../scripts/lib/pytoml.ts) — `tomlLoads`, the vendored
+  smol-toml load path carrying the `tomllib`-verdict re-scan. Only
+  `scripts/validate.ts` loads TOML now (Codex agent profiles).
+- [`atomic.ts`](../scripts/lib/atomic.ts) — `atomicWrite`: create parent
+  directories, `mkstemp`-style temporary file in the destination
+  directory, write text, atomic rename, and unlink the temp file if it
+  remains. `setup_memory` writes `AGENTS.md` through it.
 - [`git.ts`](../scripts/lib/git.ts) — `runGit` mirrors the scripts'
   `subprocess.run(["git", "-C", root, *args], capture_output=True,
   text=True)` over `child_process.spawnSync`, returning Python-style
@@ -172,10 +178,8 @@ The parity harness ran during the port with
 3.12 reference; it was deleted after the cutover once the final green
 run was recorded. Nothing in the Node suite imports it, so the orphaned
 driver-only pieces went with it: `mcp_requirements_driver.ts`,
-`memory_connections_check_driver.ts`,
-`memory_connections_render_driver.ts`, `t3_bootstrap_driver.ts`, the
-`mcp-requirements`, `memory-connections-check` and
-`memory-connections-render` case lists, and the
+`t3_bootstrap_driver.ts`, the
+`mcp-requirements` case list, and the
 `tests/fixtures/parity/consumer/` fixture are removed.
 `tests/parity/toml_diagnostic.ts` stays because
 `tests/test_toml_diagnostic.test.ts` imports it. Current checks run on
@@ -189,143 +193,24 @@ node scripts/validate.ts
 
 ## memory_connections (issue #113)
 
-[`scripts/memory_connections.ts`](../scripts/memory_connections.ts) ports
-`scripts/memory_connections.py`:
-project-scope client connection artifacts (`.mcp.json`,
-`.codex/config.toml`, `opencode.json`), the generated-ownership record
-(`.agents/memory/connections.json`), git tracked/ignored state, and
-check-only validation. The module also carries the client inspection
-(`inspect_client`) and URL equivalence (`equivalent_url`) its
-consumer-owned alignment check needs; since [#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104)
-removed the native MCP engine, that code lives only here until #105 deletes
-the module. `setup_memory`/`setup_memory_connections` orchestration is
-issue #114.
-
-Additions to `scripts/lib/`:
-
-- [`pyurl.ts`](../scripts/lib/pyurl.ts) — `urllib.parse.urlsplit` with
-  CPython semantics the WHATWG `URL` does not share: scheme-relative
-  parsing, NFKC netloc validation, bracketed IPv4/IPv6/IPvFuture host
-  validation via `ipaddress`-equivalent parsing, lazy `port` errors, and
-  the `urlsplit(None)`/`urlsplit(non-string)` edge behaviour.
-
-Module-level helpers beyond the shared library, needed for observable
-parity:
-
-- `parse_jsonc` ported verbatim (string-aware comment and trailing-comma
-  stripping, then strict JSON), with dedicated rejection tests.
-- `json.dumps` in the two shapes this module emits: `indent=2` with
-  insertion order preserved (`jsonDumps`, for generated files and the
-  ownership record) and `sort_keys=True` with Python's default
-  `(', ', ': ')` separators (`jsonDumpsSorted`, embedded in the consumer
-  alignment instructions — a mode `pyJson` does not cover).
-- `tomllib` parsing goes through the vendored smol-toml; generated
-  `.codex/config.toml` edits are appended text that is re-parsed to
-  verify the result, and every TOML document this module reads or writes
-  parses identically under both parsers (see the residual below).
-  smol-toml accepts a few constructs `tomllib` rejects — trailing commas
-  and raw newlines inside inline tables, `\e`/`\x` escapes, impossible
-  calendar values, local times without seconds — so `tomlLoads`
-  re-scans every accepted document and raises `ValueError` on them,
-  giving this module's load path `tomllib`'s verdict.
-
-### Test mapping (#113)
-
-[`tests/test_memory_connections.test.ts`](../tests/test_memory_connections.test.ts)
-mirrors the Python suite under `node:test`. The Python tests drive
-`memory_connections` through `setup_memory.setup`/`run_connections`,
-which #114 owns; the counterparts exercise the same module through a
-local composition that reproduces exactly the calls `run_connections` and
-`setup()` make into this module (read_state → connection_profile →
-plan_connection_files → shadow/alignment preflight → render/check,
-deselection leftovers, gitignore management for generated clients). Two
-test-only seams mirror `mock.patch` usage: `setOpencodeEtcForTesting`
-for the OpenCode `/etc` scope and `setAtomicForTesting` for atomic-write
-injection.
-
-Three Python tests have no counterpart, all for orchestration owned by
-issue #114:
-
-- `test_optin_upgrade_of_existing_routing_is_stale_not_customized` —
-  asserts `setup()`'s 'Stale generated instructions' diagnostic, which
-  compares `config.md` against the full `policy()`/`expected_instructions`
-  text.
-- `test_stale_or_customized_instructions_block_worktree_render` — asserts
-  `connection_selection`'s customized/stale instruction gate, again built
-  on the `#114` policy text.
-- `test_unknown_and_duplicate_clients_are_rejected` — asserts
-  `config_data`'s `connection.clients` validation (`clients` as
-  non-array, unknown client names, duplicates), which lives in
-  `setup_memory.py`, not `memory_connections.py`.
-
-The remaining 52 methods keep their Python names; three added tests
-(`test_parse_jsonc_*`) cover `parse_jsonc` acceptance and dedicated
-rejection beyond the Python suite's incidental coverage.
-
-### Parity drivers (#113)
-
-`memory_connections` has no product CLI in this slice (the
-`--project`/`--check`/`--profile` front end is `setup_memory_connections`,
-#114). Parity therefore covers the module boundary the orchestration
-calls, through two test-only driver pairs registered in
-`tests/parity/harness.ts`:
-
-- `memory_connections_render_driver.{py,ts}` +
-  `memory-connections-render-cases.json` — 24 render-mode cases: full and
-  idempotent renders, merge/appended-block preservation, JSONC shadowing,
-  profile changes, tracked-file preservation, deselected leftovers,
-  local-scope shadow refusal, missing ignore lines, legacy entry
-  conflicts, missing/invalid profiles, untrusted-Codex warnings, manual
-  entry conflicts, hand-edited generated entries, malformed ownership
-  records, and the Codex configuration documents smol-toml accepts but
-  `tomllib` rejects.
-- `memory_connections_check_driver.{py,ts}` +
-  `memory-connections-check-cases.json` — 36 cases covering every
-  `--check` diagnostic path `check_connections` produces: clean state;
-  missing file/entry; profile drift; modified-after-generation; local
-  shadowing and same-endpoint duplicates; missing Codex trust; missing
-  ignore lines; disabled approvals; consumer-owned aligned, drifted,
-  missing, unknown-shape, equivalent-name, disabled and literal-credential
-  registrations; legacy entries; deselected leftovers and unrecorded
-  manual entries; missing profile; structural-only validation without a
-  profile; malformed ownership records; routing-source drift; invalid
-  profiles; `/etc` OpenCode shadowing; unparseable JSONC layers; the
-  same tomllib-verdict Codex documents; and an OpenCode layer whose path
-  contains `Invalid TOML document:` so that filename is not rewritten.
-
-Both drivers run the identical scenario interpreter: each case resets the
-consumer copy to a baseline, applies spec writes (files, `.gitignore`
-lines, machine profile, fake-HOME configuration, `/etc` layers, git
-tracking changes), then calls the `memory_connections` boundary
-(`read_state` → `connection_profile` → `plan_connection_files` →
-`render_connections`/`check_connections`) and emits a canonical JSON
-envelope of rendered clients, warnings, or the structured error.
-
-Two determinism mechanics worth recording:
-
-- **Detached git metadata.** `git ls-files`/`check-ignore`/`cat-file`
-  need a repository, but `.git` inside the compared tree carries volatile
-  index stat data. The drivers set `GIT_DIR=<consumer>/.parity-git` and
-  `GIT_WORK_TREE=<consumer>` so `git -C` works fully with no `.git` in
-  the tree, then delete the git dir before exit.
-- **Path sanitization.** Scenario files embedding the consumer path
-  (Codex `[projects."<consumer>"]` trust records) cannot byte-match
-  across the two copies, so the drivers rewrite `<consumer>` placeholders
-  inside their own fixture directories (`.parity-home`, `.parity-etc`)
-  before exit — the same normalization the harness applies to stdout.
+Removed by [#105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105),
+with its tests, parity cases, `setup_memory_connections` front end and the
+helpers only it used (`pyurl.ts`, `empty_config.ts`, `claude_worktree.ts`).
+Routing now lives in the tracked `AGENTS.md`, so no toolkit module generates,
+inspects or checks project-scope client connection files. `tomlLoads` and
+`jsonDumps` moved to `scripts/lib/` (`pytoml.ts`, `pyjson.ts`) and keep their
+direct tests (`tests/test_toml_loads.test.ts`); their `tomllib` verdict gaps
+are covered there: trailing commas and raw newlines in inline tables, `\e` and
+`\x` escapes, impossible calendar values and local times without seconds raise
+`ValueError`.
 
 ### Residual: embedded TOML parser diagnostics
 
-A few `ValueError` diagnostics embed the TOML parser's own message: an
-unparseable machine profile (`Unreadable machine connection profile …:
-<parse error>`) and the 'Cannot extend `<file>` … (<parse error>)'
-refusal when an appended block fails re-parse. smol-toml's error wording and positions differ from
-CPython `tomllib`'s and cannot be mapped, so the parity drivers
-normalize the diagnostic tail before comparing; semantic rejections
-(the messages above minus the parser tail) match byte-for-byte. That
-wording gap is allowed difference
-3 below. Acceptance and rejection verdicts, parsed values, and generated
-document bytes still match.
+`tomlLoads` embeds smol-toml's reason in its `ValueError`
+(`Invalid TOML document: <reason> (at line N, column M)`). smol-toml's wording
+and positions differ from CPython `tomllib`'s and cannot be mapped; that
+wording gap is allowed difference 3 below. Acceptance and rejection verdicts
+and parsed values still match.
 
 ## Allowed differences
 
@@ -362,11 +247,10 @@ Approved Python↔TypeScript divergences:
 Items 4 and 5 are the only further exceptions; everything else must
 match. The mcp_requirements harness compares
 structured JSON success/error envelopes rather than traceback text, so it
-applies no normalization. The memory_connections drivers normalize only
-that diagnostic tail — a span ending in `(at line N, column M)` — for
-documents smol-toml accepts but `tomllib` rejects. Success text that
-merely contains `Invalid TOML document:` stays unchanged. Documents both
-parsers reject stay out of the drivers.
+applies no normalization. The remaining TOML diagnostic normalizer
+(`tests/parity/toml_diagnostic.ts`) rewrites only that diagnostic tail — a
+span ending in `(at line N, column M)`. Success text that merely contains
+`Invalid TOML document:` stays unchanged.
 
 ## Test mapping
 
@@ -790,174 +674,56 @@ while preflight and the resolved-folder checks hold, and the
 rename cannot change content between the `unchanged_copy` check and
 the post-move signature.
 
-## setup_memory, setup_memory_connections, memory_preflight (issue #114)
+## setup_memory, memory_preflight (issue #114)
 
-Three modules port function-for-function:
+Two modules ported function-for-function and were then reshaped by
+[#105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105), which
+also removed `setup_memory_connections` and `memory_connections`:
 
-- [`scripts/setup_memory.ts`](../scripts/setup_memory.ts) mirrors
-  `scripts/setup_memory.py`: schema-2
-  routing validation (`config_data`), policy text generation
-  (`policy`/`expected_instructions`/`previous_generated`),
-  `connection_selection` marker handling and its customized/stale
-  instruction gate, `.gitignore` management, capability checks, the
-  `install()` preflight (skill linking, AGENTS.md policy blocks, retired
-  and unmanaged link reporting), check mode, and the CLI including the
-  `--skills` migration error.
-- [`scripts/setup_memory_connections.ts`](../scripts/setup_memory_connections.ts)
-  mirrors `scripts/setup_memory_connections.py`:
-  the standalone `--project`/`--check`/`--profile` front end over
-  `memory_connections`' render/check boundary, the deferred #113 slice.
-- [`scripts/memory_preflight.ts`](../scripts/memory_preflight.ts) mirrors
-  `scripts/memory_preflight.py`: the
+- [`scripts/setup_memory.ts`](../scripts/setup_memory.ts) writes and checks the
+  managed `AGENTS.md` memory block (exact rendering, round-trip
+  classification into absent / outdated pointer / current / customized,
+  malformed-marker refusal), scope validation, the legacy capture-hook and
+  lifecycle-instruction refusals, leftover-file warnings, capability skill
+  links through the `install()` preflight, check mode, and a purpose-built
+  argparse-style CLI (`--opt=value`, `-h`, unrecognized/required diagnostics,
+  the `--skills` migration error). It generates no routing file.
+- [`scripts/memory_preflight.ts`](../scripts/memory_preflight.ts) is the
   read-only pre-update record — capability choice, upstream-skill state
   from `skills-lock.json` plus the link tree, reviewed release verdicts
-  (`1.0.0` → `v1.0.0`, `0.23.2`/`0.24.0`/`0.24.1` → the legacy ref),
-  generated-instruction state, library pin/version through `runGit`, the
-  `json.dumps(record, indent=2)` stdout contract and the verdict exit map.
+  (`1.0.0` → `v1.0.0`, `0.23.2`/`0.24.0`/`0.24.1` → the legacy ref), library
+  pin/version through `runGit`, the `json.dumps(record, indent=2)` stdout
+  contract and the verdict exit map. The release comes only from
+  `--server-release`.
 
-Shared surface the port needed from the merged modules:
-
-- `memory_connections.ts` now exports `tomlLoads` (the smol-toml load
-  path carrying the tomllib-verdict re-scan) and the three `json.dumps`
-  shapes: `jsonDumps` (`indent=2`), `jsonDumpsDefault` (compact, for
-  lock-file writes in tests) and `jsonDumpsSorted`.
-- `install.ts`'s `install`/`prepare_install`/`read_capabilities`/
-  `write_capabilities` drive the setup orchestration exactly as
-  `install.py` does — the TypeScript setup module calls the TypeScript
-  install module, so the printed `installed:`/`linked:`/`checked:` lines
-  come from the ported boundary on both sides.
-
-Python details reproduced where parity requires them:
-
-- `json.dumps` output for the CLI's outcome record uses `pyJson`
-  (compact separators, `ensure_ascii` escapes — em-dashes in warning
-  strings surface as `\u2014` in the opt-in JSON).
-- `ValueError`/`RuntimeError` names and message text come from
-  `pyerrors`, matching Python's stderr diagnostics and traceback tails.
-- TOML reads go through `tomlLoads`, so accepted/rejected documents and
-  parsed values agree with `tomllib`; the only embedded-parser wording
-  that can diverge stays inside allowed difference 3 (none of the three
-  CLIs' parity cases produce it).
-- `Path.resolve()`/`Path.exists()`/`expanduser`/`home()` semantics use
-  `pyResolve`/the `pyio` helpers, so `.agent-workflows` symlink targets
-  and machine-scope lookups behave identically.
-- Both new CLIs share the argparse-faithful front end conventions from
-  `install.ts`: `--opt=value` forms, abbreviations, unrecognized/required
-  diagnostics, and help text that matches argparse on Python 3.12 anyway
-  (allowed difference 1 remains the only sanctioned divergence).
+Shared surface: `install.ts`'s `install`/`prepare_install`/
+`read_capabilities`/`write_capabilities` drive the setup orchestration, so the
+printed `installed:`/`linked:`/`checked:` lines come from the ported boundary.
+`ValueError`/`RuntimeError` names and message text come from `pyerrors`;
+`.agent-workflows` symlink targets resolve through `pyResolve`.
 
 ### Test mapping (#114)
 
-[`tests/test_setup_memory.test.ts`](../tests/test_setup_memory.test.ts)
-ports all 31 methods of
-`tests/test_setup_memory.py` plus the
-three orchestration tests #113 deferred to this issue (all keep their
-Python names and now live here):
-
-- `test_optin_upgrade_of_existing_routing_is_stale_not_customized`
-- `test_stale_or_customized_instructions_block_worktree_render`
-- `test_unknown_and_duplicate_clients_are_rejected`
-
+[`tests/test_setup_memory.test.ts`](../tests/test_setup_memory.test.ts) was
+rewritten for the block model (block bytes, scope validation, idempotence,
+refusals, removed-flag exits, leftover warnings, the unusual-file refusals of
+issue #81, and the dispatcher `--json` path). The three orchestration tests
+that #113 had deferred, and the Python-era suites for connections and linked
+worktrees (`test_memory_connections.test.ts`,
+`test_claude_linked_worktrees.test.ts`), were removed.
 [`tests/test_memory_preflight.test.ts`](../tests/test_memory_preflight.test.ts)
-ports all 6 methods of
-`tests/test_memory_preflight.py`
-test-for-test under the same naming rule.
+keeps its nine tests with the reduced record.
 
-| Python test file | TypeScript suite | Python tests | TS tests |
-|---|---|---|---|
-| `test_setup_memory.py` | `test_setup_memory.test.ts` | 31 | 31 |
-| `test_memory_connections.py` (three deferred) | `test_setup_memory.test.ts` | 3 | 3 |
-| `test_memory_preflight.py` | `test_memory_preflight.test.ts` | 6 | 6 |
-
-### Parity cases: #114
-
-The new cases ran real command pairs — `scripts/*.py` vs
-`scripts/*.ts` — on `tests/fixtures/parity/consumer`. `prepare` gave
-each disposable copy a git worktree, an `AGENTS.md`, a `.agent-workflows`
-symlink to the repository checkout (the real consumer layout, so
-`setup()`'s source check and `memory_preflight`'s library pin resolve
-through it), a recorded capability, and a `routing.toml`; baselines are
-produced by running the Python `setup_memory.py` itself identically in
-both copies. Connection cases run under `MEMORY_HOME_ENV`: an
-existing-but-empty fake `HOME`/`XDG_CONFIG_HOME`/`CODEX_HOME` makes every
-machine-scope client lookup deterministically miss while real
-`XDG_DATA_HOME`/`XDG_CACHE_HOME` keep `uv run` from re-resolving its
-managed interpreter under the fake home. `.git` internals stay pruned
-via `GIT_TREE_IGNORE`.
-
-`setup_memory` cases: `setup-memory-portable`, `setup-memory-check`,
-`setup-memory-check-missing-routing`,
-`setup-memory-check-stale-instructions`, `setup-memory-share-config`,
-`setup-memory-claude-skills`, `setup-memory-customized-instructions`,
-`setup-memory-portable-differs`, `setup-memory-declined`,
-`setup-memory-local-override`, `setup-memory-connections-optin`,
-`setup-memory-connections-check`,
-`setup-memory-connections-missing-profile`,
-`setup-memory-cli-skills-migration`, `setup-memory-cli-unrecognized`,
-`setup-memory-cli-missing-project`, `setup-memory-cli-help`.
-
-`setup_memory_connections` cases: `connections-render` (baseline with
-generated files deleted so the render reports them again),
-`connections-check` (fails on the deterministic missing Codex trust and
-Claude approval prerequisites under the fake home),
-`connections-not-configured`, `connections-missing-profile`,
-`connections-cli-missing-project`, `connections-cli-unrecognized`,
-`connections-cli-help`.
-
-`memory_preflight` cases (the JSON record is compared byte-for-byte for
-every `--server-release` shape): `preflight-not-applicable`,
-`preflight-unrecorded`, `preflight-unknown-skills`,
-`preflight-compatible`, `preflight-compatible-legacy-0.23.2`,
-`preflight-compatible-legacy-0.24.0`,
-`preflight-compatible-legacy-0.24.1`, `preflight-compatible-v-prefix`,
-`preflight-incompatible`, `preflight-unknown-release`,
-`preflight-no-server-release`, `preflight-instructions-current`,
-`preflight-broken-lock`, `preflight-cli-missing-project`,
-`preflight-cli-unrecognized`, `preflight-cli-help`.
-
-### Review fixes (#114)
-
-Independent review of the #114 port surfaced three behavioral gaps; all
-are fixed on the TypeScript side only:
-
-- `setup_memory_connections.ts` now runs Python's explicit git gate in
-  `runMain`: `git -C <root> rev-parse --show-toplevel` must succeed and
-  its resolved output must equal the resolved `--project`, else the CLI
-  prints `Project must be the active worktree root` and exits 1 — for
-  both a worktree subdirectory and a directory outside Git.
-- `memory_preflight.ts` `isDict` now excludes `PyFloat` wrappers, so a
-  JSON number as the `skills-lock.json` top level raises the same
-  `'float' object has no attribute 'get'` diagnostic and exits 1.
-- All three CLIs model argparse's `consume_optional` short-option loop
-  for `-h`: queued help actions fire when the cluster tail names no
-  further option (`-hfoo`, `-hh`, `-hhx`, `-hx` exit 0), while
-  `=`-separated or `-`-leading remainders remain
-  `ignored explicit argument` errors (exit 2).
-
-New node:test coverage: `test_connections_cli_requires_worktree_root`
-and `test_cli_short_help_tails_print_help` in
-`test_setup_memory.test.ts` (the latter drives both setup and
-connections CLIs); `test_cli_short_help_tails_print_help` plus a float
-top-level lock assertion in `test_memory_preflight.test.ts`.
-
-New parity cases (same fixture, real command pairs, byte-for-byte
-comparison): `setup-memory-check-missing-instructions`,
-`setup-memory-check-missing-policy-block`,
-`setup-memory-check-missing-ignore-entry`,
-`setup-memory-check-missing-skill-link`, `connections-check-clean`
-(OpenCode-only routing so no machine trust/approval records are
-needed), `connections-check-not-configured`,
-`connections-cli-subdirectory`, `connections-cli-not-git`,
-`connections-cli-help-tail`, `setup-memory-cli-help-tail`,
-`preflight-cli-help-tail`, and `preflight-lock-float`.
+The parity cases for these modules were deleted with the harness; the
+`setup_memory_connections` cases went with #105.
 
 ## MCP configure module (issue #116)
 
 Removed by [#104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104), with its tests and parity
-cases: `configure-mcp` is now T3-first and runs no toolkit command that
-parses or writes client configuration; the Basic Memory connection commands
-still do. The client inspection that `memory_connections.ts` needs moved
-into that module (see above).
+cases: `configure-mcp` is now T3-first and no toolkit command parses or
+writes client configuration. The client inspection that
+`memory_connections.ts` had needed was deleted with that module by
+[#105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105).
 
 ## T3 readiness and bootstrap (issue #117)
 
@@ -974,9 +740,12 @@ Three modules port the T3 boundary function-for-function:
   action identity/command/role detection, composed-action preservation,
   `t3.json` schema rules, the 50-action cap), `configure`,
   `check_action`, `record_choice` (declined/enabled, `--config-file`,
-  `--replace-choice`), and the routing-source surface
-  (`routing_source_status`, `reconcile_routing_source`,
-  `source_must_move`, ignore-fallback refusal).
+  `--replace-choice`). The routing-source surface the port carried
+  (`routing_source_status`, `reconcile_routing_source`, `source_must_move`,
+  ignore-fallback refusal) was removed by
+  [#105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105):
+  the `memory` object of the manifest is empty, and the legacy `enabled` and
+  `routing_source` keys are accepted, ignored and reported.
 - [`scripts/t3_bootstrap.ts`](../scripts/t3_bootstrap.ts) mirrors
   `scripts/t3_bootstrap.py`: config or
   default library resolution, `_verify_library` (registered, clean,
