@@ -35,7 +35,8 @@ redacted, and write it after they agree:
 Never write a secret value, a private endpoint or a machine path into it.
 
 Validate from the consumer root. Silence and exit 0 mean the manifest is
-valid; otherwise it exits non-zero and names the problem without printing a
+valid; otherwise it exits non-zero with a redacted `ValueError` stack trace
+(rather than formatted CLI output), naming the problem without printing a
 rejected URL, credential reference or machine-local pointer:
 
 ```bash
@@ -72,7 +73,11 @@ Use this whenever the T3 tools are available.
    Without `projectId` the change applies environment-wide, to every project:
    this is the all-projects scope that T3's OAuth gateway uses. Use it only
    after explicit owner confirmation, and warn first that it affects all
-   projects in the environment.
+   projects in the environment. On T3 `0.1.16`, project-scoped entries
+   (`projectId` set) work for non-OAuth servers (such as Basic Memory) even
+   though the Settings UI hides them, whereas OAuth servers require
+   all-projects scope (omitting `projectId`) to surface the Settings and
+   inline chat `Sign in` flow.
 5. **Apply** the approved changes with `t3_mcp_server_update`, one server at
    a time, then re-read to confirm each. A remote server takes `url` (plus
    `headers` or `oauth`); a stdio server takes `command` (plus `args` and

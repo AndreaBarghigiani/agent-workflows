@@ -63,8 +63,14 @@ owner chooses whether to track the manifest like any other consumer file.
     to; `["*"]` means project-wide applicability.
   - `guidance` — non-empty array of repo-relative paths to existing project
     documentation covering usage and account or project constraints.
-    References, not copies: every path must resolve in the repo, and
-    unresolved references are diagnostics.
+    References, not copies: every path must resolve inside the consumer
+    checkout, and unresolved references are diagnostics. The library fixture
+    [`tests/fixtures/mcp-requirements/basic-memory.json`](../tests/fixtures/mcp-requirements/basic-memory.json)
+    uses library-repo paths such as `docs/memory/configuration.md`; a
+    consumer's `.agents/mcp-requirements.json` must list paths that resolve
+    inside the consumer checkout (for example `AGENTS.md`,
+    `.agents/skills/setup-basic-memory/references/client-connection.md`, or
+    `.agent-workflows/docs/memory/configuration.md`).
   - `connection` — optional portable connection description, an object with
     `type` `"remote"` or `"stdio"`.
     - `remote`: exactly one of `url` (a bare https endpoint — dot-separated
@@ -118,15 +124,22 @@ approved entries through T3's own tools. Outside T3 it follows the client's
 own CLI. Existing registrations stay usable under their own names, and
 registered, signed in and verified remain separate states.
 
+On T3 `0.1.16`, project-scoped entries (`projectId` set) work for non-OAuth
+servers (such as Basic Memory) even though T3's Settings UI hides
+project-scoped entries, whereas OAuth servers require all-projects scope
+(omitting `projectId`, after explicit owner confirmation and a scope warning)
+to surface the Settings and inline chat `Sign in` flow.
+
 From a consumer root with the default submodule path, validate the file with:
 
 ```bash
 node --input-type=module -e "import { load } from './.agent-workflows/scripts/mcp_requirements.ts'; load('.agents/mcp-requirements.json')"
 ```
 
-Silence and exit 0 mean it is valid. Otherwise it exits non-zero and names the
-problem without printing a rejected URL, credential reference or machine-local
-pointer.
+Silence and exit 0 mean it is valid. On an invalid or missing manifest it
+exits non-zero with a redacted `ValueError` stack trace (rather than
+formatted CLI output), naming the problem without printing a rejected URL,
+credential reference or machine-local pointer.
 
 ## Precedence and conflicts
 
@@ -150,10 +163,14 @@ its evidence. Nothing is silently chosen, renamed or migrated.
 ## Boundary: Basic Memory
 
 A Basic Memory requirement references the existing contract rather than
-copying it: guidance names
-[`client-connection.md`](../.agents/skills/setup-basic-memory/references/client-connection.md)
-and the `connection` uses `local_config_ref` to point at the machine-local
-setting that holds the endpoint and bearer-token env-var name. Basic Memory is
+copying it: `guidance` lists repo-relative paths that resolve inside the
+consumer checkout — such as `AGENTS.md`,
+[`.agents/skills/setup-basic-memory/references/client-connection.md`](../.agents/skills/setup-basic-memory/references/client-connection.md),
+or `.agent-workflows/docs/memory/configuration.md` (whereas the library
+fixture [`basic-memory.json`](../tests/fixtures/mcp-requirements/basic-memory.json)
+uses the library-repo path `docs/memory/configuration.md`) — and the
+`connection` uses `local_config_ref` to point at the machine-local setting
+that holds the endpoint and bearer-token env-var name. Basic Memory is
 registered through the same T3-first
 [`configure-mcp`](../.agents/skills/configure-mcp/SKILL.md) flow as every other
 service. The reference is not copied into the manifest and no universal
