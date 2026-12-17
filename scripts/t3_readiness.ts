@@ -261,13 +261,36 @@ function pyEq(a: unknown, b: unknown): boolean {
 const SHLEX_WHITESPACE = ' \t\r\n';
 const SHLEX_QUOTES = '\'"';
 
-function shlexSplit(text: string): string[] {
+// The action check also needs to distinguish unquoted shell separators from
+// words with the same spelling. NUL cannot be part of a runnable shell word.
+const COMMAND_BOUNDARY = '\0';
+
+function shlexSplit(text: string, commandBoundaries = false): string[] {
   const words: string[] = [];
   let token = '';
   let state = ' '; // ' ' | 'a' | "'" | '"' | '\\'
   let escapedstate = ' ';
   let quoted = false;
+  let comment = false;
   for (const nextchar of text) {
+    if (comment) {
+      if (nextchar !== '\n') continue;
+      comment = false;
+    }
+    if (commandBoundaries && (state === ' ' || state === 'a')) {
+      if (state === ' ' && nextchar === '#') {
+        comment = true;
+        continue;
+      }
+      if ('\n;&|'.includes(nextchar)) {
+        if (token !== '' || quoted) words.push(token);
+        words.push(COMMAND_BOUNDARY);
+        token = '';
+        quoted = false;
+        state = ' ';
+        continue;
+      }
+    }
     if (state === ' ') {
       if (SHLEX_WHITESPACE.includes(nextchar)) {
         if (token !== '' || quoted) {
@@ -301,6 +324,10 @@ function shlexSplit(text: string): string[] {
       continue;
     }
     if (state === '\\') {
+      if (commandBoundaries && nextchar === '\n') {
+        state = escapedstate === 'a' && token === '' && !quoted ? ' ' : escapedstate;
+        continue;
+      }
       if (escapedstate !== 'a' && nextchar !== '\\' &&
           nextchar !== escapedstate) {
         token += '\\';
@@ -990,9 +1017,9 @@ function with_managed_id(item: Dict): Dict {
 }
 
 /** Shell tokens of a command, or null when it is not valid shell syntax. */
-function command_tokens(command: unknown): string[] | null {
+function command_tokens(command: unknown, commandBoundaries = false): string[] | null {
   try {
-    return shlexSplit(String(command ?? ''));
+    return shlexSplit(String(command ?? ''), commandBoundaries);
   } catch (error) {
     if (error instanceof ValueError) return null;
     throw error;
@@ -1526,9 +1553,9 @@ export function registration_report(
     if (item !== firstCreationAction && !sameName(item) && !runsReadinessLauncher(item)) {
       continue;
     }
-    const tokens = command_tokens(dictGet(item, 'command')) ?? [];
+    const tokens = command_tokens(dictGet(item, 'command'), true) ?? [];
     const runsRetiredSetup = tokens.some((token, index) =>
-      (index === 0 || ['&&', '||', ';'].includes(tokens[index - 1])) &&
+      (index === 0 || tokens[index - 1] === COMMAND_BOUNDARY) &&
       basename(token) === 'node' &&
       basename(tokens[index + 1] ?? '') === 'agent-workflows.ts' &&
       tokens[index + 2] === 'setup_memory_connections',

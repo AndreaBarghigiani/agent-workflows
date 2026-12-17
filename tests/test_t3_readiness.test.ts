@@ -1216,6 +1216,9 @@ test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
   const retired = 'node .agent-workflows/bin/agent-workflows.ts setup_memory_connections --project .';
   for (const entries of [
     [{ ...managed, command: `${managed.command} && ${retired}` }],
+    [{ ...managed, command: [`${managed.command} && \\`, `  ${retired}`].join('\n') }],
+    [{ ...managed, command: `${managed.command} && npm ci; ${retired}` }],
+    [{ ...managed, command: `${managed.command}\n${retired}` }],
     [{ name: 'Worktree setup', command: retired, runOnWorktreeCreate: true }, managed],
   ]) {
     const evidence = writeEvidence(f, entries);
@@ -1229,6 +1232,13 @@ test('test_registration_evidence_rejects_retired_memory_setup', async (t) => {
     { name: 'Unrelated action', command: retired },
   ]);
   assert.match(readiness.registration_report(f.root, corrected), /registered/);
+  for (const command of [
+    `${managed.command} && echo ';' ${retired}`,
+    `${managed.command} && npm ci # example; ${retired}`,
+  ]) {
+    const evidence = writeEvidence(f, [{ ...managed, command }]);
+    assert.match(readiness.registration_report(f.root, evidence), /registered/);
+  }
 });
 
 test('test_registration_evidence_creation_order_warns_only_when_captured', async (t) => {
