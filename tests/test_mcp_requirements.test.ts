@@ -929,7 +929,8 @@ describe('LoadFileTypeTests', () => {
 const CONSUMER_COMMAND =
   'node --input-type=module -e "import { load } from' +
   " './.agent-workflows/scripts/mcp_requirements.ts';" +
-  " load('.agents/mcp-requirements.json')\"";
+  " try { load('.agents/mcp-requirements.json') }" +
+  ' catch (e) { console.error(e.message); process.exit(1) }"';
 
 describe('DocumentedConsumerInvocationTests', {
   skip: process.platform === 'win32',
@@ -1004,6 +1005,16 @@ describe('DocumentedConsumerInvocationTests', {
 
   test('test_absent_manifest_fails_and_names_it', (t) => {
     assert.match(failure(consumer(t)), /does not exist/);
+  });
+
+  test('test_failure_prints_no_stack_trace_or_library_path', (t) => {
+    const root = consumer(t);
+    write(root, validManifest({ version: 99, services: [service()] }));
+    const stderr = failure(root);
+    assert.match(stderr, /unsupported 'version' 99/);
+    assert.ok(!stderr.includes(ROOT), stderr);
+    assert.doesNotMatch(stderr, /^\s+at /m);
+    assert.doesNotMatch(stderr, /ValueError/);
   });
 
   test('test_rejected_secrets_reach_neither_stream', (t) => {

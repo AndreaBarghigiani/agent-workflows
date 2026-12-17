@@ -36,6 +36,7 @@ numbering restarts here.
 
 - `update plan` no longer blocks on a named pipe, or touches an unusual file, at the client files its legacy-hook note still reads (`.codex/hooks.json`, `.codex/config.toml`, `.claude/settings.json` and `.claude/settings.local.json`); it names what is at the path in a note and writes nothing. The scan for a removed memory command skips non-regular `t3.json` files. See [issue #81](https://github.com/AndreaBarghigiani/agent-workflows/issues/81) and [issue #105](https://github.com/AndreaBarghigiani/agent-workflows/issues/105).
 - The `.agents/mcp-requirements.json` validator no longer echoes a rejected URL, credential reference or machine-local pointer in its diagnostics, and refuses to read a file that is not a regular file instead of blocking on a named pipe. See [issue #104](https://github.com/AndreaBarghigiani/agent-workflows/issues/104).
+- The documented manifest validation command in `configure-mcp` and `docs/mcp-requirements.md` prints only the validator's message on failure; before, an uncaught stack trace exposed the library's absolute path. See [issue #106](https://github.com/AndreaBarghigiani/agent-workflows/issues/106).
 
 ### Verified
 

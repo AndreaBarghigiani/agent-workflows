@@ -124,22 +124,23 @@ approved entries through T3's own tools. Outside T3 it follows the client's
 own CLI. Existing registrations stay usable under their own names, and
 registered, signed in and verified remain separate states.
 
-On T3 `0.1.16`, project-scoped entries (`projectId` set) work for non-OAuth
-servers (such as Basic Memory) even though T3's Settings UI hides
-project-scoped entries, whereas OAuth servers require all-projects scope
-(omitting `projectId`, after explicit owner confirmation and a scope warning)
-to surface the Settings and inline chat `Sign in` flow.
+Observed on T3 `0.1.16`: a project-scoped entry (`projectId` set) works for
+a non-OAuth server such as Basic Memory, although T3's Settings UI does not
+list it. An OAuth server shows no `Sign in` at project scope; registered at
+all-projects scope (no `projectId`, after explicit owner confirmation and a
+scope warning) it offers sign-in both in Settings and in chat. Recheck this
+on later T3 versions.
 
 From a consumer root with the default submodule path, validate the file with:
 
 ```bash
-node --input-type=module -e "import { load } from './.agent-workflows/scripts/mcp_requirements.ts'; load('.agents/mcp-requirements.json')"
+node --input-type=module -e "import { load } from './.agent-workflows/scripts/mcp_requirements.ts'; try { load('.agents/mcp-requirements.json') } catch (e) { console.error(e.message); process.exit(1) }"
 ```
 
-Silence and exit 0 mean it is valid. On an invalid or missing manifest it
-exits non-zero with a redacted `ValueError` stack trace (rather than
-formatted CLI output), naming the problem without printing a rejected URL,
-credential reference or machine-local pointer.
+Silence and exit 0 mean it is valid. Otherwise it exits non-zero and lists
+the problems without printing a rejected URL, credential reference or
+machine-local pointer. The `try`/`catch` keeps an uncaught stack trace, with
+the library's absolute path, out of the output.
 
 ## Precedence and conflicts
 
