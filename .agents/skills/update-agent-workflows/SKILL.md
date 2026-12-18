@@ -111,7 +111,13 @@ and owner questions apply unchanged.
 After the owner accepts the plan, and before `install`:
 
 1. Read the inventory with `orchestrator_capabilities` and the T3 version with
-   `t3_environment_read` (`serverVersion`). Classify providers with the
+   `t3_environment_read` (`serverVersion`). A provider's default listing is
+   shortened: when `omittedModels` is nonzero, complete it with the bounded
+   search in
+   [capability inventory details](../inventory-delivery-capabilities/references/capability-inventory.md)
+   before any comparison, and use the completed inventory for the drift
+   comparison, the withdrawal confirmations and any baseline record or
+   refresh. Classify providers with the
    [setup mapping table and its rules](../setup-agent-workflows/SKILL.md#install-in-t3-code).
 2. Compare with the recorded setup: the mirrors behind the plan's
    `--codex-agents` and `--claude-skills` decisions, the inventory baseline
@@ -169,9 +175,9 @@ The drifts:
   approved — or fresh worktrees restore the links.
   Tracked removals belong to the update's scoped commit.
 - **Model withdrawn**, where the baseline observed a provider and model pair
-  the inventory no longer lists. The default listing is shortened, so confirm
-  with `orchestrator_capabilities` searched for the exact provider-instance and
-  model pair first; when discovery cannot confirm the withdrawal, report it as
+  the completed inventory no longer lists. Confirm a doubtful pair with
+  `orchestrator_capabilities` searched for the exact provider-instance and
+  model pair; when discovery cannot confirm the withdrawal, report it as
   unconfirmed and offer no edit. When `.agents/delivery-profiles.json` names the
   pair, offer
   [`configure-delivery-profiles`](../configure-delivery-profiles/SKILL.md); the

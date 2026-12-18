@@ -11,8 +11,8 @@ numbering restarts here.
 
 ### Added
 
-- In a T3 Code session, `setup-agent-workflows` derives the installer's harness flags from T3's own inventory through a documented provider mapping, asks one optional question about harnesses to exclude, records a machine-local inventory baseline (`.agent-workflows-inventory.local.json`) for later drift checks, and then runs the `configure-mcp` alignment. Unmapped providers are reported, never guessed. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
-- In a T3 Code session, `update-agent-workflows` turns drift into explicit owner questions after the plan is accepted: harnesses added or removed, providers or models that appear against the recorded baseline, delivery-profile models no longer offered, and MCP registrations that differ from `.agents/mcp-requirements.json`. The summary names the T3 version, and declining changes nothing. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+- In a T3 Code session, `setup-agent-workflows` derives the installer's harness flags from T3's own inventory through a documented provider mapping, asks one optional question about harnesses to exclude, runs the `configure-mcp` alignment, and records a machine-local inventory baseline (`.agent-workflows-inventory.local.json`) for later drift checks. Unmapped providers are reported, never guessed. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+- In a T3 Code session, `update-agent-workflows` turns drift into explicit owner questions after the plan is accepted: harnesses added or removed, providers or models that appear or disappear against the recorded baseline, and MCP registrations that differ from `.agents/mcp-requirements.json`. The summary names the T3 version, and declining changes nothing. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
 
 ### Changed
 
