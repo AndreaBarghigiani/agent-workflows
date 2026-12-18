@@ -7,6 +7,12 @@ This is the public home of the library. It continues work earlier maintained in 
 private repository, whose own changelog records those releases; version
 numbering restarts here.
 
+## [Unreleased]
+
+### Added
+
+- A `merge-pr` skill merges an explicitly authorized pull request, verifies the merged state, fast-forwards the current checkout to the target branch, deletes the local source branch only when Git confirms it is safe, and reconciles linked issues through `reconcile-issues-after-merge`, reporting each result separately. It never force-deletes, deletes the remote branch or changes another worktree. See [issue #115](https://github.com/AndreaBarghigiani/agent-workflows/issues/115).
+
 ## [0.6.0] - 2026-12-18
 
 T3-first MCP setup, minimal tracked-AGENTS.md Basic Memory, and live-session delivery profiles.
