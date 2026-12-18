@@ -2,7 +2,7 @@
   "default": {
     "orchestrator": {
       "provider": "opencode",
-      "model": "zai-coding-plan/glm-5.4",
+      "model": "zai-coding-plan/glm-5.3-flash",
       "reasoning": "high"
     },
     "implement": {
@@ -12,7 +12,7 @@
     },
     "review": {
       "provider": "codex",
-      "model": "gpt-6.3-astra",
+      "model": "gpt-6.2-sol",
       "reasoning": "high"
     }
   }
