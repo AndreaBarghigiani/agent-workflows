@@ -13,6 +13,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -27,8 +28,6 @@ import { fileURLToPath } from 'node:url';
 import { fileTree } from './testlib/tree.ts';
 import * as install from '../scripts/install.ts';
 import * as updatePlan from '../scripts/update_plan.ts';
-import { antigravitySetupNotice } from '../scripts/lib/antigravity_setup.ts';
-import * as setupMemory from '../scripts/setup_memory.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DISPATCHER = join(REPO, 'bin/agent-workflows.ts');
@@ -138,19 +137,6 @@ function machinePath(): string {
   return join(ctx.tmp, 'machine-path');
 }
 
-/** The throwaway machine an in-process plan inspects. */
-function machine(): updatePlan.PlanOptions['machine'] {
-  return {
-    env: {
-      HOME: machineHome(),
-      XDG_CONFIG_HOME: machineXdg(),
-      PATH: machinePath(),
-    },
-    home: machineHome(),
-    platform: 'linux',
-  };
-}
-
 function prepareMachineFixture(): void {
   for (const path of [machineHome(), machineXdg(), machinePath()]) {
     mkdirSync(path, { recursive: true });
@@ -233,11 +219,6 @@ interface FixtureOptions {
    * scripts/update_plan.ts, 'registration' drops the dispatcher's
    * update registration. */
   predatesPlanner?: 'script' | 'registration';
-  /** The target setup_memory moves the current policy block to
-   * PREVIOUS_BLOCK and ships a new block. Requires `dispatcher`. */
-  targetMemoryPolicy?: boolean;
-  /** The target changes only a transitive memory-setup dependency. */
-  targetMemoryDependency?: boolean;
   /** The target changes only a transitive install dependency. */
   targetInstallDependency?: boolean;
   /** The recorded pin ships add-integration and the target removes it. */
@@ -269,8 +250,7 @@ function buildFixture(options: FixtureOptions = {}): void {
   for (const root of [ctx.project, ctx.upstream]) gitOk(root, 'init', '-q');
 
   // Old revision. The library also ships the memory capability's skill;
-  // toolkit() keeps it out of a routine refresh, but setup_memory's
-  // preflight expects it at the pin.
+  // toolkit() adds it only for an enabled Basic Memory choice.
   skill(ctx.upstream, 'shape-issue');
   skill(ctx.upstream, 'review-issue');
   skill(ctx.upstream, 'setup-basic-memory');
@@ -360,51 +340,12 @@ function buildFixture(options: FixtureOptions = {}): void {
   if (options.targetRetiresIntegration) {
     gitOk(ctx.upstream, 'rm', '-qr', '.agents/skills/add-integration');
   }
-  if (options.targetMemoryDependency) {
-    writeText(
-      join(ctx.upstream, 'scripts/mcp_configure.ts'),
-      readFileSync(join(ctx.upstream, 'scripts/mcp_configure.ts'), 'utf8') +
-        '\n// target-only memory dependency revision\n',
-    );
-  }
   if (options.targetInstallDependency) {
     writeText(
       join(ctx.upstream, 'scripts/lib/pyrepr.ts'),
       readFileSync(join(ctx.upstream, 'scripts/lib/pyrepr.ts'), 'utf8') +
         '\n// target-only install dependency revision\n',
     );
-  }
-  if (options.targetMemoryPolicy) {
-    const setupPath = join(ctx.upstream, 'scripts/setup_memory.ts');
-    let text = readFileSync(setupPath, 'utf8');
-    const previousDeclaration =
-      'const PREVIOUS_BLOCK =\n' +
-      '  START +\n' +
-      "  '\\n## Development memory\\n\\nRead `.agents/memory/config.md` before using' +\n" +
-      "  ' Basic Memory in this checkout.\\n' +\n" +
-      '  END;';
-    const currentDeclaration =
-      'export const BLOCK =\n' +
-      '  START +\n' +
-      "  '\\n## Development memory\\n\\nSave project decisions, findings, and handoffs' +\n" +
-      "  ' to Basic Memory. Read `.agents/memory/config.md` before saving. If Basic' +\n" +
-      "  ' Memory is unavailable, report the note as unsaved in the handoff and do' +\n" +
-      "  ' not fall back to client-native memory.\\n' +\n" +
-      '  END;';
-    const targetDeclaration =
-      'export const BLOCK =\n' +
-      '  START +\n' +
-      "  '\\n## Development memory\\n\\nTarget reviewed memory policy: save project decisions' +\n" +
-      "  ' to Basic Memory. Read `.agents/memory/config.md` before saving.\\n' +\n" +
-      '  END;';
-    assert.ok(text.includes(previousDeclaration));
-    assert.ok(text.includes(currentDeclaration));
-    text = text.replace(
-      previousDeclaration,
-      currentDeclaration.replace('export const BLOCK', 'const PREVIOUS_BLOCK'),
-    );
-    text = text.replace(currentDeclaration, targetDeclaration);
-    writeText(setupPath, text);
   }
   gitOk(ctx.upstream, 'add', '.');
   commit(ctx.upstream, 'library target');
@@ -433,7 +374,6 @@ function plan(
 ): updatePlan.PlanDocument {
   return updatePlan.plan(ctx.source, ctx.project, {
     target,
-    machine: machine(),
     ...options,
   });
 }
@@ -548,93 +488,40 @@ function runPlannedCommand(command: string): {
 }
 
 /**
- * Reviewed routing input in the helper's own format — the same shape as
- * `docs/memory/examples/*.toml` — never a placeholder `config.md` the
- * helper would refuse.
+ * A tracked AGENTS.md routing block in the shipped format. The plan only
+ * detects whether a block exists; it never parses or rewrites one.
  */
-const ROUTING_TOML = `schema_version = 2
-[project]
-id = "consumer"
-[memory]
-write_project = "consumer"
-search_projects = ["consumer", "shared-engineering"]
-related_projects = []
-mcp_server = "basic_memory"
-`;
-const PREVIOUS_MEMORY_BLOCK =
+const CURRENT_MEMORY_BLOCK =
   '<!-- agent-workflows:memory:start -->\n' +
   '## Development memory\n\n' +
-  'Read `.agents/memory/config.md` before using Basic Memory in this checkout.\n' +
+  'Save project decisions, findings, and handoffs to Basic Memory rather than client-native memory. Pass `project` explicitly on every scoped Basic Memory MCP call; do not rely on or change the service\'s default project. Use `search_projects` for default reads and `related_projects` only for a task-specific reason; routing identifies the destination and does not authorize writes. If Basic Memory is unavailable, report the note as unsaved in the handoff and do not fall back to client-native memory.\n\n' +
+  '- `write_project`: `consumer`\n' +
+  '- `search_projects`: `consumer`, `shared-engineering`\n' +
+  '- `related_projects`: (none)\n' +
   '<!-- agent-workflows:memory:end -->';
-const EXPECTED_MEMORY_BLOCK =
+const LEGACY_MEMORY_POINTER =
   '<!-- agent-workflows:memory:start -->\n' +
   '## Development memory\n\n' +
   'Save project decisions, findings, and handoffs to Basic Memory. Read `.agents/memory/config.md` before saving. If Basic Memory is unavailable, report the note as unsaved in the handoff and do not fall back to client-native memory.\n' +
   '<!-- agent-workflows:memory:end -->';
-const TARGET_MEMORY_BLOCK =
-  '<!-- agent-workflows:memory:start -->\n' +
-  '## Development memory\n\n' +
-  'Target reviewed memory policy: save project decisions to Basic Memory. Read `.agents/memory/config.md` before saving.\n' +
-  '<!-- agent-workflows:memory:end -->';
 
-function routingToml(clients?: string[]): string {
-  if (clients === undefined) return ROUTING_TOML;
-  return (
-    ROUTING_TOML +
-    '[connection]\n' +
-    `clients = [${clients.map((client) => `"${client}"`).join(', ')}]\n`
-  );
-}
+type BlockState = 'current' | 'absent' | 'legacy' | 'customized';
 
-function generatedRouting(toml = ROUTING_TOML): string {
-  const data = setupMemory.config_data(
-    setupMemory.parse_routing(toml, 'test routing'),
-  ) as Parameters<typeof setupMemory.policy>[0];
-  return setupMemory.policy(data);
-}
-
-type RoutingState =
-  | 'current'
-  | 'missing'
-  | 'stale'
-  | 'python-era'
-  | 'customized';
-
-function writeRouting(
-  instructions: RoutingState = 'current',
-  clients?: string[],
-): void {
-  const toml = routingToml(clients);
-  writeText(join(ctx.project, '.agents/memory/config.toml'), toml);
-  const generated = generatedRouting(toml);
-  const target = join(ctx.project, '.agents/memory/config.md');
-  if (instructions === 'current') {
-    writeText(target, generated);
-  } else if (instructions === 'stale') {
-    // An earlier generated variant: replaceable, therefore stale.
-    writeText(target, setupMemory.previous_generated(generated)[0]);
-  } else if (instructions === 'python-era') {
-    // The exact text that releases v0.4.0 through v0.5.0 of the earlier
-    // private repository generated: the connection
-    // paragraph named the Python helper (#139).
-    writeText(
-      target,
-      generated.replace(
-        '`setup_memory_connections`',
-        '`setup_memory_connections.py`',
-      ),
-    );
-  } else if (instructions === 'customized') {
-    writeText(target, '# hand-edited routing\n');
-  }
-}
-
-function enableMemory(
-  instructions: RoutingState = 'current',
-  clients?: string[],
-): void {
+/** Record the enabled choice and commit AGENTS.md in the given block state. */
+function enableMemory(block: BlockState = 'current'): void {
   writeCapabilities('enabled');
-  writeRouting(instructions, clients);
+  const text = {
+    current: CURRENT_MEMORY_BLOCK,
+    absent: null,
+    legacy: LEGACY_MEMORY_POINTER,
+    customized: CURRENT_MEMORY_BLOCK.replace('Save project', 'Always save project'),
+  }[block];
+  writeText(
+    join(ctx.project, 'AGENTS.md'),
+    '# Consumer rules\n\n' + (text === null ? 'No memory block.\n' : `${text}\n`),
+  );
+  gitOk(ctx.project, 'add', 'AGENTS.md');
+  commit(ctx.project, 'memory block');
 }
 
 function followUpKinds(document: updatePlan.PlanDocument): string[] {
@@ -650,121 +537,6 @@ describe('UpdatePlanTests', () => {
 
   afterEach(() => {
     rmSync(ctx.tmp, { recursive: true, force: true });
-  });
-
-  test('reports missing Antigravity configuration without changing the upgrade', () => {
-    cpSync(
-      join(REPO, 'tests/fixtures/mcp-requirements/public-remote.json'),
-      join(ctx.project, '.agents/mcp-requirements.json'),
-    );
-    const before = fileTree(ctx.project);
-    const document = plan();
-    assert.equal(document.status, 'ready');
-    assert.match(document.notes.join('\n'), /mcp_config.json is absent/);
-    assert.deepEqual(fileTree(ctx.project), before);
-  });
-
-  test('unusual MCP requirements manifest is reported without hanging', () => {
-    if (process.platform === 'win32') return;
-    const cases = [
-      { kind: 'fifo', description: 'a named pipe' },
-      { kind: 'broken-link', description: 'a broken symbolic link' },
-      { kind: 'directory', description: 'a directory' },
-    ];
-    for (const testCase of cases) {
-      const manifest = join(ctx.project, '.agents/mcp-requirements.json');
-      try {
-        mkdirSync(dirname(manifest), { recursive: true });
-        if (testCase.kind === 'fifo') {
-          const fifo = spawnSync('mkfifo', [manifest], { encoding: 'utf8' });
-          assert.equal(fifo.status, 0, fifo.stderr);
-        } else if (testCase.kind === 'broken-link') {
-          symlinkSync('missing-target', manifest);
-        } else {
-          mkdirSync(manifest, { recursive: true });
-        }
-        const script =
-          `import * as updatePlan from './scripts/update_plan.ts';\n` +
-          `const home = ${JSON.stringify(machineHome())};\n` +
-          `const document = updatePlan.plan(\n` +
-          `  ${JSON.stringify(ctx.source)},\n` +
-          `  ${JSON.stringify(ctx.project)},\n` +
-          '  {\n' +
-          '    target: null,\n' +
-          '    machine: {\n' +
-          '      env: {\n' +
-          '        HOME: home,\n' +
-          `        XDG_CONFIG_HOME: ${JSON.stringify(machineXdg())},\n` +
-          `        PATH: ${JSON.stringify(machinePath())},\n` +
-          '      },\n' +
-          '      home,\n' +
-          "      platform: 'linux',\n" +
-          '    },\n' +
-          '  },\n' +
-          ');\n' +
-          `process.stdout.write(JSON.stringify({\n` +
-          `  notice: document.notes.find((note) =>\n` +
-          `    note.includes('.agents/mcp-requirements.json')\n` +
-          '  ) ?? null,\n' +
-          '}));\n';
-        const child = spawnSync(
-          process.execPath,
-          ['--input-type=module', '-e', script],
-          { cwd: REPO, encoding: 'utf8', timeout: 5000 },
-        );
-        assert.equal(child.error, undefined, `${testCase.kind} timed out`);
-        assert.equal(child.status, 0, child.stderr);
-        const outcome = JSON.parse(child.stdout) as { notice: string | null };
-        assert.ok(
-          outcome.notice?.includes(
-            `.agents/mcp-requirements.json is ${testCase.description}`,
-          ),
-          `${testCase.kind}: ${outcome.notice}`,
-        );
-        const stats = lstatSync(manifest);
-        if (testCase.kind === 'fifo') assert.ok(stats.isFIFO());
-        else if (testCase.kind === 'directory') assert.ok(stats.isDirectory());
-        else assert.ok(stats.isSymbolicLink());
-      } finally {
-        rmSync(manifest, { recursive: true, force: true });
-      }
-    }
-  });
-
-  test('requirements manifest symlink to a regular file still counts', () => {
-    const target = join(ctx.project, '.agents/requirements-target.json');
-    const manifest = join(ctx.project, '.agents/mcp-requirements.json');
-    cpSync(
-      join(REPO, 'tests/fixtures/mcp-requirements/public-remote.json'),
-      target,
-    );
-    symlinkSync('requirements-target.json', manifest);
-    const notice = antigravitySetupNotice(ctx.project);
-    assert.match(notice ?? '', /mcp_config\.json is absent/);
-    assert.ok(isSymlink(manifest));
-  });
-
-  test('mcp advisory failure stays inside the section and never blocks', () => {
-    const document = plan(null, {
-      machine: {
-        env: {
-          get CLAUDE_CONFIG_DIR(): string {
-            throw new Error('fixture exception must not leak');
-          },
-        },
-      },
-    });
-
-    assert.equal(document.status, 'ready');
-    assert.equal(document.mcp.state, 'incomplete');
-    assert.equal(document.mcp.finding_count, 1);
-    assert.equal(document.mcp.manifest.state, 'could-not-be-checked');
-    const output = `${updatePlan.renderText(document)}\n${JSON.stringify(document)}`;
-    assert.ok(!output.includes('fixture exception must not leak'));
-    assert.match(
-      updatePlan.renderText(document),
-      /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m,
-    );
   });
 
   test('test_routine_refresh_is_ready', () => {
@@ -1038,7 +810,6 @@ describe('UpdatePlanTests', () => {
     const local: string[][] = [];
     const document = updatePlan.plan(ctx.source, ctx.project, {
       target: ctx.target,
-      machine: machine(),
       runGitImpl: (root, args, extraEnv) => {
         if (extraEnv?.GIT_NO_LAZY_FETCH === '1') local.push(args);
         return updatePlan.runPlanGit(root, args, extraEnv);
@@ -1057,7 +828,6 @@ describe('UpdatePlanTests', () => {
       const calls: string[][] = [];
       updatePlan.plan(ctx.source, ctx.project, {
         target,
-        machine: machine(),
         runGitImpl: (root, args) => {
           calls.push(args);
           return updatePlan.runPlanGit(root, args);
@@ -1118,17 +888,13 @@ describe('UpdatePlanTests', () => {
 
   test('test_unregistered_or_missing_pin_stops_not_pinned', () => {
     // The upstream checkout is outside the consumer.
-    const outside = updatePlan.plan(ctx.upstream, ctx.project, {
-      machine: machine(),
-    });
+    const outside = updatePlan.plan(ctx.upstream, ctx.project);
     assert.equal(outside.status, 'stop');
     assert.deepEqual(stopCodes(outside), ['not-pinned']);
     // A copied library directory inside the consumer is not a pin.
     const copy = join(ctx.project, 'library-copy');
     cpSync(ctx.source, copy, { recursive: true });
-    const copied = updatePlan.plan(copy, ctx.project, {
-      machine: machine(),
-    });
+    const copied = updatePlan.plan(copy, ctx.project);
     assert.equal(copied.status, 'stop');
     assert.deepEqual(stopCodes(copied), ['not-pinned']);
   });
@@ -1342,7 +1108,6 @@ describe('UpdatePlanTests', () => {
       code: 'EIO',
     });
     const document = updatePlan.plan(ctx.source, ctx.project, {
-      machine: machine(),
       runGitImpl: () => {
         throw failure;
       },
@@ -1360,22 +1125,22 @@ describe('UpdatePlanTests', () => {
   });
 
   test('test_late_inspection_failure_preserves_edits_already_proven', () => {
-    // A filesystem/Git failure late in memory inspection still returns
-    // the install edits proven by earlier phases, explicitly scoped as
+    // A filesystem/Git failure late in inspection still returns the
+    // install edits proven by earlier phases, explicitly scoped as
     // incomplete rather than cleared into a false clean bill.
     enableMemory();
+    writeT3Config({});
+    writeText(join(ctx.project, '.agent-workflows-t3.mjs'), '// launcher\n');
     const failure = Object.assign(new Error('simulated late OS failure'), {
       code: 'EIO',
     });
-    const document = updatePlan.plan(ctx.source, ctx.project, {
-      machine: machine(),
+    // The T3 phase reads the launcher template at the adopted target; failing
+    // that read is the late failure, after earlier phases proved their edits.
+    const document = plan(ctx.target, {
       runGitImpl: (root, args) => {
         if (
-          args.length === 4 &&
-          args[0] === 'ls-files' &&
-          args[1] === '-z' &&
-          args[2] === '--' &&
-          args[3] === '.agents/memory'
+          args[0] === 'show' &&
+          args[args.length - 1].endsWith('scripts/t3_bootstrap.mjs')
         ) {
           throw failure;
         }
@@ -1853,6 +1618,34 @@ describe('FlagDecisionTests', () => {
     assert.ok(question.message.includes('explicitly selects'));
   });
 
+  test('test_claude_skills_question_carries_the_external_directory_refusal', () => {
+    enableMemory();
+    const outside = join(ctx.tmp, 'shared-skills');
+    mkdirSync(outside);
+    mkdirSync(join(ctx.project, '.claude'));
+    symlinkSync(outside, join(ctx.project, '.claude/skills'));
+    const document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    const question = document.owner_questions.find((entry) => entry.code === 'claude-skills');
+    assert.ok(question);
+    assert.match(question.message, /selecting Claude would be refused: Setup path escapes the consumer root/);
+    assert.deepEqual(readdirSync(outside), []);
+  });
+
+  test('test_claude_skills_question_refuses_library_and_git_storage', () => {
+    mkdirSync(join(ctx.project, '.claude'));
+    const link = join(ctx.project, '.claude/skills');
+    for (const target of [join(ctx.project, '.git/skills'), join(ctx.source, 'shared-skills')]) {
+      symlinkSync(target, link);
+      const document = plan();
+      const question = document.owner_questions.find((entry) => entry.code === 'claude-skills');
+      assert.ok(question);
+      assert.match(question.message, /selecting Claude would be refused: Setup path is inside library or Git storage/);
+      assert.ok(!existsSync(target));
+      rmSync(link);
+    }
+  });
+
   test('test_claude_skills_question_carries_the_import_refusal', () => {
     // install's CLAUDE.md preflight runs for the owner question too: a
     // linked CLAUDE.md without an AGENTS.md import would be refused —
@@ -2048,7 +1841,7 @@ describe('FollowUpTests', () => {
 
   test('test_claude_question_carries_a_memory_mirror_conflict', () => {
     // Memory enabled and no toolkit mirror: an owner-managed
-    // .claude/skills/setup-basic-memory would make setup_memory
+    // .claude/skills/setup-basic-memory would make install
     // --claude-skills refuse, so the Claude question carries it.
     enableMemory();
     writeText(
@@ -2058,7 +1851,7 @@ describe('FollowUpTests', () => {
     const document = plan();
     assert.equal(document.status, 'ready');
     assert.equal(decision(document, '--claude-skills').applies, false);
-    assert.ok(followUpKinds(document).includes('setup_memory'));
+    assert.deepEqual(followUpKinds(document), []);
     const question = document.owner_questions.find(
       (entry) => entry.code === 'claude-skills',
     );
@@ -2070,206 +1863,267 @@ describe('FollowUpTests', () => {
     );
   });
 
-  test('test_memory_enabled_plans_setup_and_preflight', () => {
+  test('test_memory_enabled_plans_the_skill_link_and_advisory_only', () => {
     enableMemory();
     const document = plan();
     assert.equal(document.status, 'ready');
-    const kinds = followUpKinds(document);
-    assert.deepEqual(kinds, ['setup_memory', 'memory_preflight']);
-    const setup = document.follow_ups[0];
-    // Nothing under .agents/memory/ is tracked and .gitignore lacks the
-    // line: sharing intent is undecided, so the plan asks the owner
-    // instead of inferring --share-config.
-    assert.ok(!setup.commands[0].includes('--share-config'));
-    assert.ok(setup.commands[1].endsWith('--check'));
-    assert.ok(!setup.commands[0].includes('--portable'));
-    assert.ok(!setup.commands[0].includes('--claude-skills'));
-    const question = document.owner_questions.find(
-      (entry) => entry.code === 'memory-share-config',
-    );
-    assert.ok(question, 'expected a memory-share-config question');
-    assert.ok(question.message.includes('/.agents/memory/'));
+    // No follow-up command: the installer links the setup skill and the
+    // skill guides any AGENTS.md routing edit. memory_preflight stays an
+    // advisory note so a missing release can never block the pin.
+    assert.deepEqual(followUpKinds(document), []);
+    assert.deepEqual(document.stops, []);
+    assert.ok(!questionCodes(document).includes('memory-share-config'));
     assert.ok(
-      question.message.includes('both setup_memory commands'),
-      question.message,
-    );
-  });
-
-  test('test_server_release_record_survives_update_refresh', () => {
-    rmSync(ctx.tmp, { recursive: true, force: true });
-    buildFixture({ dispatcher: true });
-    enableMemory();
-    const serverRecord =
-      '[server]\nrelease = "1.0.0"\nconfirmed_on = 2026-11-16\n';
-    const toml = ROUTING_TOML + serverRecord;
-    writeText(join(ctx.project, '.agents/memory/config.toml'), toml);
-    writeText(
-      join(ctx.project, '.agents/memory/config.md'),
-      generatedRouting(toml),
-    );
-    const document = plan();
-    assert.equal(
-      document.status,
-      'ready',
-      JSON.stringify(document.stops ?? document.owner_questions),
-    );
-    assert.ok(
-      !document.install.edits.some(
-        (edit) => edit.path === '.agents/memory/config.toml',
+      document.install.edits.some(
+        (edit) =>
+          edit.path === '.agents/skills/setup-basic-memory' &&
+          edit.change === 'install managed link',
       ),
       JSON.stringify(document.install.edits),
     );
-    const setup = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('setup_memory'),
+    assert.ok(
+      !JSON.stringify(document).includes('setup_memory'),
+      JSON.stringify(document),
     );
-    assert.ok(setup, 'expected a setup_memory follow-up');
-    const runPlanned = (command: string) => {
-      const words = command.split(' ');
-      assert.equal(words[0], 'node');
-      return spawnSync(process.execPath, words.slice(1), {
-        cwd: ctx.project,
-        encoding: 'utf8',
-        env: ENV,
-      });
-    };
-    const installResult = runPlanned(document.install.command);
-    assert.equal(installResult.status, 0, installResult.stderr);
-    const setupResult = runPlanned(setup.commands[0]);
-    assert.equal(setupResult.status, 0, setupResult.stderr);
-    assert.equal(
-      readFileSync(join(ctx.project, '.agents/memory/config.toml'), 'utf8'),
-      toml,
+    const advisory = document.notes.find((entry) =>
+      entry.includes('memory_preflight'),
     );
-    assert.match(
-      readFileSync(join(ctx.project, '.agents/memory/config.md'), 'utf8'),
-      /agent-workflows:memory-server-release/,
+    assert.ok(advisory, document.notes.join('\n'));
+    assert.ok(
+      advisory.includes('memory_preflight --project . --server-release') &&
+        advisory.includes('advisory only') &&
+        advisory.includes('never blocks updating') &&
+        !advisory.includes('[server]'),
+      advisory,
     );
-    const checkResult = runPlanned(setup.commands[1]);
-    assert.equal(checkResult.status, 0, checkResult.stderr);
+    // The routing block is the owner's: no AGENTS.md or ignore edit.
+    assert.ok(
+      !document.install.edits.some(
+        (edit) =>
+          edit.change === 'update managed Basic Memory policy' ||
+          edit.path === '.gitignore',
+      ),
+      JSON.stringify(document.install.edits),
+    );
   });
 
-  test('test_recorded_claude_auto_memory_optin_is_noted', () => {
-    // A consumer whose reviewed routing records [claude]
-    // auto_memory = "off" replays the opt-in through the ordinary
-    // setup_memory follow-up — no flag — when the Claude adapter
-    // applies; the plan note says what the rerun will do.
+  test('test_memory_enabled_claude_mirror_previews_the_skill_link', () => {
     enableMemory();
-    writeText(
-      join(ctx.project, '.agents/memory/config.toml'),
-      ROUTING_TOML + '[claude]\nauto_memory = "off"\n',
-    );
     mkdirSync(join(ctx.project, '.claude/skills'), { recursive: true });
     symlinkSync(
       '../../.agent-workflows/.agents/skills/shape-issue',
       join(ctx.project, '.claude/skills/shape-issue'),
     );
     const document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    assert.deepEqual(followUpKinds(document), []);
+    assert.ok(document.install.flags.includes('--claude-skills'));
+    for (const directory of ['.agents/skills', '.claude/skills']) {
+      assert.ok(
+        document.install.edits.some(
+          (edit) =>
+            edit.path === `${directory}/setup-basic-memory` &&
+            edit.change === 'install managed link',
+        ),
+        JSON.stringify(document.install.edits),
+      );
+    }
+  });
+
+  test('test_memory_declined_or_unrecorded_has_no_preflight_advisory', () => {
+    writeCapabilities('declined');
+    let document = plan();
+    assert.deepEqual(followUpKinds(document), []);
+    assert.ok(
+      !document.notes.some((entry) => entry.includes('memory_preflight')),
+      document.notes.join('\n'),
+    );
+    rmSync(join(ctx.project, '.agent-workflows-capabilities.json'));
+    document = plan();
+    assert.deepEqual(followUpKinds(document), []);
+    assert.ok(
+      !document.notes.some((entry) => entry.includes('memory_preflight')),
+      document.notes.join('\n'),
+    );
+  });
+
+  test('test_planned_install_links_the_memory_skill_and_keeps_the_routing_block', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const document = plan();
     assert.equal(
       document.status,
       'ready',
       JSON.stringify(document.stops ?? document.owner_questions),
     );
-    assert.equal(decision(document, '--claude-skills').applies, true);
-    const note = document.notes.find((entry) =>
-      entry.includes('auto-memory opt-in'),
-    );
-    assert.ok(note, document.notes.join('\n'));
-    assert.ok(note.includes('settings.local.json'), note);
-    assert.ok(note.includes('auto_memory = "off"'), note);
-    const setup = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('setup_memory'),
-    );
-    assert.ok(setup, 'expected a setup_memory follow-up');
-    assert.ok(!setup.commands[0].includes('--claude-auto-memory'));
-    // Without the Claude adapter the record stays inert and unremarked.
-    rmSync(join(ctx.project, '.claude/skills'), {
-      recursive: true,
-      force: true,
-    });
-    const plain = plan();
-    assert.equal(plain.status, 'ready');
+    assert.deepEqual(followUpKinds(document), []);
+    const installResult = runPlannedCommand(document.install.command);
+    assert.equal(installResult.status, 0, installResult.stdout + installResult.stderr);
+    const agents = readFileSync(join(ctx.project, 'AGENTS.md'), 'utf8');
+    assert.ok(agents.includes(CURRENT_MEMORY_BLOCK));
     assert.ok(
-      !plain.notes.some((entry) => entry.includes('auto-memory')),
-      plain.notes.join('\n'),
+      lstatSync(join(ctx.project, '.agents/skills/setup-basic-memory')).isSymbolicLink(),
     );
-  });
-
-  test('test_update_setup_memory_followup_replaces_previous_policy_block', () => {
-    rmSync(ctx.tmp, { recursive: true, force: true });
-    buildFixture({ dispatcher: true });
-    enableMemory();
-    const agents = join(ctx.project, 'AGENTS.md');
-    const prefix = '# Consumer rules\n\nowner prelude\n\n';
-    const suffix = '\n\nowner aftermath\n';
-    writeText(agents, prefix + PREVIOUS_MEMORY_BLOCK + suffix);
-    const document = plan();
-    assert.equal(document.status, 'ready');
-    assert.ok(!stopCodes(document).includes('memory-review'));
-    assert.ok(
-      document.install.edits.some(
-        (edit) =>
-          edit.path === 'AGENTS.md' &&
-          edit.change === 'update managed Basic Memory policy',
-      ),
-      JSON.stringify(document.install.edits),
-    );
-    const setup = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('setup_memory'),
-    );
-    assert.ok(setup, 'expected a setup_memory follow-up');
-    const runPlanned = (command: string) => {
-      const words = command.split(' ');
-      assert.equal(words[0], 'node');
-      return spawnSync(process.execPath, words.slice(1), {
-        cwd: ctx.project,
-        encoding: 'utf8',
-        env: dispatcherEnv(),
-      });
-    };
-    const installResult = runPlanned(document.install.command);
-    assert.equal(
-      installResult.status,
-      0,
-      installResult.stdout + installResult.stderr,
-    );
-    const installedAgents = readFileSync(agents, 'utf8');
-    assert.ok(installedAgents.includes(PREVIOUS_MEMORY_BLOCK));
-    const setupResult = runPlanned(setup.commands[0]);
-    assert.equal(setupResult.status, 0, setupResult.stdout + setupResult.stderr);
-    assert.equal(
-      readFileSync(agents, 'utf8'),
-      installedAgents.replace(PREVIOUS_MEMORY_BLOCK, EXPECTED_MEMORY_BLOCK),
-    );
-    const checkResult = runPlanned(setup.commands[1]);
+    const checkResult = runPlannedCommand(document.install.check_command);
     assert.equal(checkResult.status, 0, checkResult.stdout + checkResult.stderr);
+    assert.equal(existsSync(join(ctx.project, '.agents/memory')), false);
     const settled = plan();
     assert.equal(settled.status, 'ready', JSON.stringify(settled.stops));
     assert.deepEqual(settled.install.edits, []);
-    const settledTree = fileTree(ctx.project, /^\.git(\/|$)/);
-    const settledConfig = readFileSync(join(ctx.project, '.git/config'));
-    const rerun = runPlanned(settled.install.command);
-    assert.equal(rerun.status, 0, rerun.stdout + rerun.stderr);
-    assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), settledTree);
-    assert.ok(
-      readFileSync(join(ctx.project, '.git/config')).equals(settledConfig),
+    // The removed command is unknown to the dispatcher.
+    const removed = runDispatcher(
+      join(ctx.source, 'bin/agent-workflows.ts'),
+      ['setup_memory', '--project', '.'],
+      ctx.project,
     );
+    assert.equal(removed.status, 2);
+    assert.match(removed.stderr, /unknown command 'setup_memory'/);
+  });
+
+  test('test_leftover_memory_files_become_notes_and_are_never_edited', () => {
+    enableMemory();
+    writeText(join(ctx.project, '.agents/memory/config.toml'), '[claude]\nauto_memory = "off"\n');
+    writeText(join(ctx.project, '.agents/memory/config.md'), 'generated\n');
+    writeText(join(ctx.project, '.agents/memory-routing.md'), 'copy\n');
+    const before = fileTree(ctx.project, /^\.git(\/|$)/);
+    const document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    const legacy = document.notes.find((entry) =>
+      entry.startsWith('Legacy memory routing files are left in place'),
+    );
+    assert.ok(legacy, document.notes.join('\n'));
+    assert.ok(legacy.includes('.agents/memory/config.md, .agents/memory/config.toml'), legacy);
+    assert.ok(legacy.endsWith('see docs/memory/migration.md.'), legacy);
+    assert.ok(
+      document.notes.some((entry) =>
+        entry.startsWith('Legacy memory routing file is left in place and no longer read: .agents/memory-routing.md.'),
+      ),
+      document.notes.join('\n'),
+    );
+    assert.ok(!document.notes.some((entry) => entry.includes('auto-memory')));
+    assert.ok(
+      !document.install.edits.some((edit) => edit.path.startsWith('.agents/memory')),
+      JSON.stringify(document.install.edits),
+    );
+    assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
+  });
+
+  test('test_legacy_memory_artifacts_are_reported_without_enabled_memory', () => {
+    writeText(join(ctx.project, '.agents/memory/config.toml'), 'schema_version = 2\n');
+    writeText(join(ctx.project, 't3.json'), JSON.stringify({
+      scripts: [{ name: 'Worktree setup', command: 'node .agent-workflows/bin/agent-workflows.ts setup_memory' }],
+    }));
+    for (const choice of [null, 'declined']) {
+      if (choice !== null) writeCapabilities(choice);
+      const before = fileTree(ctx.project, /^\.git(\/|$)/);
+      const document = plan();
+      assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+      assert.ok(document.notes.some((note) => note.includes('.agents/memory/config.toml')));
+      assert.ok(document.notes.some((note) => note.includes('still runs a removed command (setup_memory)')));
+      assert.ok(!document.notes.some((note) => note.includes('no tracked Basic Memory routing block')));
+      assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
+    }
+  });
+
+  test('test_absent_or_outdated_routing_is_a_skill_note_never_a_stop', () => {
+    enableMemory('absent');
+    let document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    let note = document.notes.find((entry) =>
+      entry.startsWith('AGENTS.md has no tracked Basic Memory routing block'),
+    );
+    assert.ok(note, document.notes.join('\n'));
+    assert.ok(note.includes('invoke the setup-basic-memory skill'), note);
+    assert.ok(note.includes('public repository'), note);
+    assert.deepEqual(followUpKinds(document), []);
+    enableMemory('legacy');
+    writeText(join(ctx.project, '.agents/memory/config.toml'), 'schema_version = 2\n');
+    document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    note = document.notes.find((entry) =>
+      entry.includes('still points at the removed .agents/memory/config.md'),
+    );
+    assert.ok(note, document.notes.join('\n'));
+    assert.ok(note.includes('invoke the setup-basic-memory skill'), note);
+    assert.ok(
+      document.notes.some((entry) =>
+        /Legacy memory routing files are left in place.*config\.toml.*docs\/memory\/migration\.md/.test(entry),
+      ),
+      document.notes.join('\n'),
+    );
+    assert.deepEqual(followUpKinds(document), []);
+    assert.ok(!stopCodes(document).includes('memory-review'));
+  });
+
+  test('test_current_and_customized_routing_blocks_are_never_parsed_or_noted', () => {
+    for (const block of ['current', 'customized'] as const) {
+      enableMemory(block);
+      const before = fileTree(ctx.project, /^\.git(\/|$)/);
+      const document = plan();
+      assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+      assert.deepEqual(followUpKinds(document), []);
+      assert.ok(
+        !document.notes.some(
+          (entry) =>
+            entry.includes('routing block') ||
+            entry.includes('setup-basic-memory skill'),
+        ),
+        document.notes.join('\n'),
+      );
+      assert.ok(
+        !document.install.edits.some((edit) => edit.path === 'AGENTS.md' &&
+          edit.change.includes('Basic Memory')),
+      );
+      assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
+    }
+    // An unpaired marker is the owner's to review: a note, never a stop.
+    enableMemory('current');
+    const agents = join(ctx.project, 'AGENTS.md');
+    writeText(agents, '# Consumer rules\n<!-- agent-workflows:memory:start -->\n');
+    const unpaired = plan();
+    assert.equal(unpaired.status, 'ready', JSON.stringify(unpaired.stops));
+    assert.ok(
+      unpaired.notes.some((entry) =>
+        entry.startsWith('AGENTS.md has an unpaired Basic Memory routing marker'),
+      ),
+      unpaired.notes.join('\n'),
+    );
+  });
+
+  test('test_manifest_routing_source_key_is_noted_not_a_stop', () => {
+    enableMemory();
+    writeT3Config({ routing_source: '.agents/memory-routing.md' });
+    const document = plan();
+    assert.ok(!stopCodes(document).includes('t3-config'), JSON.stringify(document.stops));
+    assert.ok(
+      document.notes.includes(
+        '.agent-workflows-t3.json still declares memory.routing_source; this version ignores it. Remove it (see docs/memory/migration.md).',
+      ),
+      document.notes.join('\n'),
+    );
+    writeT3Config({});
+    assert.ok(
+      !plan().notes.some((entry) => entry.includes('routing_source')),
+    );
+    writeT3Config({ unknown: true });
+    assert.ok(stopCodes(plan()).includes('t3-config'));
   });
 
   test('test_pinned_plan_json_matches_actual_target_refresh', () => {
     // The issue reproduction: an older installed consumer is missing the
     // target-added skill in both managed link directories and still carries
-    // the previous generated memory policy. The pinned dispatcher's JSON
+    // a tracked memory routing block. The pinned dispatcher's JSON
     // preview names exactly the files the approved refresh then changes.
     rmSync(ctx.tmp, { recursive: true, force: true });
     buildFixture({ dispatcher: true, targetSkill: true });
     enableMemory();
-    writeText(join(ctx.project, '.gitignore'), '/.agents/memory/\n');
     writeText(
       join(ctx.project, 'AGENTS.md'),
       '# Consumer rules\n\n' +
         install.COLLAB_BLOCK +
         '\n\n' +
-        PREVIOUS_MEMORY_BLOCK +
+        CURRENT_MEMORY_BLOCK +
         '\n',
     );
     for (const name of [
@@ -2297,10 +2151,6 @@ describe('FollowUpTests', () => {
       {
         path: '.claude/skills/extra-skill',
         change: 'install managed link',
-      },
-      {
-        path: 'AGENTS.md',
-        change: 'update managed Basic Memory policy',
       },
     ]);
     assert.deepEqual(Object.keys(document.install).sort(), [
@@ -2330,12 +2180,10 @@ describe('FollowUpTests', () => {
     };
     const installResult = runPlanned(document.install.command);
     assert.equal(installResult.status, 0, installResult.stdout + installResult.stderr);
-    const setup = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('setup_memory'),
+    assert.ok(
+      !JSON.stringify(document.follow_ups).includes('setup_memory'),
+      JSON.stringify(document.follow_ups),
     );
-    assert.ok(setup, 'expected a setup_memory follow-up');
-    const setupResult = runPlanned(setup.commands[0]);
-    assert.equal(setupResult.status, 0, setupResult.stdout + setupResult.stderr);
 
     const after = fileTree(ctx.project, /^\.git(\/|$)/);
     const changed = [...after.keys()].filter((path) => {
@@ -2354,7 +2202,6 @@ describe('FollowUpTests', () => {
     assert.deepEqual(changed.sort(), [
       '.agents/skills/extra-skill',
       '.claude/skills/extra-skill',
-      'AGENTS.md',
     ]);
 
     const settled = runDispatcher(
@@ -2369,182 +2216,6 @@ describe('FollowUpTests', () => {
     const rerun = runPlanned(settledDocument.install.command);
     assert.equal(rerun.status, 0, rerun.stdout + rerun.stderr);
     assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), rerunTree);
-  });
-
-  test('test_target_only_memory_policy_change_is_scoped_not_predicted', () => {
-    for (const targetSkill of [false, true]) {
-      rmSync(ctx.tmp, { recursive: true, force: true });
-      buildFixture({
-        dispatcher: true,
-        targetMemoryPolicy: true,
-        targetSkill,
-      });
-      enableMemory();
-      writeText(join(ctx.project, '.gitignore'), '/.agents/memory/\n');
-      const agents = join(ctx.project, 'AGENTS.md');
-      const prefix = '# Consumer rules\n\n' + install.COLLAB_BLOCK + '\n\n';
-      writeText(agents, prefix + EXPECTED_MEMORY_BLOCK + '\n');
-      for (const name of [
-        'shape-issue',
-        'review-issue',
-        'setup-basic-memory',
-      ]) {
-        linkSkill(name);
-        linkSkill(name, '.claude/skills');
-      }
-
-      const dispatcher = join(ctx.source, 'bin/agent-workflows.ts');
-      const planned = runDispatcher(
-        dispatcher,
-        ['update', 'plan', '--target', ctx.target, '--json'],
-        ctx.project,
-      );
-      assert.equal(planned.status, 0, planned.stderr);
-      const document = JSON.parse(planned.stdout) as updatePlan.PlanDocument;
-      const expectedEdits = targetSkill
-        ? [
-            {
-              path: '.agents/skills/extra-skill',
-              change: 'install managed link',
-            },
-            {
-              path: '.claude/skills/extra-skill',
-              change: 'install managed link',
-            },
-          ]
-        : [];
-      assert.deepEqual(document.install.edits, expectedEdits);
-      assert.ok(
-        !document.install.edits.some(
-          (edit) =>
-            edit.path === 'AGENTS.md' &&
-            edit.change === 'update managed Basic Memory policy',
-        ),
-        JSON.stringify(document.install.edits),
-      );
-      const scoped = document.notes.find((note) =>
-        note.includes('memory setup edit preview is unsupported'),
-      );
-      assert.ok(scoped, document.notes.join('\n'));
-      assert.ok(scoped.includes('scripts/setup_memory.ts'), scoped);
-      assert.ok(scoped.includes('target code is not executed'), scoped);
-      assert.ok(scoped.includes('pin-only memory policy'), scoped);
-      const rendered = updatePlan.renderText(document);
-      assert.match(rendered, /memory setup edit preview is unsupported/);
-      assert.match(rendered, /pin-only memory policy/);
-      for (const edit of expectedEdits) {
-        assert.ok(
-          rendered.includes(`edit: ${edit.path} — ${edit.change}`),
-          rendered,
-        );
-      }
-
-      gitOk(ctx.source, 'checkout', '-q', '--detach', ctx.target);
-      gitOk(ctx.project, 'add', '.agent-workflows');
-      const before = fileTree(ctx.project, /^\.git(\/|$)/);
-      const installResult = runPlannedCommand(document.install.command);
-      assert.equal(
-        installResult.status,
-        0,
-        installResult.stdout + installResult.stderr,
-      );
-      const setup = document.follow_ups.find((entry) =>
-        entry.commands[0].includes('setup_memory'),
-      );
-      assert.ok(setup, 'expected a setup_memory follow-up');
-      const setupResult = runPlannedCommand(setup.commands[0]);
-      assert.equal(
-        setupResult.status,
-        0,
-        setupResult.stdout + setupResult.stderr,
-      );
-      assert.ok(readFileSync(agents, 'utf8').includes(TARGET_MEMORY_BLOCK));
-      assert.ok(!readFileSync(agents, 'utf8').includes(EXPECTED_MEMORY_BLOCK));
-      const setupCheck = runPlannedCommand(setup.commands[1]);
-      assert.equal(
-        setupCheck.status,
-        0,
-        setupCheck.stdout + setupCheck.stderr,
-      );
-
-      const after = fileTree(ctx.project, /^\.git(\/|$)/);
-      const changed = [...after.keys()].filter((path) => {
-        const previous = before.get(path);
-        const current = after.get(path);
-        return (
-          previous === undefined ||
-          current === undefined ||
-          previous.kind !== current.kind ||
-          !previous.bytes.equals(current.bytes)
-        );
-      });
-      for (const path of before.keys()) {
-        assert.ok(after.has(path), `${path} disappeared during the refresh`);
-      }
-      assert.deepEqual(
-        changed.sort(),
-        targetSkill
-          ? [
-              '.agents/skills/extra-skill',
-              '.claude/skills/extra-skill',
-              'AGENTS.md',
-            ]
-          : ['AGENTS.md'],
-      );
-
-      const settled = runDispatcher(
-        dispatcher,
-        ['update', 'plan', '--json'],
-        ctx.project,
-      );
-      assert.equal(settled.status, 0, settled.stderr);
-      const settledDocument = JSON.parse(
-        settled.stdout,
-      ) as updatePlan.PlanDocument;
-      assert.deepEqual(settledDocument.install.edits, []);
-      assert.ok(
-        !settledDocument.notes.some((note) =>
-          note.includes('memory setup edit preview is unsupported')
-        ),
-      );
-      const rerunTree = fileTree(ctx.project, /^\.git(\/|$)/);
-      const rerun = runPlannedCommand(settledDocument.install.command);
-      assert.equal(rerun.status, 0, rerun.stdout + rerun.stderr);
-      assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), rerunTree);
-    }
-  });
-
-  test('test_memory_dependency_change_scopes_memory_preview_without_link_loss', () => {
-    rmSync(ctx.tmp, { recursive: true, force: true });
-    buildFixture({ dispatcher: true, targetMemoryDependency: true });
-    enableMemory();
-    writeText(join(ctx.project, '.gitignore'), '/.agents/memory/\n');
-    const document = plan(ctx.target);
-    const scoped = document.notes.find((note) =>
-      note.includes('memory setup edit preview is unsupported'),
-    );
-    assert.ok(scoped, document.notes.join('\n'));
-    assert.ok(scoped.includes('runtime dependencies differ'), scoped);
-    assert.ok(
-      document.install.edits.some(
-        (edit) =>
-          edit.path === '.agents/skills/shape-issue' &&
-          edit.change === 'install managed link',
-      ),
-      JSON.stringify(document.install.edits),
-    );
-    assert.ok(
-      !document.install.edits.some(
-        (edit) =>
-          edit.path === '.agents/skills/setup-basic-memory' ||
-          edit.change === 'update managed Basic Memory policy',
-      ),
-      JSON.stringify(document.install.edits),
-    );
-    assert.match(
-      updatePlan.renderText(document),
-      /memory setup edit preview is unsupported/,
-    );
   });
 
   test('test_install_dependency_change_scopes_policy_and_retirement_only', () => {
@@ -2777,312 +2448,24 @@ describe('FollowUpTests', () => {
     assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), rerunTree);
   });
 
-  test('test_memory_setup_passes_share_config_when_memory_is_tracked', () => {
-    // Anything under .agents/memory/ tracked in the consumer index is
-    // established intent to share the directory.
-    enableMemory();
-    gitOk(ctx.project, 'add', '.agents/memory');
-    const document = plan();
-    const setup = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('setup_memory'),
-    );
-    assert.ok(setup);
-    assert.ok(setup.commands[0].includes('--share-config'));
-    assert.ok(setup.commands[1].includes('--share-config'));
-    assert.ok(!questionCodes(document).includes('memory-share-config'));
-    assert.ok(
-      !document.install.edits.some((edit) => edit.path === '.gitignore'),
-      JSON.stringify(document.install.edits),
-    );
-  });
-
-  test('test_memory_setup_omits_share_config_when_ignored', () => {
-    enableMemory();
-    writeText(join(ctx.project, '.gitignore'), '/.agents/memory/\n');
-    const document = plan();
-    const setup = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('setup_memory'),
-    );
-    assert.ok(setup);
-    assert.ok(!setup.commands[0].includes('--share-config'));
-    assert.ok(!questionCodes(document).includes('memory-share-config'));
-  });
-
-  test('test_memory_setup_mirrors_the_claude_decision', () => {
-    enableMemory();
-    mkdirSync(join(ctx.project, '.claude/skills'), { recursive: true });
-    symlinkSync(
-      '../../.agent-workflows/.agents/skills/shape-issue',
-      join(ctx.project, '.claude/skills/shape-issue'),
-    );
-    const document = plan();
-    const setup = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('setup_memory'),
-    );
-    assert.ok(setup);
-    assert.ok(setup.commands[0].includes('--claude-skills'));
-    assert.ok(!setup.commands[0].includes('--share-config'));
-    assert.ok(setup.commands[1].includes('--claude-skills'));
-    assert.ok(questionCodes(document).includes('memory-share-config'));
-  });
-
-  test('test_memory_connection_opt_in_notes_effects_and_asks_for_profile', () => {
-    // A reviewed [connection] table opts into generated client
-    // connection files: the plan names setup_memory's effects on this
-    // checkout and asks for the machine-local profile when absent.
-    const xdg = join(ctx.tmp, 'xdg');
-    const previousXdg = process.env.XDG_CONFIG_HOME;
-    process.env.XDG_CONFIG_HOME = xdg;
-    try {
-      enableMemory('current', ['claude', 'codex']);
-      const document = plan();
-      assert.equal(document.status, 'ready');
-      const note = document.notes.find((entry) =>
-        entry.includes('connection profile'),
-      );
-      assert.ok(note, document.notes.join('\n'));
-      assert.ok(
-        note.includes(
-          join(xdg, 'agent-workflows', 'memory-connection.toml'),
-        ),
-        note,
-      );
-      assert.ok(note.includes('.mcp.json'), note);
-      assert.ok(note.includes('.codex/config.toml'), note);
-      assert.ok(!note.includes('opencode.json'), note);
-      assert.ok(note.includes('connection drift'), note);
-      const incomplete = document.notes.find((entry) =>
-        entry.includes('memory connection edit preview is incomplete'),
-      );
-      assert.ok(incomplete, document.notes.join('\n'));
-      assert.ok(incomplete.includes('connection file and ownership'), incomplete);
-      assert.ok(
-        document.install.edits.some(
-          (edit) =>
-            edit.path === '.agents/skills/setup-basic-memory' &&
-            edit.change === 'install managed link',
-        ),
-        JSON.stringify(document.install.edits),
-      );
-      assert.ok(
-        !document.install.edits.some((edit) =>
-          ['.mcp.json', '.codex/config.toml'].includes(edit.path)
-        ),
-        JSON.stringify(document.install.edits),
-      );
-      assert.match(
-        updatePlan.renderText(document),
-        /memory connection edit preview is incomplete/,
-      );
-      const question = document.owner_questions.find(
-        (entry) => entry.code === 'memory-connection-profile',
-      );
-      assert.ok(question, 'expected a memory-connection-profile question');
-      assert.ok(
-        question.message.includes('never creates credentials'),
-        question.message,
-      );
-    } finally {
-      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = previousXdg;
-    }
-  });
-
-  test('test_memory_connection_profile_present_is_a_note_only', () => {
-    const xdg = join(ctx.tmp, 'xdg');
-    writeText(
-      join(xdg, 'agent-workflows', 'memory-connection.toml'),
-      'schema_version = 1\nendpoint = "https://memory.example.invalid"\n',
-    );
-    const previousXdg = process.env.XDG_CONFIG_HOME;
-    process.env.XDG_CONFIG_HOME = xdg;
-    try {
-      enableMemory('current', ['opencode']);
-      const document = plan();
-      assert.equal(document.status, 'ready');
-      const note = document.notes.find((entry) =>
-        entry.includes('connection profile'),
-      );
-      assert.ok(note, document.notes.join('\n'));
-      assert.ok(note.includes('opencode.json'), note);
-      assert.ok(
-        !questionCodes(document).includes('memory-connection-profile'),
-      );
-      assert.ok(
-        document.install.edits.some(
-          (edit) =>
-            edit.path === 'opencode.json' &&
-            edit.change === 'create managed memory connection',
-        ),
-        JSON.stringify(document.install.edits),
-      );
-      assert.ok(
-        document.install.edits.some(
-          (edit) =>
-            edit.path === '.agents/memory/connections.json' &&
-            edit.change === 'update memory connection ownership',
-        ),
-        JSON.stringify(document.install.edits),
-      );
-    } finally {
-      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = previousXdg;
-    }
-  });
-
-  test('preview ownership cleanup when a generated connection becomes tracked', () => {
-    const xdg = join(ctx.tmp, 'xdg');
-    writeText(
-      join(xdg, 'agent-workflows', 'memory-connection.toml'),
-      'schema_version = 1\nendpoint = "https://memory.example.invalid"\n',
-    );
-    const previousXdg = process.env.XDG_CONFIG_HOME;
-    process.env.XDG_CONFIG_HOME = xdg;
-    try {
-      enableMemory('current', ['opencode']);
-      setupMemory.setup(ctx.source, ctx.project);
-      gitOk(ctx.project, 'add', '-f', 'opencode.json');
-      const path = '.agents/memory/connections.json';
-      const ownership = join(ctx.project, path);
-      const before = readFileSync(ownership, 'utf8');
-      const preview = plan();
-      assert.equal(preview.status, 'ready');
-      assert.equal(readFileSync(ownership, 'utf8'), before);
-      assert.ok(preview.install.edits.some((edit) => edit.path === path));
-      setupMemory.setup(ctx.source, ctx.project);
-      assert.notEqual(readFileSync(ownership, 'utf8'), before);
-      assert.ok(!plan().install.edits.some((edit) => edit.path === path));
-    } finally {
-      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = previousXdg;
-    }
-  });
-
-  test('test_memory_enabled_without_routing_stops', () => {
-    writeCapabilities('enabled');
-    const document = plan();
-    assert.equal(document.status, 'stop');
-    assert.ok(stopCodes(document).includes('memory-routing-missing'));
-    assert.ok(
-      document.stops.some((stop) => stop.message.includes('setup-basic-memory')),
-    );
-  });
-
-  test('test_memory_enabled_with_missing_generated_routing_plans_setup', () => {
-    enableMemory('missing');
-    const document = plan();
-    assert.equal(document.status, 'ready');
-    const setup = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('setup_memory'),
-    );
-    assert.ok(setup, 'expected a setup_memory follow-up');
-    assert.ok(
-      document.notes.some(
-        (note) => note.includes('missing') && note.includes('regenerates'),
-      ),
-    );
-    assert.ok(
-      document.install.edits.some(
-        (edit) =>
-          edit.path === '.agents/memory/config.md' &&
-          edit.change === 'regenerate managed memory instructions',
-      ),
-      JSON.stringify(document.install.edits),
-    );
-  });
-
-  test('test_memory_enabled_with_stale_generated_routing_plans_setup', () => {
-    enableMemory('stale');
-    const document = plan();
-    assert.equal(document.status, 'ready');
-    assert.ok(
-      document.notes.some(
-        (note) => note.includes('stale') && note.includes('regenerates'),
-      ),
-    );
-    assert.ok(
-      document.install.edits.some(
-        (edit) =>
-          edit.path === '.agents/memory/config.md' &&
-          edit.change === 'regenerate managed memory instructions',
-      ),
-      JSON.stringify(document.install.edits),
-    );
-  });
-
-  test('test_memory_enabled_with_v050_connection_routing_plans_setup', () => {
-    enableMemory('python-era', ['claude', 'codex']);
-    const document = plan();
-    assert.equal(document.status, 'ready');
-    assert.ok(
-      document.notes.some(
-        (note) => note.includes('stale') && note.includes('regenerates'),
-      ),
-    );
-    assert.ok(
-      !stopCodes(document).includes('memory-instructions-customized'),
-    );
-  });
-
-  test('test_memory_enabled_with_edited_v050_connection_routing_stops', () => {
-    enableMemory('python-era', ['claude', 'codex']);
-    const instructions = join(
-      ctx.project,
-      '.agents/memory/config.md',
-    );
-    writeText(
-      instructions,
-      readFileSync(instructions, 'utf8') + 'Consumer note.\n',
-    );
-    const document = plan();
-    assert.equal(document.status, 'stop');
-    assert.ok(
-      stopCodes(document).includes('memory-instructions-customized'),
-    );
-    assert.ok(
-      !document.follow_ups.some((entry) =>
-        entry.commands[0].includes('setup_memory'),
-      ),
-    );
-  });
-
-  test('test_memory_enabled_with_invalid_routing_stops', () => {
-    writeCapabilities('enabled');
-    writeText(
-      join(ctx.project, '.agents/memory/config.toml'),
-      'schema_version = 1\n',
-    );
-    const document = plan();
-    assert.equal(document.status, 'stop');
-    assert.ok(stopCodes(document).includes('memory-routing-invalid'));
-    assert.ok(
-      document.stops.some((stop) =>
-        stop.message.includes('do not invent routing'),
-      ),
-    );
-  });
-
-  test('test_memory_enabled_with_customized_routing_stops', () => {
-    enableMemory('customized');
-    const document = plan();
-    assert.equal(document.status, 'stop');
-    assert.ok(
-      stopCodes(document).includes('memory-instructions-customized'),
-    );
-    assert.ok(
-      !document.follow_ups.some((entry) =>
-        entry.commands[0].includes('setup_memory'),
-      ),
-    );
-  });
-
-  test('test_memory_enabled_at_a_wrong_library_path_stops', () => {
+  test('test_memory_enabled_at_a_custom_library_path_uses_the_normal_install', () => {
+    // Memory no longer needs the conventional library path: the installer
+    // owns the link like any other skill, wherever the library lives.
     enableMemory();
     gitOk(ctx.project, 'mv', '.agent-workflows', 'toolkit');
     ctx.source = join(ctx.project, 'toolkit');
     const document = plan();
-    assert.equal(document.status, 'stop');
-    assert.ok(stopCodes(document).includes('memory-path'));
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    assert.ok(!stopCodes(document).includes('memory-path'));
+    assert.ok(document.install.command.includes('toolkit/bin/agent-workflows.ts'));
+    assert.ok(
+      document.install.edits.some(
+        (edit) =>
+          edit.path === '.agents/skills/setup-basic-memory' &&
+          edit.change === 'install managed link',
+      ),
+      JSON.stringify(document.install.edits),
+    );
   });
 
   test('test_missing_capabilities_is_a_question_not_a_stop', () => {
@@ -3093,6 +2476,23 @@ describe('FollowUpTests', () => {
     assert.ok(
       decision(document, '--memory').reason.includes('no choice is recorded'),
     );
+  });
+
+  test('test_t3_stale_launcher_requires_reviewed_refresh', () => {
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    writeT3Config({});
+    const launcher = join(ctx.project, '.agent-workflows-t3.mjs');
+    const template = join(ctx.source, 'scripts/t3_bootstrap.mjs');
+    writeText(launcher, '// previous generated launcher\n');
+    const document = plan();
+    assert.ok(document.notes.some((note) =>
+      note.startsWith('Review .agent-workflows-t3.mjs') &&
+      note.includes('docs/memory/migration.md'),
+    ), document.notes.join('\n'));
+    assert.equal(readFileSync(launcher, 'utf8'), '// previous generated launcher\n');
+    writeText(launcher, readFileSync(template, 'utf8'));
+    assert.ok(!plan().notes.some((note) => note.startsWith('Review .agent-workflows-t3.mjs')));
   });
 
   test('test_t3_cutover_migration_commands', () => {
@@ -3172,7 +2572,7 @@ describe('FollowUpTests', () => {
     );
   });
 
-  test('test_t3_cutover_follows_the_memory_refresh', () => {
+  test('test_t3_cutover_has_no_memory_follow_up_for_a_memory_consumer', () => {
     rmSync(ctx.tmp, { recursive: true, force: true });
     buildFixture({ pythonEraOld: true, pinAt: 'base' });
     writeT3Config({ routing_source: null });
@@ -3183,8 +2583,8 @@ describe('FollowUpTests', () => {
         ? 'cutover'
         : entry.commands[0].split(' ')[2],
     );
-    assert.ok(kinds.indexOf('setup_memory') >= 0, kinds.join(','));
-    assert.ok(kinds.indexOf('setup_memory') < kinds.indexOf('cutover'));
+    assert.ok(kinds.includes('cutover'), kinds.join(','));
+    assert.ok(!kinds.includes('setup_memory'), kinds.join(','));
   });
 
   test('test_t3_python_action_alone_triggers_the_cutover', () => {
@@ -3398,26 +2798,26 @@ describe('FollowUpTests', () => {
     );
   });
 
-  test('test_t3_enabled_and_memory_enabled_adds_routing_source_check', () => {
+  test('test_t3_enabled_and_memory_enabled_has_no_routing_source_check', () => {
     enableMemory();
-    writeT3Config({
-      enabled: true,
-      routing_source: '.agents/memory-routing.md',
-    });
+    writeT3Config({});
     const document = plan();
     assert.equal(document.status, 'ready');
-    const routing = document.follow_ups.find((entry) =>
-      entry.commands[0].includes('--check-routing-source'),
+    assert.ok(
+      !document.follow_ups.some((entry) =>
+        entry.commands.some((command) => command.includes('routing-source')),
+      ),
+      JSON.stringify(document.follow_ups),
     );
-    assert.ok(routing, 'expected a routing-source follow-up');
-    assert.equal(routing.when, 'after the owner commits the pin');
-    const kinds = followUpKinds(document);
-    assert.deepEqual(kinds, [
-      'setup_memory',
-      't3_readiness',
-      't3_readiness',
-      'memory_preflight',
-    ]);
+    assert.deepEqual(followUpKinds(document), ['t3_readiness']);
+    assert.ok(
+      document.notes.some(
+        (entry) =>
+          entry.includes('memory_preflight') &&
+          entry.includes('advisory only'),
+      ),
+      document.notes.join('\n'),
+    );
   });
 
   test('test_unparseable_t3_config_stops', () => {
@@ -3586,7 +2986,7 @@ describe('HelperRefusalTests', () => {
     );
   });
 
-  test('test_memory_local_skill_override_stops_memory_review', () => {
+  test('test_memory_local_skill_override_stops_the_plan_like_install', () => {
     enableMemory();
     writeText(
       join(ctx.project, '.agents/skills/setup-basic-memory/SKILL.md'),
@@ -3597,19 +2997,16 @@ describe('HelperRefusalTests', () => {
     assert.ok(
       document.stops.some(
         (stop) =>
-          stop.code === 'memory-review' &&
-          stop.message.includes('Local skill override'),
+          stop.code === 'link-conflict' &&
+          stop.message.includes('Local skill conflict') &&
+          stop.message.includes('setup-basic-memory'),
       ),
       document.stops.map((stop) => stop.message).join('\n'),
     );
-    assert.ok(
-      !document.follow_ups.some((entry) =>
-        entry.commands[0].includes('setup_memory'),
-      ),
-    );
+    assert.deepEqual(followUpKinds(document), []);
   });
 
-  test('test_memory_conflicting_skill_link_stops_memory_review', () => {
+  test('test_memory_conflicting_skill_link_stops_the_plan_like_install', () => {
     enableMemory();
     mkdirSync(join(ctx.project, '.agents/skills'), { recursive: true });
     symlinkSync(
@@ -3621,14 +3018,15 @@ describe('HelperRefusalTests', () => {
     assert.ok(
       document.stops.some(
         (stop) =>
-          stop.code === 'memory-review' &&
-          stop.message.includes('Conflicting memory skill link'),
+          stop.code === 'link-conflict' &&
+          stop.message.includes('Conflicting symlink') &&
+          stop.message.includes('setup-basic-memory'),
       ),
       document.stops.map((stop) => stop.message).join('\n'),
     );
   });
 
-  test('test_memory_claude_skill_override_stops_memory_review', () => {
+  test('test_memory_claude_skill_override_stops_the_plan_like_install', () => {
     enableMemory();
     mkdirSync(join(ctx.project, '.claude/skills'), { recursive: true });
     symlinkSync(
@@ -3645,66 +3043,97 @@ describe('HelperRefusalTests', () => {
     assert.ok(
       document.stops.some(
         (stop) =>
-          stop.code === 'memory-review' &&
+          stop.code === 'link-conflict' &&
           stop.message.includes('.claude/skills/setup-basic-memory'),
       ),
       document.stops.map((stop) => stop.message).join('\n'),
     );
   });
 
-  test('test_memory_block_needing_migration_stops_memory_review', () => {
+  test('test_memory_skill_missing_from_the_destination_tree_stops', () => {
     enableMemory();
-    writeText(
-      join(ctx.project, 'AGENTS.md'),
-      '# Consumer rules\n\n' +
-        setupMemory.START +
-        '\nowner-edited memory policy\n' +
-        setupMemory.END +
-        '\n',
-    );
-    const document = plan();
+    gitOk(ctx.upstream, 'rm', '-qr', '.agents/skills/setup-basic-memory');
+    commit(ctx.upstream, 'drop memory skill');
+    const dropped = gitOk(ctx.upstream, 'rev-parse', 'HEAD');
+    const document = plan(dropped);
     assert.equal(document.status, 'stop');
     assert.ok(
       document.stops.some(
         (stop) =>
           stop.code === 'memory-review' &&
-          stop.message.includes('memory policy block'),
+          stop.message.includes('Expected memory skill missing from the pinned library'),
       ),
-      document.stops.map((stop) => stop.message).join('\n'),
-    );
-    assert.ok(
-      !document.install.edits.some(
-        (edit) => edit.change === 'update managed Basic Memory policy',
-      ),
-      JSON.stringify(document.install.edits),
+      JSON.stringify(document.stops),
     );
   });
 
-  test('test_memory_lifecycle_instructions_stop_memory_review', () => {
+  test('test_skill_directories_outside_the_root_stop_the_plan', () => {
+    enableMemory();
+    const outside = join(ctx.tmp, 'outside-skills');
+    mkdirSync(outside, { recursive: true });
+    mkdirSync(join(ctx.project, '.agents'), { recursive: true });
+    symlinkSync(outside, join(ctx.project, '.agents/skills'));
+    const document = plan();
+    assert.equal(document.status, 'stop');
+    assert.ok(
+      document.stops.some(
+        (stop) =>
+          stop.code === 'link-conflict' &&
+          stop.message.includes('escapes the consumer root'),
+      ),
+      JSON.stringify(document.stops),
+    );
+    assert.deepEqual(readdirSync(outside), []);
+  });
+
+  test('test_memory_routing_prose_is_never_a_stop_or_an_edit', () => {
+    // The owner's routing block is human-edited: the plan neither parses
+    // it nor promises a write; it only notes that the setup skill guides it.
+    enableMemory();
+    const agents = join(ctx.project, 'AGENTS.md');
+    for (const text of [
+      '# Consumer rules\n\n<!-- agent-workflows:memory:start -->\nowner-edited memory policy\n<!-- agent-workflows:memory:end -->\n',
+      '# Consumer rules\n\n<!-- agent-workflows:memory:start -->\nunterminated\n',
+    ]) {
+      writeText(agents, text);
+      const before = fileTree(ctx.project, /^\.git(\/|$)/);
+      const document = plan();
+      assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+      assert.ok(!stopCodes(document).includes('memory-review'));
+      assert.ok(
+        !document.install.edits.some(
+          (edit) => edit.change === 'update managed Basic Memory policy',
+        ),
+        JSON.stringify(document.install.edits),
+      );
+      assert.deepEqual(followUpKinds(document), []);
+      assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
+    }
+  });
+
+  test('test_memory_lifecycle_instructions_are_a_note_not_a_stop', () => {
     enableMemory();
     writeText(
       join(ctx.project, 'AGENTS.md'),
       '# Consumer rules\n\nSee workflow-memory-milestone for history.\n',
     );
+    const before = fileTree(ctx.project, /^\.git(\/|$)/);
     const document = plan();
-    assert.equal(document.status, 'stop');
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
     assert.ok(
-      document.stops.some(
-        (stop) =>
-          stop.code === 'memory-review' &&
-          stop.message.includes('Retire old lifecycle instructions'),
+      document.notes.some((note) =>
+        note.includes('AGENTS.md carries old memory lifecycle instructions'),
       ),
-      document.stops.map((stop) => stop.message).join('\n'),
+      document.notes.join('\n'),
     );
+    assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
   });
 
-  test('test_memory_legacy_capture_hook_stops_memory_review', () => {
-    // setup()'s own preflight refuses a retired memory_lifecycle.py
-    // capture hook — the plan reports the helper's message verbatim and
-    // schedules no setup follow-up.
+  test('test_memory_legacy_capture_hook_is_a_note_and_preserved', () => {
     enableMemory();
+    const hook = join(ctx.project, '.codex/hooks.json');
     writeText(
-      join(ctx.project, '.codex/hooks.json'),
+      hook,
       JSON.stringify({
         hooks: {
           Stop: [
@@ -3721,72 +3150,121 @@ describe('HelperRefusalTests', () => {
         },
       }) + '\n',
     );
+    const before = fileTree(ctx.project, /^\.git(\/|$)/);
     const document = plan();
-    assert.equal(document.status, 'stop');
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
     assert.ok(
-      document.stops.some(
-        (stop) =>
-          stop.code === 'memory-review' &&
-          stop.message.includes('Retire the old custom capture hook'),
+      document.notes.some((note) =>
+        note.includes('Retire the old custom capture hook in .codex/hooks.json'),
       ),
-      document.stops.map((stop) => stop.message).join('\n'),
+      document.notes.join('\n'),
+    );
+    assert.deepEqual(fileTree(ctx.project, /^\.git(\/|$)/), before);
+  });
+
+  test('test_memory_unusual_hook_file_is_bounded_and_noted', () => {
+    enableMemory();
+    mkdirSync(join(ctx.project, '.codex/hooks.json'), { recursive: true });
+    mkdirSync(join(ctx.project, '.claude'), { recursive: true });
+    symlinkSync(
+      join(ctx.tmp, 'missing-settings.json'),
+      join(ctx.project, '.claude/settings.json'),
+    );
+    const document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    assert.ok(
+      document.notes.some((note) =>
+        note.startsWith('.codex/hooks.json is a directory;'),
+      ),
+      document.notes.join('\n'),
     );
     assert.ok(
-      !document.follow_ups.some((entry) =>
-        entry.commands[0].includes('setup_memory'),
+      document.notes.some((note) =>
+        note.startsWith('.claude/settings.json is a broken symbolic link;'),
       ),
+      document.notes.join('\n'),
     );
   });
 
-  test('test_memory_invalid_connection_profile_stops_memory_review', () => {
-    // An existing but invalid machine profile — here a non-HTTP(S)
-    // endpoint — is setup()'s refusal, not an owner question: the plan
-    // stops memory-review with the helper's message.
-    const xdg = join(ctx.tmp, 'xdg');
+  test('test_t3_json_script_running_a_removed_memory_command_is_a_note', () => {
+    enableMemory();
     writeText(
-      join(xdg, 'agent-workflows', 'memory-connection.toml'),
-      'schema_version = 1\nendpoint = "ftp://memory.example.invalid"\n',
+      join(ctx.project, 't3.json'),
+      JSON.stringify({
+        scripts: [
+          {
+            id: 'worktree-setup',
+            name: 'Worktree setup',
+            command:
+              'node .agent-workflows/bin/agent-workflows.ts setup_memory --project . --check',
+          },
+          {
+            id: 'connections',
+            name: 'Connections',
+            command:
+              'node .agent-workflows/bin/agent-workflows.ts setup_memory_connections --project .',
+          },
+        ],
+      }) + '\n',
     );
-    const previousXdg = process.env.XDG_CONFIG_HOME;
-    process.env.XDG_CONFIG_HOME = xdg;
-    try {
-      enableMemory('current', ['codex']);
-      const document = plan();
-      assert.equal(document.status, 'stop');
+    const before = readFileSync(join(ctx.project, 't3.json'));
+    const document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    for (const label of ['Worktree setup', 'Connections']) {
       assert.ok(
-        document.stops.some(
-          (stop) =>
-            stop.code === 'memory-review' &&
-            stop.message.includes('Invalid machine connection profile') &&
-            stop.message.includes('http(s) URL'),
+        document.notes.some(
+          (note) =>
+            note.includes(`t3.json script "${label}" still runs a removed command`) &&
+            note.includes('docs/memory/migration.md'),
         ),
-        document.stops.map((stop) => stop.message).join('\n'),
+        document.notes.join('\n'),
       );
-      assert.ok(
-        !questionCodes(document).includes('memory-connection-profile'),
-      );
-      const incomplete = document.notes.find((entry) =>
-        entry.includes('memory connection edit preview is incomplete'),
-      );
-      assert.ok(incomplete, document.notes.join('\n'));
-      assert.ok(incomplete.includes('machine connection profile'), incomplete);
-      assert.ok(
-        document.install.edits.some(
-          (edit) =>
-            edit.path === '.agents/skills/shape-issue' &&
-            edit.change === 'install managed link',
-        ),
-        JSON.stringify(document.install.edits),
-      );
-      assert.ok(
-        !document.follow_ups.some((entry) =>
-          entry.commands[0].includes('setup_memory'),
-        ),
-      );
-    } finally {
-      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = previousXdg;
     }
+    assert.deepEqual(readFileSync(join(ctx.project, 't3.json')), before);
+  });
+
+  test('test_t3_json_script_running_retired_antigravity_command_is_a_note', () => {
+    writeText(
+      join(ctx.project, 't3.json'),
+      JSON.stringify({
+        scripts: [
+          {
+            id: 'antigravity',
+            name: 'Antigravity setup',
+            command:
+              'node .agent-workflows/bin/agent-workflows.ts setup_antigravity_mcp --project .',
+          },
+          {
+            id: 'both',
+            name: 'Combined',
+            command:
+              'node .agent-workflows/bin/agent-workflows.ts setup_memory --project . &&' +
+              ' node .agent-workflows/bin/agent-workflows.ts setup_antigravity_mcp',
+          },
+          { id: 'clean', name: 'Clean', command: 'npm ci' },
+        ],
+      }) + '\n',
+    );
+    const before = readFileSync(join(ctx.project, 't3.json'));
+    const document = plan();
+    assert.equal(document.status, 'ready', JSON.stringify(document.stops));
+    assert.ok(
+      document.notes.includes(
+        't3.json script "Antigravity setup" still runs a removed command' +
+          ' (setup_antigravity_mcp); edit the command to drop it; see docs/memory/migration.md.',
+      ),
+      document.notes.join('\n'),
+    );
+    assert.ok(
+      document.notes.some(
+        (note) =>
+          note.includes('t3.json script "Combined"') &&
+          note.includes('(setup_memory, setup_antigravity_mcp)'),
+      ),
+      document.notes.join('\n'),
+    );
+    assert.ok(!document.notes.some((note) => note.includes('t3.json script "Clean"')));
+    assert.deepEqual(readFileSync(join(ctx.project, 't3.json')), before);
   });
 
   test('test_malformed_library_lock_is_an_inspection_error', () => {
@@ -4016,7 +3494,6 @@ describe('DispatcherTests', () => {
     );
     assert.equal(dirty.status, 3);
     assert.match(dirty.stdout, /stop \[dirty\]/);
-    assert.match(dirty.stdout, /^mcp findings: 0 to review, 0 unknown \(this machine only\)$/m);
     unlinkSync(join(ctx.source, 'dirty.txt'));
   });
 
@@ -4049,49 +3526,114 @@ describe('DispatcherTests', () => {
     assert.equal(document.git.finding_count, 1);
   });
 
-  test('test_pinned_dispatcher_reports_mcp_findings_without_changing_exit', () => {
+  test('test_unrecorded_server_release_never_blocks_the_pin_plan', () => {
+    // Issue #92: memory enabled with no [server] table and no
+    // skills-lock.json still plans ready through the pinned dispatcher,
+    // in --json and text modes; the advisory renders only as a note.
     buildFixture({ dispatcher: true });
     enableMemory();
-    const endpoint = 'https://memory.example.test/mcp';
-    writeText(
-      join(ctx.project, '.mcp.json'),
-      JSON.stringify({
-        mcpServers: { basic_memory: { type: 'http', url: endpoint } },
-      }),
+    const dispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const json = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--project', '.', '--json'],
+      ctx.project,
     );
-    writeText(
-      join(machineHome(), '.claude/settings.json'),
-      JSON.stringify({ enabledMcpjsonServers: ['basic_memory'] }),
+    assert.equal(json.status, 0, json.stderr);
+    const document = JSON.parse(json.stdout) as updatePlan.PlanDocument;
+    assert.equal(document.status, 'ready');
+    assert.deepEqual(document.stops, []);
+    assert.deepEqual(followUpKinds(document), []);
+    const advisory = document.notes.find((entry) =>
+      entry.includes('memory_preflight'),
     );
-    const run = (...flags: string[]) => {
-      const result = runDispatcher(
-        join(ctx.source, 'bin/agent-workflows.ts'),
-        ['update', 'plan', '--project', '.', ...flags],
+    assert.ok(advisory, document.notes.join('\n'));
+    assert.ok(advisory.includes('memory_preflight --project .'), advisory);
+
+    const text = runDispatcher(
+      dispatcher,
+      ['update', 'plan', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(text.status, 0, text.stderr);
+    assert.match(text.stdout, /^note: memory_preflight/m);
+    assert.doesNotMatch(text.stdout, /^stop \[[^\]]*\]: .*memory_preflight/m);
+    assert.doesNotMatch(text.stdout, /^\s+\$ .*memory_preflight/m);
+  });
+
+  test('test_malformed_or_mismatched_skills_lock_never_blocks_the_pin_plan', () => {
+    // Issue #92: the plan never inspects skills-lock.json, so both a
+    // malformed lock (direct preflight exit 1) and an incompatible
+    // recorded server release vs. installed upstream skills (direct
+    // preflight exit 3) stay advisory and the pin refresh plans ready.
+    const assertPlanReady = (dispatcher: string) => {
+      const json = runDispatcher(
+        dispatcher,
+        ['update', 'plan', '--project', '.', '--json'],
         ctx.project,
       );
-      assert.equal(result.status, 0);
-      assert.equal(result.stderr, '');
-      assert.ok(!result.stdout.includes(endpoint));
-      return result.stdout;
+      assert.equal(json.status, 0, json.stderr);
+      const document = JSON.parse(json.stdout) as updatePlan.PlanDocument;
+      assert.equal(document.status, 'ready');
+      assert.deepEqual(document.stops, []);
+      assert.deepEqual(followUpKinds(document), []);
+      assert.ok(
+        document.notes.some(
+          (entry) =>
+            entry.includes('memory_preflight') &&
+            entry.includes('advisory only'),
+        ),
+        document.notes.join('\n'),
+      );
     };
 
-    const parsed = JSON.parse(run('--json')) as updatePlan.PlanDocument;
-    assert.equal(parsed.status, 'ready');
-    assert.equal(parsed.mcp.finding_count, 1);
-    assert.ok(parsed.mcp.manifest.notice?.includes('configure-mcp'));
-    assert.deepEqual(parsed.mcp.memory.harnesses, [
-      {
-        id: 'claude',
-        name: 'Claude Code',
-        status: 'registered',
-        reason: 'enabled entry `basic_memory` in project scope',
-      },
-    ]);
+    // Case 1: malformed skills-lock.json -> preflight exits 1, update plan exits 0.
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    writeText(join(ctx.project, 'skills-lock.json'), '{broken');
+    const brokenDispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const brokenPreflight = runDispatcher(
+      brokenDispatcher,
+      ['memory_preflight', '--project', '.'],
+      ctx.project,
+    );
+    assert.equal(brokenPreflight.status, 1, brokenPreflight.stderr);
+    assert.match(brokenPreflight.stderr, /Unreadable skills-lock\.json/);
+    assertPlanReady(brokenDispatcher);
 
-    const text = run();
-    assert.match(text, /^mcp findings: 1 to review, 0 unknown \(this machine only\)$/m);
-    assert.match(text, /^MCP findings \(this machine only\):$/m);
-    assert.match(text, /Claude Code: registered/);
+    // Case 2: a 0.23.2 server release (given with --server-release) + four v1.0.0 skills -> preflight
+    // exits 3 (incompatible), while update plan still exits 0 and plans ready.
+    rmSync(ctx.tmp, { recursive: true, force: true });
+    buildFixture({ dispatcher: true });
+    enableMemory();
+    const mismatchDispatcher = join(ctx.source, 'bin/agent-workflows.ts');
+    const skills: Record<string, Record<string, string>> = {};
+    for (const name of install.RETIRED_MEMORY_SKILLS) {
+      writeText(
+        join(ctx.project, '.agents/skills', name, 'SKILL.md'),
+        `# ${name}\n`,
+      );
+      skills[name] = {
+        source: 'basicmachines-co/basic-memory',
+        sourceType: 'github',
+        ref: 'v1.0.0',
+      };
+    }
+    writeText(
+      join(ctx.project, 'skills-lock.json'),
+      JSON.stringify({ version: 2, skills }) + '\n',
+    );
+    const mismatchPreflight = runDispatcher(
+      mismatchDispatcher,
+      ['memory_preflight', '--project', '.', '--server-release', '0.23.2'],
+      ctx.project,
+    );
+    assert.equal(mismatchPreflight.status, 3, mismatchPreflight.stderr);
+    assert.equal(
+      (JSON.parse(mismatchPreflight.stdout) as { verdict: string }).verdict,
+      'incompatible',
+    );
+    assertPlanReady(mismatchDispatcher);
   });
 
   test('test_pinned_dispatcher_self_referential_link_exits_3', () => {

@@ -2,7 +2,8 @@
 
 This page records which combinations of Basic Memory server, memory skills and
 client state work together, and the order in which to change them. Use it as
-the preflight reference before upgrading a shared service or updating a consumer.
+the preflight reference before upgrading a shared service or installing or
+upgrading a consumer's Basic Memory skills.
 
 Each statement is marked **observed** (run during this review) or **documented**
 (stated by upstream, not run here). Observed checks used disposable local
@@ -13,9 +14,9 @@ deployed service, HTTP transport, or a particular client.
 
 The version in the MCP handshake is not the Basic Memory release: one 1.0.0
 server announced 4.1.3. Never take the release from the handshake or from tool
-names, and never guess it. The owner confirms it on the service host and can
-[record it](configuration.md#recording-the-server-release) in the project's
-routing.
+names, and never guess it. The owner confirms it on the service host and
+[passes it](configuration.md#server-release) to `memory_preflight` with
+`--server-release`; nothing is recorded in the project.
 
 ## Reviewed sources
 
@@ -140,7 +141,7 @@ change is a single maintenance window per service.
 4. **Upgrade the server** to the reviewed release and confirm its version on
    the host.
 5. **Replace the skills** in each consumer with the matching release. Then
-   [record the release](configuration.md#recording-the-server-release) there.
+   [pass the release](configuration.md#server-release) to `memory_preflight`.
 6. **Restart every client** so it lists the new tools, and update any tool
    permission allowlist.
 7. **Verify per consumer** in a fresh session: project discovery, a scoped

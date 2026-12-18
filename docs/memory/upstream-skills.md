@@ -4,7 +4,7 @@ This library does not ship Basic Memory's skills. Each memory-enabled project
 installs them from the [Basic Memory repository](https://github.com/basicmachines-co/basic-memory/tree/main/skills),
 at the release that matches the server the project connects to. The library
 supplies routing and setup guidance only: `setup-basic-memory` and the
-generated `.agents/memory/config.md`.
+managed memory block in `AGENTS.md`.
 
 ## Why the release must match
 
@@ -52,6 +52,15 @@ tools, and update any tool permission list that names the old ones. Do not use
 `npx skills update` for these skills unless the server is being upgraded to
 upstream's latest in the same change.
 
+After installing or upgrading Basic Memory's upstream skills, verify local
+compatibility against the server release:
+
+```bash
+node .agent-workflows/bin/agent-workflows.ts memory_preflight --project . --server-release <version>
+```
+
+Always pass the release read on the service host; nothing is recorded.
+
 ## Tested versions
 
 | Server | Skills ref | Skills CLI | Result |
@@ -70,12 +79,13 @@ Library versions up to 0.2.1 linked `memory-notes`, `memory-capture`,
 `memory-continue` and `memory-schema` from the pinned library. After updating
 past that version:
 
-1. Run the library installer, then `setup_memory.ts`, as for any update. The
+1. Run the library installer as for any update. The
    installer removes those links when they are broken and point into the
    pinned library. It prints one `retired:` line per link. It does not touch a
    real directory or a link that points anywhere else.
-2. Setup replaces the generated `.agents/memory/config.md` when it is the
-   unmodified earlier text. A customized file is reported and kept.
+2. Review the managed memory block in `AGENTS.md` with the
+   `setup-basic-memory` skill; nothing rewrites it, and a customized block is
+   kept.
 3. Install the upstream skills with the command above.
 
 Do step 3 after the library update, not before: while the old links still

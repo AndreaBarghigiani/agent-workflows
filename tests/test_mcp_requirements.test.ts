@@ -4,26 +4,26 @@
  * parity drivers additionally compare full diagnostic output byte-for-byte.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, test } from 'node:test';
+import { describe, test, type TestContext } from 'node:test';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { ValidateFunction } from 'ajv';
 import {
-  applies,
   diagnostics,
   load,
-  loadManifest,
-  readiness,
-  unmet,
+  MANIFEST,
 } from '../scripts/mcp_requirements.ts';
 
 type Dict = Record<string, unknown>;
@@ -31,9 +31,6 @@ type Dict = Record<string, unknown>;
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const FIXTURES = join(ROOT, 'tests', 'fixtures', 'mcp-requirements');
 const SCHEMA = join(ROOT, 'docs', 'mcp-requirements.schema.json');
-const MEMORY_PROFILE =
-  'machine-local profile $XDG_CONFIG_HOME/agent-workflows/memory-connection.toml' +
-  ' (endpoint and bearer-token env-var name)';
 
 // Every key the manifest contract defines; anything else would be a
 // value-bearing field hiding behind additionalProperties.
@@ -136,7 +133,7 @@ describe('ManifestTests', () => {
     const service = (data.get('services') as Map<string, unknown>[])[0];
     // Guidance references the shipped client-connection contract; the
     // endpoint and bearer-token env-var name stay in the machine-local
-    // profile the manifest only points at.
+    // note the manifest only points at.
     assert.ok(
       (service.get('guidance') as string[]).includes(
         '.agents/skills/setup-basic-memory/references/client-connection.md',
@@ -146,7 +143,7 @@ describe('ManifestTests', () => {
     assert.ok(!connection.has('url'));
     assert.ok(
       (connection.get('local_config_ref') as string).includes(
-        'memory-connection.toml',
+        'machine-local note',
       ),
     );
   });
@@ -164,16 +161,11 @@ describe('ManifestTests', () => {
         }),
       ),
     );
-    const data = loadManifest(root);
+    const data = load(join(root, MANIFEST));
     assert.equal(
-      ((data?.get('services') ?? []) as Map<string, unknown>[])[0].get('id'),
+      (data.get('services') as Map<string, unknown>[])[0].get('id'),
       'example',
     );
-  });
-
-  test('test_absent_manifest_loads_none', () => {
-    const root = mkdtempSync(join(tmpdir(), 'mcp-req-'));
-    assert.equal(loadManifest(root), null);
   });
 
   test('test_fixtures_carry_only_names_and_references', () => {
@@ -402,157 +394,6 @@ describe('DiagnosticTests', () => {
     assert.throws(() => load(path, root), /version/);
     writeFileSync(path, '{not json');
     assert.throws(() => load(path, root), /Unreadable/);
-  });
-});
-
-describe('ReadinessTests', () => {
-  const portable = (): Map<string, unknown> =>
-    load(join(FIXTURES, 'portable.json'), ROOT);
-
-  test('test_one_manifest_satisfies_two_different_machines', () => {
-    // Machine A keeps the lint command in an exported env var and its
-    // memory profile names endpoint https://memory-a.tailnet/mcp with
-    // token env BASIC_MEMORY_API_TOKEN.
-    const machineA = {
-      env: ['TRACKER_API_TOKEN', 'LINT_MCP_COMMAND'],
-      local_config_refs: {
-        [MEMORY_PROFILE]: {
-          endpoint: 'https://memory-a.tailnet/mcp',
-          token_env: 'BASIC_MEMORY_API_TOKEN',
-        },
-      },
-    };
-    // Machine B resolves the same refs differently: the lint command is a
-    // machine-local setting, and its memory profile names endpoint
-    // https://nas.b.example/mcp with token env BM_TOKEN. The manifest —
-    // and the refs — are unchanged.
-    const machineB = {
-      env: ['TRACKER_API_TOKEN'],
-      local_config_refs: {
-        [MEMORY_PROFILE]: {
-          endpoint: 'https://nas.b.example/mcp',
-          token_env: 'BM_TOKEN',
-        },
-        LINT_MCP_COMMAND: { setting: 'mise task lint-mcp' },
-      },
-    };
-    for (const machine of [machineA, machineB]) {
-      let outcome = readiness(portable(), machine, 'implement-issue');
-      assert.equal(outcome['ready'], true, JSON.stringify(outcome));
-      assert.deepEqual(
-        new Set(outcome['satisfied'] as string[]),
-        new Set(['issue-tracker', 'basic-memory', 'local-lint']),
-      );
-      outcome = readiness(portable(), machine, 'shape-issue');
-      assert.equal(outcome['ready'], true, JSON.stringify(outcome));
-      assert.deepEqual(
-        new Set(outcome['satisfied'] as string[]),
-        new Set(['issue-tracker', 'basic-memory']),
-      );
-    }
-  });
-
-  test('test_registration_name_can_differ_from_service_id', () => {
-    const manifest = load(join(FIXTURES, 'basic-memory.json'), ROOT);
-    const machine = { registrations: { 'basic-memory': ['basic_memory_nas'] } };
-    assert.deepEqual(
-      unmet((manifest.get('services') as Map<string, unknown>[])[0], machine),
-      [],
-    );
-    const outcome = readiness(manifest, machine, 'deliver-issue');
-    assert.equal(outcome['ready'], true);
-    // Without any registration or local config the requirement is unmet,
-    // but the identity stays 'basic-memory' — no rename is implied.
-    const bare = readiness(manifest, {}, 'deliver-issue');
-    assert.deepEqual(
-      (bare['blocked'] as Dict[]).map((b) => b['id']),
-      ['basic-memory'],
-    );
-  });
-
-  test('test_required_unavailable_blocks_only_applicable_workflows', () => {
-    // TRACKER_API_TOKEN is absent: the required tracker blocks every
-    // workflow through '*', while the lint server (optional,
-    // implement-issue only) never blocks anything.
-    const outcome = readiness(portable(), {}, 'implement-issue');
-    assert.equal(outcome['ready'], false);
-    assert.deepEqual(
-      (outcome['blocked'] as Dict[]).map((b) => b['id']),
-      ['issue-tracker', 'basic-memory'],
-    );
-    assert.deepEqual(
-      (outcome['degraded'] as Dict[]).map((d) => d['id']),
-      ['local-lint'],
-    );
-  });
-
-  test('test_scoped_required_service_does_not_block_other_workflows', () => {
-    const manifest = validManifest({
-      services: [validService({
-        id: 'tracker', required: true, workflows: ['deliver-issue'],
-        connection: {
-          type: 'remote', url: 'https://x.example.test/',
-          auth: { mechanism: 'api-key', credential_ref: 'TRACKER_API_TOKEN' },
-        },
-      })],
-    });
-    const blocked = readiness(manifest, {}, 'deliver-issue');
-    assert.equal(blocked['ready'], false);
-    assert.deepEqual(
-      (blocked['blocked'] as Dict[]).map((b) => b['id']),
-      ['tracker'],
-    );
-    assert.equal(
-      readiness(manifest, {}, 'implement-issue')['ready'],
-      true,
-    );
-  });
-
-  test('test_optional_unavailable_never_blocks', () => {
-    const manifest = validManifest({
-      services: [validService({
-        id: 'docs', required: false, workflows: ['*'],
-        connection: { type: 'stdio', command_ref: 'DOCS_MCP_COMMAND' },
-      })],
-    });
-    const outcome = readiness(manifest, {}, 'implement-issue');
-    assert.equal(outcome['ready'], true);
-    assert.deepEqual(
-      (outcome['degraded'] as Dict[]).map((d) => d['id']),
-      ['docs'],
-    );
-  });
-
-  test('test_unmet_prerequisites_are_reported_per_service', () => {
-    const manifest = validManifest({
-      services: [validService({
-        id: 'lint',
-        connection: {
-          type: 'stdio', command_ref: 'LINT_MCP_COMMAND',
-          local_config_ref: 'lint notes',
-        },
-        credential_refs: ['LINT_BACKEND_TOKEN'],
-      })],
-    });
-    const missing = unmet((manifest['services'] as Dict[])[0], {});
-    assert.equal(missing.length, 3);
-    const text = missing.join('\n');
-    assert.ok(text.includes('LINT_MCP_COMMAND'));
-    assert.ok(text.includes('lint notes'));
-    assert.ok(text.includes('LINT_BACKEND_TOKEN'));
-    const machine = {
-      env: ['LINT_MCP_COMMAND', 'LINT_BACKEND_TOKEN'],
-      local_config_refs: ['lint notes'],
-    };
-    assert.deepEqual(unmet((manifest['services'] as Dict[])[0], machine), []);
-  });
-
-  test('test_applies', () => {
-    const star = validService({ workflows: ['*'] });
-    assert.equal(applies(star, 'anything'), true);
-    const scoped = validService({ workflows: ['deliver-issue'] });
-    assert.equal(applies(scoped, 'deliver-issue'), true);
-    assert.equal(applies(scoped, 'review-issue'), false);
   });
 });
 
@@ -877,3 +718,320 @@ describe('SchemaAgreementTests', () => {
   });
 });
 
+
+// Values the diagnostics must never repeat: a token and a machine path.
+const SECRET = 'SENTINEL-SECRET-7f3a';
+const MACHINE = '/Users/sentinel-owner/private/mcp.toml';
+const SENTINELS = [SECRET, 'sentinel-owner'];
+
+const SECRET_CONNECTIONS: Record<string, Dict> = {
+  userinfo: {
+    type: 'remote', url: `https://user:${SECRET}@docs.example.test/mcp`,
+  },
+  query: {
+    type: 'remote', url: `https://docs.example.test/mcp?token=${SECRET}`,
+  },
+  credentialRef: {
+    type: 'remote', url: 'https://docs.example.test/mcp',
+    auth: { mechanism: 'api-key', credential_ref: SECRET },
+  },
+  localConfigRef: { type: 'remote', local_config_ref: MACHINE },
+  commandRef: { type: 'stdio', command_ref: `${MACHINE} --token ${SECRET}` },
+};
+
+function assertNoSentinel(text: string): void {
+  for (const sentinel of SENTINELS) {
+    assert.ok(!text.includes(sentinel), `${sentinel} echoed in ${text}`);
+  }
+}
+
+function scratch(t: TestContext): string {
+  const root = mkdtempSync(join(tmpdir(), 'mcp-req-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function makeFifo(path: string): void {
+  const result = spawnSync('mkfifo', [path], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+}
+
+function loadError(path: string, root: string): string {
+  try {
+    load(path, root);
+  } catch (error) {
+    assert.equal((error as Error).name, 'ValueError');
+    return (error as Error).message;
+  }
+  assert.fail(`load accepted ${path}`);
+}
+
+describe('RedactionTests', () => {
+  const where = 'services[0]';
+  const envRule =
+    'must match ^[A-Z][A-Z0-9_]*$ — credential names only, never values';
+  const connectionProblems = (connection: Dict): string[] =>
+    diagnostics(
+      validManifest({ services: [validService({ connection })] }),
+      ROOT,
+    );
+
+  test('test_url_diagnostics_never_echo_the_url', () => {
+    const embedded =
+      `${where}.connection.url must not embed credentials; use` +
+      " 'credential_refs' to name the environment variable instead";
+    const parameterized =
+      `${where}.connection.url must not carry a query string or` +
+      ' fragment — parameterized endpoints belong to the machine-local' +
+      " details a 'local_config_ref' points at";
+    const host = `${SECRET}.example.test`;
+    const invalid = `${where}.connection.url is not a valid URL; `;
+    const cases: [string, string][] = [
+      [`https://user:${SECRET}@docs.example.test/mcp`, embedded],
+      [`https://docs.example.test/mcp?token=${SECRET}`, parameterized],
+      [`https://docs.example.test/mcp#${SECRET}`, parameterized],
+      [`http://docs.example.test/mcp?token=${SECRET}`,
+        `${where}.connection.url must be an https URL`],
+      [`https://[${SECRET}]/mcp`,
+        `${invalid}bracketed hosts are not supported — use a hostname or` +
+          " 'local_config_ref'"],
+      [`https://${host}:1:2/mcp`,
+        `${invalid}the host takes at most one ':port' suffix`],
+      [`https://docs.example.test:${SECRET}/mcp`,
+        `${invalid}the port must be numeric when present`],
+      [`https://${SECRET} /mcp`,
+        `${invalid}the host must be a dot-separated ASCII hostname of` +
+          ' letters, digits, hyphens and underscores — bracketed or' +
+          ' internationalized hosts belong in the machine-local details a' +
+          " 'local_config_ref' points at"],
+    ];
+    for (const [url, expected] of cases) {
+      assert.deepEqual(connectionProblems({ type: 'remote', url }), [expected]);
+      assertNoSentinel(expected);
+    }
+  });
+
+  test('test_credential_refs_entries_are_named_by_index', () => {
+    const found = diagnostics(
+      validManifest({
+        services: [validService({ credential_refs: ['API_KEY', SECRET] })],
+      }),
+      ROOT,
+    );
+    assert.deepEqual(found, [`${where}.credential_refs entry 1 ${envRule}`]);
+  });
+
+  test('test_credential_ref_is_not_echoed', () => {
+    assert.deepEqual(connectionProblems(SECRET_CONNECTIONS.credentialRef), [
+      `${where}.connection.auth.credential_ref ${envRule}`,
+    ]);
+  });
+
+  test('test_local_config_ref_is_not_echoed', () => {
+    assert.deepEqual(connectionProblems(SECRET_CONNECTIONS.localConfigRef), [
+      `${where}.connection.local_config_ref must not be an absolute or` +
+        ' machine-specific path; describe where the details live instead —' +
+        ' the path itself stays on the machine',
+    ]);
+  });
+
+  test('test_command_ref_is_not_echoed', () => {
+    assert.deepEqual(connectionProblems(SECRET_CONNECTIONS.commandRef), [
+      `${where}.connection.command_ref must be a name matching` +
+        ' ^[A-Za-z][A-Za-z0-9_.-]*$ — the environment variable or' +
+        ' machine-local setting holding the executable command, never the' +
+        ' command, its path or a command line',
+    ]);
+  });
+});
+
+describe('LoadFileTypeTests', () => {
+  const rejects = (path: string, root: string, problem: string) => {
+    const started = Date.now();
+    assert.equal(loadError(path, root), `${path} ${problem}; it was not read`);
+    assert.ok(Date.now() - started < 5000);
+  };
+
+  test('test_absent_path_is_named', (t) => {
+    const root = scratch(t);
+    rejects(join(root, 'manifest.json'), root, 'does not exist');
+  });
+
+  test('test_directory_is_not_read', (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    mkdirSync(path);
+    rejects(path, root, 'is a directory');
+  });
+
+  test('test_broken_symbolic_link_is_not_read', {
+    skip: process.platform === 'win32',
+  }, (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    symlinkSync(join(root, 'nowhere.json'), path);
+    rejects(path, root, 'is a broken symbolic link');
+  });
+
+  test('test_named_pipe_is_not_read', {
+    skip: process.platform === 'win32',
+  }, (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    makeFifo(path);
+    // In a bounded child process: an in-process `load` would block the runner
+    // forever, not fail, if the file-type probe ever regressed.
+    const result = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      "import { load } from './scripts/mcp_requirements.ts';" +
+        ` load(${JSON.stringify(path)}, ${JSON.stringify(root)})`,
+    ], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(
+      result.stderr.includes(`${path} is a named pipe; it was not read`),
+      result.stderr,
+    );
+  });
+
+  test('test_symbolic_link_to_a_manifest_is_still_read', {
+    skip: process.platform === 'win32',
+  }, (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    symlinkSync(join(FIXTURES, 'public-remote.json'), path);
+    assert.equal(load(path, ROOT).get('version'), 1n);
+  });
+
+  test('test_malformed_json_does_not_echo_the_document', (t) => {
+    const root = scratch(t);
+    const path = join(root, 'manifest.json');
+    for (const text of [
+      `{"token": "${SECRET}" oops}`,
+      `${SECRET}`,
+      `{"${SECRET}": "\\q"}`,
+    ]) {
+      writeFileSync(path, text);
+      const message = loadError(path, root);
+      assert.match(message, /^Unreadable /);
+      assertNoSentinel(message);
+    }
+  });
+});
+
+// The exact command the skill and the contract document give consumers.
+const CONSUMER_COMMAND =
+  'node --input-type=module -e "import { load } from' +
+  " './.agent-workflows/scripts/mcp_requirements.ts';" +
+  " try { load('.agents/mcp-requirements.json') }" +
+  ' catch (e) { console.error(e.message); process.exit(1) }"';
+
+describe('DocumentedConsumerInvocationTests', {
+  skip: process.platform === 'win32',
+}, () => {
+  const consumer = (t: TestContext): string => {
+    const root = scratch(t);
+    symlinkSync(ROOT, join(root, '.agent-workflows'));
+    mkdirSync(join(root, '.agents'));
+    writeFileSync(join(root, 'AGENTS.md'), '# Consumer\n');
+    return root;
+  };
+  const run = (root: string) =>
+    spawnSync('sh', ['-c', CONSUMER_COMMAND], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 20000,
+      env: {
+        ...process.env,
+        PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
+      },
+    });
+  const write = (root: string, manifest: Dict) =>
+    writeFileSync(join(root, MANIFEST), JSON.stringify(manifest));
+  const service = (overrides: Dict = {}) =>
+    validService({ guidance: ['AGENTS.md'], ...overrides });
+  const failure = (root: string): string => {
+    const result = run(root);
+    assert.equal(result.status, 1, result.stderr);
+    return result.stderr;
+  };
+
+  test('test_skill_and_contract_document_this_command', () => {
+    for (const path of [
+      '.agents/skills/configure-mcp/SKILL.md',
+      'docs/mcp-requirements.md',
+    ]) {
+      const text = readFileSync(join(ROOT, path), 'utf8');
+      assert.ok(text.includes(CONSUMER_COMMAND), path);
+    }
+  });
+
+  test('test_valid_manifest_is_silent', (t) => {
+    const root = consumer(t);
+    write(root, validManifest({ services: [service()] }));
+    const result = run(root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, '');
+  });
+
+  test('test_unsupported_version_fails_and_names_it', (t) => {
+    const root = consumer(t);
+    write(root, validManifest({ version: 99, services: [service()] }));
+    assert.match(failure(root), /unsupported 'version' 99/);
+  });
+
+  test('test_named_pipe_fails_instead_of_blocking', (t) => {
+    const root = consumer(t);
+    makeFifo(join(root, MANIFEST));
+    const result = run(root);
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /named pipe/);
+  });
+
+  test('test_directory_fails_and_names_it', (t) => {
+    const root = consumer(t);
+    mkdirSync(join(root, MANIFEST));
+    assert.match(failure(root), /directory/);
+  });
+
+  test('test_absent_manifest_fails_and_names_it', (t) => {
+    assert.match(failure(consumer(t)), /does not exist/);
+  });
+
+  test('test_failure_prints_no_stack_trace_or_library_path', (t) => {
+    const root = consumer(t);
+    write(root, validManifest({ version: 99, services: [service()] }));
+    const stderr = failure(root);
+    assert.match(stderr, /unsupported 'version' 99/);
+    assert.ok(!stderr.includes(ROOT), stderr);
+    assert.doesNotMatch(stderr, /^\s+at /m);
+    assert.doesNotMatch(stderr, /ValueError/);
+  });
+
+  test('test_rejected_secrets_reach_neither_stream', (t) => {
+    const root = consumer(t);
+    const connections = Object.values(SECRET_CONNECTIONS);
+    write(root, validManifest({
+      services: [
+        ...connections.map((connection, index) =>
+          service({ id: `service-${index}`, connection })),
+        service({ id: 'refs', credential_refs: [SECRET] }),
+      ],
+    }));
+    const result = run(root);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /must not embed credentials/);
+    assert.match(result.stderr, /credential_refs entry 0/);
+    assertNoSentinel(result.stdout);
+    assertNoSentinel(result.stderr);
+  });
+});

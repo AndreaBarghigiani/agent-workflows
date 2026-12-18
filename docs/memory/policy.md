@@ -2,9 +2,9 @@
 
 Save project decisions, findings and handoffs to Basic Memory, not to
 client-native memory. Server selection and note structure stay on demand in
-`.agents/memory/config.md` and Basic Memory's own skills.
+the managed memory block in `AGENTS.md` and Basic Memory's own skills.
 
-Read `.agents/memory/config.md` before native MCP operations. Use Basic Memory's
+Take the scopes from the managed memory block in `AGENTS.md` before native MCP operations. Use Basic Memory's
 own note, capture and resume skills when the project has installed them from the
 release matching its server, applying project routing to every scoped call even
 when upstream examples omit it. Tool names come from the deployed tool schemas.

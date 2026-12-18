@@ -140,14 +140,12 @@ Client MCP configuration and project routing are separate concerns:
   `read_note` returned a note by exact permalink. Neither call needed an
   explicit `project` argument — scoping resolved from the harness-configured
   server, because the fixture consumer declares no routing of its own.
-- Consumer project routing (`.agents/memory/config.md` and the manifest's
-  `memory.routing_source`) is a library artifact and stays independent of
-  the Devin client connection. Memory setup follows the shared connection
-  reference; no Devin-specific memory steps were required. The
-  [project-scope connection generation](memory/connections.md) takes no
-  Devin file because this toolkit does not write Devin configuration, so
-  `devin` is not a valid `clients` selection. That is a toolkit support
-  boundary, not evidence that Devin cannot read MCP configuration.
+- Consumer project routing (the managed memory block in the tracked
+  `AGENTS.md`) is a library artifact and stays independent of the Devin
+  client connection. Memory setup follows the shared connection reference;
+  no Devin-specific memory steps were required. The toolkit writes no Devin
+  configuration. That is a toolkit support boundary, not evidence that Devin
+  cannot read MCP configuration.
 - A memory-declined consumer needs no Devin-side memory configuration and
   no memory probes: the fixture consumer used for discovery declared no routing,
   and the Devin session required nothing beyond what T3 already exposes. Other

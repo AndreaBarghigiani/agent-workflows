@@ -26,9 +26,11 @@ These are separate steps with separate purposes:
    a registered library submodule stays detached at the recorded pin and
    detaches a clean attached checkout in place; dirty or diverged submodule
    state stops the install for review.
-3. Configure optional local routing separately when the consumer has enabled
-   Basic Memory. Skill links do not create routing, and routing does not prove
-   client discovery or service access.
+3. Configure the routing separately when the consumer has enabled Basic
+   Memory: the owner reviews and commits it in the tracked `AGENTS.md`
+   (guided by the `setup-basic-memory` skill), which every checkout reads.
+   Skill links do not create routing, and routing does not prove client
+   discovery or service access.
 
 The install step writes the clone-local `submodule.recurse=true` to the shared
 `.git/config` of a Git consumer; it is not staged, committed or written to
@@ -57,7 +59,7 @@ doesn't move the submodule either; `git submodule status` shows no leading `+`
 once it matches. Each worktree has its own submodule checkout, so a pull in one
 worktree moves only that worktree's submodule.
 
-Each checkout has its own links and local routing. A clean clone can initialize
+Each checkout has its own links; the memory routing travels in the tracked `AGENTS.md`. A clean clone can initialize
 the pin and repeat the consumer's selected setup; it should not copy credentials
 or client-local configuration from another checkout.
 

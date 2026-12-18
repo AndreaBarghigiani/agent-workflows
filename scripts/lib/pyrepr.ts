@@ -121,3 +121,20 @@ export function pyTypeName(value: unknown): string {
   if (Array.isArray(value)) return 'list';
   return 'dict';
 }
+
+/**
+ * Python truthiness over parsed values (`x or {}`-style expressions):
+ * `None`, `False`, `0`, `0.0`, `''`, `[]` and `{}` are falsy — NaN and
+ * non-empty containers are not, unlike their JavaScript counterparts.
+ */
+export function pyTruthy(value: unknown): boolean {
+  if (value === null || value === undefined || value === false) return false;
+  if (value === true) return true;
+  if (typeof value === 'bigint') return value !== 0n;
+  if (value instanceof PyFloat) return value.value !== 0;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') return value.length !== 0;
+  if (Array.isArray(value)) return value.length !== 0;
+  if (value instanceof Map) return value.size !== 0;
+  return Object.keys(value as Record<string, unknown>).length !== 0;
+}

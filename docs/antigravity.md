@@ -190,33 +190,13 @@ Verified in fresh `gemini-4-neon` children (`delegate_task`):
   children to look via `call_mcp_tool` and wait and re-check before
   concluding a project MCP server is missing; this is an upstream timing
   limitation (Antigravity ACP `1.5.18`).
-- **Worktree registration setup:** A project can explicitly select no-auth
-  remote registrations for its existing T3 creation action to restore. See
-  [T3 worktree setup](t3-checkout-readiness.md#recreate-an-antigravity-mcp-registration).
-- **`configure-mcp` support (documented / runtime-verified):**
-  [configure-mcp](../.agents/skills/configure-mcp/SKILL.md)
-  (`mcp_configure --clients antigravity`) aligns stdio, no-auth remote, and
-  OAuth remote services from
-  [`.agents/mcp-requirements.json`](mcp-requirements.md) into
-  `.agents/mcp_config.json` under the check-only default and redacted-plan
-  confirmation flow. Stdio credentials are reported as inherited-environment
-  prerequisites (no `env` block is written), and the safety gate refuses
-  writing or activating (`add`, `replace`, `reenable`) entries that carry
-  `${VAR}`, `$VAR`, or `{env:VAR}` references, known secrets, unsafe URL
-  components (userinfo, query strings, fragments), or literal `headers`/`env`
-  entries, using redacted name/position diagnostics. No-op reuse of an
-  already-enabled, matching, owner-written entry is allowed even when it
-  carries literal headers or literal `env` values—writing and activating
-  nothing, and reporting `auth-unverified` with header and `env` names
-  only—unless the entry contains unexpanded reference syntax (`${VAR}`,
-  `$VAR`, `{env:VAR}`) in command, args, `env`, URL, or headers, or the
-  manifest declares an API-key/bearer remote service, which stays
-  `unsupported` because Antigravity does not expand environment references
-  (verified `1.5.18`: `${VAR}`, `$VAR`, and `{env:VAR}` arrive literally in
-  args, env, and headers) and the toolkit never writes literal secrets. An
-  empty or whitespace-only `.agents/mcp_config.json` is readable as zero
-  registrations and can receive a confirmed write; malformed or undecodable
-  files remain unreadable and are never overwritten.
+- **Where project servers come from:** In T3, MCP servers come from the T3
+  registration, managed with
+  [configure-mcp](../.agents/skills/configure-mcp/SKILL.md). A project
+  `.agents/mcp_config.json` is an owner-written native file that the toolkit
+  neither generates nor manages. Because Antigravity does not expand
+  environment references in it (see above), a remote server that needs an
+  API key or bearer token cannot be written there without the literal value.
 
 ## Basic Memory
 
@@ -228,8 +208,6 @@ Client MCP configuration and project routing stay separate:
   not establish Gemini access. Verify the consumer’s intended project
   and live tool schemas in the child before a bounded read. Capture and
   resume require separate write approval in a disposable project.
-- Like Devin and Grok, `antigravity` is not a valid `clients` selection for
-  [project-scope connection generation](memory/connections.md) (documented).
 - A memory-declined consumer needs no Antigravity-side memory configuration
   or live MCP access for installation, as exercised by the
   [consumer integration tests](../tests/test_consumer_integration.test.ts).
@@ -246,7 +224,7 @@ Client MCP configuration and project routing stay separate:
 | T3 checkout-readiness consumer action | Partial | Readiness passed in a consumer and a fresh T3 worktree had the expected pin and routing. Direct bootstrap tested in fixtures. Automatic action execution was not traced. |
 | GitHub CLI (`gh`) reads | Runtime-verified | `gh auth status` and `gh issue view 4` succeeded. |
 | Local stdio `.agents/mcp_config.json` | Runtime-verified | Inherited env verified; lazy via `call_mcp_tool`; reached in 5 of 7 sessions, one only after ~40 s (ACP `1.5.18` timing limit). |
-| Remote/auth MCP & `configure-mcp` | Runtime-verified / partial | Streamable HTTP `serverUrl` verified on `127.0.0.1` (no env expansion, literal headers); `configure-mcp --clients antigravity` aligns stdio, no-auth remote, and OAuth remote, and reports API-key/bearer remote `unsupported`; conflict and isolation checks passed in fixtures only. |
+| Remote/auth MCP in `.agents/mcp_config.json` | Runtime-verified / partial | Streamable HTTP `serverUrl` verified on `127.0.0.1` (no env expansion, literal headers); authenticated remotes and instance isolation were not tested live. |
 | Basic Memory | Runtime-verified read | An approved temporary registration enabled a bounded search. Persistence and writes remain unverified. |
 | Consumer refresh | Runtime and fixture verified | Advancing the submodule pin added a skill and profile while preserving owner profiles, adapters, adopted skills, memory choices and MCP configuration. |
 | Supervised implement & review delivery | Runtime-verified | Issue #4: Gemini implemented this guide (Codex-reviewed) and reviewed a separate README change. |
@@ -335,10 +313,10 @@ in the consumer.
   or `{env:VAR}` expansion in Antigravity `1.5.18`), and lazy `call_mcp_tool`
   availability (5 of 7 fresh sessions reached the tools, one only after a
   ~40 s re-check; in 2 the server was spawned but not exposed).
-- End to end: `mcp_configure check`, `plan` and `apply --confirm` with
-  `--clients antigravity` wrote a stdio and a `serverUrl` entry into
-  `.agents/mcp_config.json` (a re-run wrote nothing), and a fresh
-  `gemini-4-neon` session called both through `call_mcp_tool`.
+- End to end: with a stdio and a `serverUrl` entry in
+  `.agents/mcp_config.json` (written by a toolkit helper that has since been
+  removed), a fresh `gemini-4-neon` session called both through
+  `call_mcp_tool`.
 - Issue #4 delivery: `gemini-4-neon` (`thought_level: high`) implemented
   this guide, and Codex `gpt-6.1-sol` reviewed it independently; its one
   finding (this claim was stated before the reviews finished) was fixed.
@@ -347,12 +325,10 @@ in the consumer.
 
 ## Gaps
 
-- Authenticated remote services requiring credential references remain
-  unsupported in the generated project file (`configure-mcp --clients antigravity` reports
-  them `unsupported`) because `.agents/mcp_config.json` does not expand
-  `${VAR}`, `$VAR`, or `{env:VAR}` (verified `1.5.18`); conflicts involving
-  these unsupported authenticated remote entries and instance isolation are
-  not live-tested.
+- Authenticated remote services requiring credential references cannot be
+  expressed in the project file because `.agents/mcp_config.json` does not
+  expand `${VAR}`, `$VAR`, or `{env:VAR}` (verified `1.5.18`); instance
+  isolation is not live-tested.
 - Project MCP tools appear lazily via `call_mcp_tool`, not eagerly, and
   exposing them has an upstream timing limitation in Antigravity ACP
   `1.5.18` (tools reached the model in 5 of 7 sessions, one only after a
@@ -361,8 +337,6 @@ in the consumer.
   server is missing.
 - ACP startup logs a plugin-MCP "not logged into Antigravity" warning
   despite working T3 OAuth calls; plugin MCP impact is unknown.
-- For Basic Memory, `antigravity` is not a
-  valid `clients` selection for connection generation.
 - Same-name precedence outside the tested project-file exact-name case and
   automatic readiness action execution remain unverified.
 - T3's OAuth sign-in does not carry over to standalone `agy`.

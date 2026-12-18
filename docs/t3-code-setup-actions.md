@@ -82,11 +82,10 @@ The setup selector returns only the first action with
 `releaseClaimedRoles` clears the role from an existing setup action. Therefore,
 retaining an old action in the array does not retain its setup behavior. Before
 adding a setup action, inspect existing creation-time actions and explicitly
-decide whether to combine their commands or replace the existing role. A
-consumer that opts into generated memory connections composes
-`setup_memory_connections.py` into that single setup command — the library
-ships the command, the consumer owns the action; see
-[t3-checkout-readiness.md](t3-checkout-readiness.md).
+decide whether to combine their commands or replace the existing role. The
+library ships the setup command, the consumer owns the action; see
+[t3-checkout-readiness.md](t3-checkout-readiness.md). The memory routing
+travels in the tracked `AGENTS.md`, so the action composes no memory command.
 
 Tagged sources:
 

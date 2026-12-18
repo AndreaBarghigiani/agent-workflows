@@ -101,7 +101,7 @@ a precise memory setup gap without invalidating a valid workflow installation.
 Offer optional T3 Code worktree setup only when no choice has been recorded.
 Persist an explicit enabled or declined choice in the consumer's
 `.agent-workflows-t3.json`; a decline requires no T3 connectivity. For enabled
-consumers, review the consumer-specific base, profiles and memory routing source,
+consumers, review the consumer-specific base and profiles,
 then use the pinned library's
 [`T3 Code worktree setup`](../../../docs/t3-checkout-readiness.md) guide. Its
 expected skill set is derived from the same toolkit; older configurations with an
