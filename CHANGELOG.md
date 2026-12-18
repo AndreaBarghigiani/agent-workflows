@@ -18,6 +18,9 @@ numbering restarts here.
 ### Changed
 
 - The README and the Claude and Codex guides document both install paths: derived flags in T3 Code and explicit flags outside it. The installer's flags and behavior are unchanged. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+- `review-issue` calibrates severity to the issue's scope, trust boundary and threat model, and states the threat model it assumed when the issue leaves it implicit. Findings now list blocking items first, then labeled non-blocking notes and design questions; notes and design questions alone no longer withhold verified approval. See [issue #116](https://github.com/AndreaBarghigiani/agent-workflows/issues/116).
+- `deliver-issue` triages each review finding against the accepted scope before starting a fix pass, and pauses for an owner decision instead of another pass when blocking findings survive two fix passes, or immediately when a fix needs a new subsystem, parser or architectural expansion. The escalation carries the open findings, the diff's growth and the smallest decision needed, and never ships unverified work; milestone children escalate to the milestone caller. See [issue #116](https://github.com/AndreaBarghigiani/agent-workflows/issues/116).
+- `t3_readiness --check`, `--prepare` and `--configure-action` on a consumer without `.agent-workflows-t3.json` now name the documented `--record-choice` setup commands, call out enabling or declining as the owner's reviewed decision and point to `docs/t3-checkout-readiness.md`, instead of a bare `Missing path` error. They still exit with status 1 and create no files. See [issue #119](https://github.com/AndreaBarghigiani/agent-workflows/issues/119).
 
 ## [0.6.0] - 2026-12-18
 
