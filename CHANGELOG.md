@@ -7,6 +7,17 @@ This is the public home of the library. It continues work earlier maintained in 
 private repository, whose own changelog records those releases; version
 numbering restarts here.
 
+## [Unreleased]
+
+### Added
+
+- In a T3 Code session, `setup-agent-workflows` derives the installer's harness flags from T3's own inventory through a documented provider mapping, asks one optional question about harnesses to exclude, and then runs the `configure-mcp` alignment. Unmapped providers are reported, never guessed. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+- In a T3 Code session, `update-agent-workflows` turns drift into explicit owner questions after the plan is accepted: harnesses added or removed, delivery-profile models no longer offered, and MCP registrations that differ from `.agents/mcp-requirements.json`. The summary names the T3 version, and declining changes nothing. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+
+### Changed
+
+- The README and the Claude and Codex guides document both install paths: derived flags in T3 Code and explicit flags outside it. The installer's flags and behavior are unchanged. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+
 ## [0.6.0] - 2026-12-18
 
 T3-first MCP setup, minimal tracked-AGENTS.md Basic Memory, and live-session delivery profiles.

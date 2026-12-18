@@ -284,8 +284,22 @@ pinned at another path, replace `.agent-workflows` with that path.
 
 ### 1. Add the library and install the versioned toolkit
 
-From the consumer root, set `library_sha` to the reviewed release commit that
-you want to pin. Then run:
+There are two ways to choose the harness flags:
+
+- **In a T3 Code session**, ask the agent to set up agent-workflows with
+  [`setup-agent-workflows`](.agents/skills/setup-agent-workflows/SKILL.md#install-in-t3-code).
+  It reads T3 Code's harness inventory, asks which detected harnesses to
+  exclude, runs the installer with the derived flags and then aligns the
+  declared MCP services, registering only what you approve. You type no harness
+  flags. Before the skill is linked, point the agent at
+  `.agent-workflows/.agents/skills/setup-agent-workflows/SKILL.md`.
+- **Outside T3 Code** (terminal, SSH, CI), pass the flags yourself:
+  `--codex-agents` for the Codex profiles, `--claude-skills` for Claude Code and
+  `--memory enabled|declined` for Basic Memory.
+
+Either way the submodule comes first, and the block's `install` command shows the
+explicit form. From the consumer root, set `library_sha` to the reviewed release
+commit that you want to pin. Then run:
 
 ```bash
 git submodule add https://github.com/AndreaBarghigiani/agent-workflows.git .agent-workflows
@@ -418,6 +432,14 @@ git -C .agent-workflows status --short
 git -C .agent-workflows remote -v
 git -C .agent-workflows rev-parse HEAD
 ```
+
+In a T3 Code session the update also
+[checks for drift](.agents/skills/update-agent-workflows/SKILL.md#drift-check-in-t3-code)
+after you accept the plan: a harness added or removed, a delivery-profile model
+no longer offered, or MCP registrations that differ from the declaration each
+become a question, with the T3 version in the summary. Declining changes
+nothing. Outside T3 Code there are no drift questions; the plan and its flags
+work as before.
 
 **For existing custom-memory consumers, retire the old hooks and review unresolved local captures before changing the pin.** Follow [migration](docs/memory/migration.md); the new setup refuses detected legacy project registrations or policy rather than silently discarding them.
 
