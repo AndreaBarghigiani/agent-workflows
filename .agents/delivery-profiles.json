@@ -1,6 +1,19 @@
 {
   "default": {
-    "implement": { "provider": "acpRegistry_devin", "model": "swe-2-high" },
-    "review": { "provider": "codex", "model": "gpt-6.1-sol", "reasoning": "high" }
+    "orchestrator": {
+      "provider": "opencode",
+      "model": "zai-coding-plan/glm-5.3-flash",
+      "reasoning": "high"
+    },
+    "implement": {
+      "provider": "claudeAgent",
+      "model": "claude-sonnet-5-5",
+      "reasoning": "high"
+    },
+    "review": {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "reasoning": "high"
+    }
   }
 }
