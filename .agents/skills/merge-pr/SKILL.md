@@ -38,13 +38,20 @@ Work only in the current checkout. Never switch, update, remove or prune another
 - Before either switch form, and again before the fast-forward, check for a submodule collision: these commands can replace a submodule directory with a file or symlink and silently delete its untracked and ignored files, despite the flags below. From the worktree root, list gitlinks (mode `160000`) with `git ls-files --stage -z` and keep those whose directory is not empty, initialized or not. For each kept path and each of its parent directories, run `git --literal-pathspecs ls-tree <rev> -- <path>`, where `<rev>` is `refs/heads/<target>` when switching to an existing branch, and `<tip>` when creating it or fast-forwarding. A `blob` entry (file or symlink) is a collision; `tree`, `commit` or no entry is not.
 - On a collision, or if the check fails, do not run that command or any later switch or update, and do not move or delete the directory to get past it. Keep source-branch cleanup pending and continue with reconciliation.
 - Switch with `git switch --no-overwrite-ignore --no-recurse-submodules <target>`. If no local target branch exists, use `git switch --no-overwrite-ignore --no-recurse-submodules --no-track -c <target> <tip>`, then set `branch.<target>.remote` to `<remote>` and `branch.<target>.merge` to `refs/heads/<target>`.
-- Update by fast-forward only with `git merge --ff-only --no-autostash --no-overwrite-ignore <tip>`. If the local branch has diverged, do not merge, rebase or reset. Confirm with `git merge-base --is-ancestor` that the merge commit is reachable from both `<tip>` and the updated `HEAD`. If `HEAD` is ahead of `<tip>`, report that with the extra commits, even when Git says `Already up to date`.
+- Update by fast-forward only with `git merge --ff-only --no-squash --no-autostash --no-overwrite-ignore <tip>`. Keep `--no-squash`: with `branch.<target>.mergeOptions=--squash`, a plain `--ff-only` merge can squash instead, succeeding while `<tip>` stays unreachable from `HEAD`. If the local branch has diverged, do not merge, rebase or reset.
+- Before declaring the checkout update successful, and before any source-branch cleanup, require all of these:
+  - the merge command succeeded;
+  - the target branch is checked out: `git symbolic-ref HEAD` prints `refs/heads/<target>`;
+  - `git merge-base --is-ancestor <merge-commit> <tip>` succeeds;
+  - `git merge-base --is-ancestor <tip> HEAD` succeeds.
+- If any requirement fails, preserve the current state exactly, report the discrepancy with the observed revisions, skip source-branch cleanup and continue with reconciliation. Never reset, rebase, force a merge or discard anything to make the update succeed.
+- If `HEAD` is ahead of `<tip>`, report that with the extra commits, even when Git says `Already up to date`.
 - Preserve local work, including ignored files: never drop `--no-overwrite-ignore` or `--no-recurse-submodules` (with `submodule.recurse=true`, a recursive switch can replace ignored files inside submodules), and never stash, reset, clean, force or merge local changes to make the switch or update succeed. If Git refuses either command, leave the checkout as it is and report the reason, current branch and revision. Changes Git carries to the target branch stay uncommitted; say so.
 - Submodule checkouts can therefore remain at their previous pins. After any switch or update, run `git submodule status --recursive` and report each entry marked `+` with its path and checked-out revision. Leave them as they are; do not run `git submodule update`.
 
 ## 5. Delete the local source branch when safe
 
-Attempt this only after the current checkout is on the updated target branch. Identify the local branch belonging to the PR's source; a matching name alone is not enough, especially for a fork. Delete it with `git branch -d` only when all of these hold:
+Attempt this only after the checkout update in section 4 has met every success requirement. Identify the local branch belonging to the PR's source; a matching name alone is not enough, especially for a fork. Delete it with `git branch -d` only when all of these hold:
 
 - it is not the target, default or another long-lived branch;
 - it is not checked out in any worktree;
