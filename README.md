@@ -17,6 +17,7 @@ to pin exact SHAs. See the [release versioning policy](docs/skill-distribution.m
   - [deliver-milestone](#deliver-milestone)
   - [implement-issue](#implement-issue)
   - [review-issue](#review-issue)
+  - [merge-pr](#merge-pr)
   - [reconcile-issues-after-merge](#reconcile-issues-after-merge)
   - [cut-release](#cut-release)
   - [setup-agent-workflows](#setup-agent-workflows)
@@ -49,7 +50,7 @@ A skill teaches the agent when and how to use a capability. An MCP tool performs
 
 ## Skills
 
-The project workflow skills travel with the pinned submodule. Seven cover issue work; the others cover collaboration, releases, project setup, memory setup, MCP configuration, routine updates, and third-party skill adoption. Basic Memory's own skills are installed from upstream by each memory-enabled project. Integration references stay consumer-owned and load on demand; the former `add-integration` and `use-integration` skills are retired — see the [integration reference guide](docs/integrations.md).
+The project workflow skills travel with the pinned submodule. Eight cover issue work; the others cover collaboration, releases, project setup, memory setup, MCP configuration, routine updates, and third-party skill adoption. Basic Memory's own skills are installed from upstream by each memory-enabled project. Integration references stay consumer-owned and load on demand; the former `add-integration` and `use-integration` skills are retired — see the [integration reference guide](docs/integrations.md).
 
 The issue skills have different scopes. Use `triage-issues` when you first need a read-only picture of what can be worked on and how much human involvement each issue needs; its report informs the caller and never starts shaping or delivery. Use `implement-issue` for a bounded change when the issue scope is already agreed. Use `deliver-issue` when you want the whole issue carried through planning, implementation, independent review and verified handoff. `deliver-issue` coordinates the implementation and review skills; it does not replace them. Use `shape-issue` first if the requested outcome still needs definition, or `review-issue` alone when you only need an independent review. `deliver-milestone` coordinates a GitHub milestone's issues, each delivered through a fresh `deliver-issue` coordinator.
 
@@ -132,6 +133,15 @@ Independently review an implementation, PR or local diff against issue criteria,
 > “Review the local diff for issue #42 against its acceptance criteria and the recorded checks. Report findings without modifying the implementation.”
 
 [Read the skill](.agents/skills/review-issue/SKILL.md).
+
+### `merge-pr`
+
+Merge a pull request you explicitly authorize, fast-forward the current checkout to its target branch, reconcile the linked issues through `reconcile-issues-after-merge`, and delete the local source branch only when Git confirms it is safe. Each result is reported separately, and the remote branch is left alone. Invoking the skill does not by itself authorize the merge or tracker edits. For a PR that is already merged, use `reconcile-issues-after-merge` if you only need issue updates.
+
+**Example request:**
+> “Merge PR #57, update this checkout to its target branch, and reconcile the linked issues; you may apply the supported tracker updates.”
+
+[Read the skill](.agents/skills/merge-pr/SKILL.md).
 
 ### `reconcile-issues-after-merge`
 

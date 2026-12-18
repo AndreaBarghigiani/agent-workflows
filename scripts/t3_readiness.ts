@@ -711,7 +711,24 @@ export function validate_config(data: unknown): Dict {
 }
 
 export function load(root: string): Dict {
-  const path = safe_path(root, CONFIG);
+  // Only the unrecorded choice gets setup guidance; unsafe paths still raise
+  // from safe_path.
+  const path = safe_path(root, CONFIG, { allowMissing: true });
+  if (!existsSync(path)) {
+    const command =
+      'node .agent-workflows/bin/agent-workflows.ts t3_readiness --project .';
+    throw new ValueError(
+      `No recorded T3 choice: ${path} does not exist.\n` +
+        "Enabled or declined is the owner's explicitly reviewed decision;" +
+        ' declined is a valid first record too.\n' +
+        'To enable, after review, run from the consumer root:\n' +
+        `  ${command} --record-choice enabled` +
+        ' --config-file reviewed-t3-inputs.json\n' +
+        `  ${command} --configure-action\n` +
+        'To decline, run only --record-choice declined.\n' +
+        'See docs/t3-checkout-readiness.md in the pinned library.',
+    );
+  }
   if (!isFile(path)) {
     throw new ValueError(
       `Missing or unsafe ${CONFIG}; make an explicit T3 choice first`,

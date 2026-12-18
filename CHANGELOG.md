@@ -11,6 +11,7 @@ numbering restarts here.
 
 ### Added
 
+- A `merge-pr` skill merges an explicitly authorized pull request, verifies the merged state, fast-forwards the current checkout to the target branch, deletes the local source branch only when Git confirms it is safe, and reconciles linked issues through `reconcile-issues-after-merge`, reporting each result separately. It never force-deletes, deletes the remote branch or changes another worktree. See [issue #115](https://github.com/AndreaBarghigiani/agent-workflows/issues/115).
 - In a T3 Code session, `setup-agent-workflows` derives the installer's harness flags from T3's own inventory through a documented provider mapping, asks one optional question about harnesses to exclude, runs the `configure-mcp` alignment, and records a machine-local inventory baseline (`.agent-workflows-inventory.local.json`) for later drift checks. Unmapped providers are reported, never guessed. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
 - In a T3 Code session, `update-agent-workflows` turns drift into explicit owner questions after the plan is accepted: harnesses added or removed, providers or models that appear or disappear against the recorded baseline, and MCP registrations that differ from `.agents/mcp-requirements.json`. The summary names the T3 version, and declining changes nothing. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
 

@@ -2857,6 +2857,20 @@ describe('DistributionTests', () => {
     assert.ok(!referenceOnly.includes('triage-issues'));
   });
 
+  test('test_merge_pr_is_an_installed_toolkit_skill', () => {
+    const [installed, referenceOnly] = installer.toolkit(ROOT);
+    assert.ok(installed.includes('merge-pr'));
+    assert.ok(!referenceOnly.includes('merge-pr'));
+  });
+
+  test('test_merge_pr_frontmatter_is_installable', () => {
+    const frontmatter = readText(
+      join(ROOT, '.agents/skills/merge-pr/SKILL.md'),
+    ).split('---', 3)[1];
+    assert.ok(!frontmatter.includes('distribution:'));
+    assert.ok(frontmatter.includes('name: merge-pr'));
+  });
+
   test('test_triage_issues_frontmatter_is_installable', () => {
     const frontmatter = readText(TRIAGE_ISSUES).split('---', 3)[1];
     assert.ok(!frontmatter.includes('distribution:'));
