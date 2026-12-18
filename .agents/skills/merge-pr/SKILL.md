@@ -34,10 +34,11 @@ Work only in the current checkout. Never switch, update, remove or prune another
 - Skip this step if available session or workspace context shows another task is using the current checkout. A clean `git status` and `git worktree list` do not rule that out.
 - Inspect `git status` and `git worktree list`. Skip this step during an unfinished merge, rebase, cherry-pick or bisect, or when a detached `HEAD` holds commits no branch or tag reaches.
 - Find the configured remote for the PR's target repository. Skip if the remote is ambiguous or the target branch is checked out in another worktree.
-- Fetch the target branch explicitly with `git fetch <remote> refs/heads/<target>`, then record `<tip>` with `git rev-parse FETCH_HEAD`. Stop this step if the fetch fails. Do not rely on `<remote>/<target>`, which can stay stale after a successful fetch.
-- Switch with `git switch --no-overwrite-ignore <target>`. If no local target branch exists, use `git switch --no-overwrite-ignore --no-track -c <target> <tip>`, then set `branch.<target>.remote` to `<remote>` and `branch.<target>.merge` to `refs/heads/<target>`.
-- Update by fast-forward only with `git merge --ff-only --no-autostash --no-overwrite-ignore <tip>`. If the local branch has diverged, do not merge, rebase or reset. Confirm with `git merge-base --is-ancestor` that the merge commit is reachable from both `<tip>` and the updated `HEAD`.
-- Preserve local work, including ignored files: never drop `--no-overwrite-ignore`, and never stash, reset, clean, force or merge local changes to make the switch or update succeed. If Git refuses either command, leave the checkout as it is and report the reason, current branch and revision. Changes Git carries to the target branch stay uncommitted; say so.
+- Fetch the target branch into a ref only this run uses: `git fetch <remote> refs/heads/<target>:<temp-ref>`, where `<temp-ref>` is `refs/merge-pr/<pr-number>-<token>` with a random token, such as a UUID, freshly generated for each attempt. Record `<tip>` with `git rev-parse --verify <temp-ref>` and stop this step if either command fails. Use only `<tip>` below: another fetch can overwrite `FETCH_HEAD`, and `<remote>/<target>` can stay stale after a successful fetch. However this step ends, delete a created temporary ref with `git update-ref -d <temp-ref>`.
+- Switch with `git switch --no-overwrite-ignore --no-recurse-submodules <target>`. If no local target branch exists, use `git switch --no-overwrite-ignore --no-recurse-submodules --no-track -c <target> <tip>`, then set `branch.<target>.remote` to `<remote>` and `branch.<target>.merge` to `refs/heads/<target>`.
+- Update by fast-forward only with `git merge --ff-only --no-autostash --no-overwrite-ignore <tip>`. If the local branch has diverged, do not merge, rebase or reset. Confirm with `git merge-base --is-ancestor` that the merge commit is reachable from both `<tip>` and the updated `HEAD`. If `HEAD` is ahead of `<tip>`, report that with the extra commits, even when Git says `Already up to date`.
+- Preserve local work, including ignored files: never drop `--no-overwrite-ignore` or `--no-recurse-submodules` (with `submodule.recurse=true`, a recursive switch can replace ignored files inside submodules), and never stash, reset, clean, force or merge local changes to make the switch or update succeed. If Git refuses either command, leave the checkout as it is and report the reason, current branch and revision. Changes Git carries to the target branch stay uncommitted; say so.
+- Submodule checkouts can therefore remain at their previous pins. After any switch or update, run `git submodule status --recursive` and report each entry marked `+` with its path and checked-out revision. Leave them as they are; do not run `git submodule update`.
 
 ## 5. Delete the local source branch when safe
 
@@ -59,7 +60,7 @@ Follow [reconcile-issues-after-merge](../reconcile-issues-after-merge/SKILL.md),
 Report each result with its observed state, evidence and any remaining action:
 
 - **Merge:** PR, source and target branches, merge commit or blocker.
-- **Checkout update:** current branch and revision, carried changes, or why it was skipped or stopped.
+- **Checkout update:** current branch and revision, carried changes, submodules left at previous pins, or why it was skipped or stopped.
 - **Reconciliation:** issues inspected, verified updates, partial work and unapplied proposals.
 - **Branch cleanup:** deleted branch and former tip, nothing to delete, or why it was kept.
 
