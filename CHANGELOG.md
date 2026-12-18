@@ -7,7 +7,9 @@ This is the public home of the library. It continues work earlier maintained in 
 private repository, whose own changelog records those releases; version
 numbering restarts here.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-18
+
+T3-first MCP setup, minimal tracked-AGENTS.md Basic Memory, and live-session delivery profiles.
 
 ### Changed
 
