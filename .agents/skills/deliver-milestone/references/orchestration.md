@@ -59,6 +59,9 @@ When an issue stalls, classify it before reacting:
 - Failed verification: checks fail or review finds actionable findings. The
   per-issue coordinator runs bounded fix passes inside `deliver-issue`; the
   milestone caller only escalates when the failure is a plan-level departure.
+  Review churn that reaches `deliver-issue`'s escalation checkpoint is a
+  needs-a-decision stall, not another fix pass; the child escalates it to the
+  milestone caller.
 - Environment or access failure: missing tool, denied access, undeliverable
   model. Report the exact gap; do not substitute silently.
 
