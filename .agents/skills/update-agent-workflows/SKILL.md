@@ -116,27 +116,44 @@ After the owner accepts the plan, and before `install`:
    search in
    [capability inventory details](../inventory-delivery-capabilities/references/capability-inventory.md)
    before any comparison, and use the completed inventory for the drift
-   comparison, the withdrawal confirmations and any baseline record or
-   refresh. Classify providers with the
+   comparison, the withdrawal confirmations and any baseline refresh. Classify
+   providers with the
    [setup mapping table and its rules](../setup-agent-workflows/SKILL.md#install-in-t3-code).
 2. Compare with the recorded setup: the mirrors behind the plan's
    `--codex-agents` and `--claude-skills` decisions, the inventory baseline
-   `.agent-workflows-inventory.local.json` that setup records (without one,
-   record it from the current inventory and raise no prompt from it), the
+   `.agent-workflows-inventory.local.json` that setup records, the
    providers and models in `.agents/delivery-profiles.json`, and
    `.agents/mcp-requirements.json` against `t3_mcp_servers_read` (environment
    and project entries). Compare provider and model drift as exact
    provider-instance and model pairs in both directions: a pair the baseline
    lacks is an addition; a pair the baseline observed that the inventory no
-   longer lists is a withdrawal.
+   longer lists is a withdrawal. Without a baseline there are no historical
+   comparisons, so the pair comparison cannot run: say in the summary that no
+   baseline exists and that creating one is deferred to setup, and never record
+   one during an update. The checks that do not need it still run: harnesses
+   added or removed against the recorded mirrors, the delivery-profiles content
+   and the MCP requirements.
 3. Report a drift summary that names the T3 version, even when nothing drifted:
    a new T3 release can change behavior such as MCP scope.
-4. Put each drift to the owner as an explicit question. Declining, or no answer,
-   is a no-op: change no file, link, registration or recorded choice for it,
-   keep the plan's flags and continue the update. The decline is not stored, so
-   a later update can ask again. Whatever the answers are, refresh the baseline
-   from the current inventory afterwards; it records observations, never
-   decisions.
+4. Put each drift to the owner as an explicit question; an unconfirmed
+   withdrawal is only reported. Declining, or no answer, is a no-op for that
+   drift: change no file, link, registration or recorded choice for it, keep the
+   plan's flags and continue the update. A decline never blocks or aborts it.
+   The decline is not stored, so a later update asks again.
+
+   One rule decides the baseline. Refresh an existing baseline from the current
+   inventory exactly once, and only when there was drift and the owner
+   explicitly accepted every drift question. If any drift was declined, went
+   unanswered or stays unresolved, including mixed answers, keep the entire
+   baseline byte-for-byte unchanged, or absent when none exists. An unconfirmed
+   withdrawal is unresolved drift. When nothing drifted, leave the baseline
+   untouched.
+
+   A refresh uses the results of the bounded search and carries each provider's
+   partial marking and remainder forward. It never removes a pair the previous
+   baseline observed solely because this run's discovery did not list it; a pair
+   leaves the baseline only when the owner explicitly confirmed its withdrawal
+   in the accepted answers. The baseline records observations, never decisions.
 
 The drifts:
 
@@ -150,8 +167,7 @@ The drifts:
   baseline marks that provider partial, a listed model may be newly offered or
   only newly visible; say which you cannot tell. Offer to review it with
   [`configure-delivery-profiles`](../configure-delivery-profiles/SKILL.md);
-  declining changes nothing, and the refreshed baseline records the observation,
-  not the answer.
+  declining changes nothing, and step 4 decides the baseline.
 - **Harness removed**, where a mirror exists but every provider of its kind is
   absent or disabled: offer to retire the mirror and its links, noting that a
   tracked mirror is shared with every clone and another machine may still use
@@ -178,12 +194,12 @@ The drifts:
   the completed inventory no longer lists. Confirm a doubtful pair with
   `orchestrator_capabilities` searched for the exact provider-instance and
   model pair; when discovery cannot confirm the withdrawal, report it as
-  unconfirmed and offer no edit. When `.agents/delivery-profiles.json` names the
-  pair, offer
+  unconfirmed and offer no edit. Put every other withdrawal to the owner as a
+  drift question that asks them to confirm it, whether or not a profile names
+  the pair. When `.agents/delivery-profiles.json` names the pair, also offer
   [`configure-delivery-profiles`](../configure-delivery-profiles/SKILL.md); the
-  update itself never edits that file. A withdrawal no profile names is still
-  reported to the owner as a drift question; declining acknowledges it, and the
-  refreshed baseline records the observation.
+  update itself never edits that file. Declining changes nothing, and step 4
+  decides the baseline.
 - **MCP drift**, where a declared service has no matching registration or its
   registration differs: offer the T3 Code alignment in
   [`configure-mcp`](../configure-mcp/SKILL.md), which owns confirmation, scope
