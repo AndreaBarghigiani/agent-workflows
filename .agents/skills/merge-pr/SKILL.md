@@ -31,10 +31,13 @@ Reread the PR and confirm that it is merged, into which branch, at which head SH
 
 Work only in the current checkout. Never switch, update, remove or prune another worktree.
 
+- Skip this step if available session or workspace context shows another task is using the current checkout. A clean `git status` and `git worktree list` do not rule that out.
 - Inspect `git status` and `git worktree list`. Skip this step during an unfinished merge, rebase, cherry-pick or bisect, or when a detached `HEAD` holds commits no branch or tag reaches.
-- Find the configured remote for the PR's target repository, fetch from it, and `git switch` to the target branch. If no local target branch exists, create it tracking that remote branch. Skip and report if the remote is ambiguous or the branch is checked out in another worktree.
-- Preserve uncommitted work: never stash, reset, clean, force or merge it to make the switch or update succeed. If Git refuses, leave the checkout as it is and report. Changes Git carries to the target branch stay uncommitted; say so.
-- Update by fast-forward only, for example `git merge --ff-only --no-autostash <remote>/<target>`. If the local branch has diverged, do not merge, rebase or reset. Confirm that the merge commit is now reachable from `HEAD`.
+- Find the configured remote for the PR's target repository. Skip if the remote is ambiguous or the target branch is checked out in another worktree.
+- Fetch the target branch explicitly with `git fetch <remote> refs/heads/<target>`, then record `<tip>` with `git rev-parse FETCH_HEAD`. Stop this step if the fetch fails. Do not rely on `<remote>/<target>`, which can stay stale after a successful fetch.
+- Switch with `git switch --no-overwrite-ignore <target>`. If no local target branch exists, use `git switch --no-overwrite-ignore --no-track -c <target> <tip>`, then set `branch.<target>.remote` to `<remote>` and `branch.<target>.merge` to `refs/heads/<target>`.
+- Update by fast-forward only with `git merge --ff-only --no-autostash --no-overwrite-ignore <tip>`. If the local branch has diverged, do not merge, rebase or reset. Confirm with `git merge-base --is-ancestor` that the merge commit is reachable from both `<tip>` and the updated `HEAD`.
+- Preserve local work, including ignored files: never drop `--no-overwrite-ignore`, and never stash, reset, clean, force or merge local changes to make the switch or update succeed. If Git refuses either command, leave the checkout as it is and report the reason, current branch and revision. Changes Git carries to the target branch stay uncommitted; say so.
 
 ## 5. Delete the local source branch when safe
 
@@ -56,7 +59,7 @@ Follow [reconcile-issues-after-merge](../reconcile-issues-after-merge/SKILL.md),
 Report each result with its observed state, evidence and any remaining action:
 
 - **Merge:** PR, source and target branches, merge commit or blocker.
-- **Checkout update:** current branch and revision, carried changes, or why it was skipped.
+- **Checkout update:** current branch and revision, carried changes, or why it was skipped or stopped.
 - **Reconciliation:** issues inspected, verified updates, partial work and unapplied proposals.
 - **Branch cleanup:** deleted branch and former tip, nothing to delete, or why it was kept.
 
