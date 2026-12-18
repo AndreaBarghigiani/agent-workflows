@@ -15,10 +15,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument, YAMLParseError } from 'yaml';
 import { third_party_skills } from './install.ts';
 import { pyResolve } from './install.ts';
-import { pyTruthy, tomlLoads } from './memory_connections.ts';
 import { load as loadManifestFile, MANIFEST } from './mcp_requirements.ts';
 import { ValueError } from './lib/pyerrors.ts';
 import { readText } from './lib/pyio.ts';
+import { pyTruthy } from './lib/pyrepr.ts';
+import { tomlLoads } from './lib/pytoml.ts';
 
 function isFile(path: string): boolean {
   try {
@@ -28,10 +29,6 @@ function isFile(path: string): boolean {
   }
 }
 
-const CONSUMER_COMMAND_DOCS = new Set([
-  'docs/harness-detection.md',
-  'docs/mcp-discovery.md',
-]);
 const LIBRARY_DISPATCHER =
   /(^|[\s`"'(])(?:\.\/)?bin\/agent-workflows\.ts\b/;
 const DIRECT_SCRIPT =
@@ -187,7 +184,7 @@ function run(): number {
     const content = readText(file);
     const skillFile =
       parts.length > 3 && parts[0] === '.agents' && parts[1] === 'skills';
-    if (skillFile || CONSUMER_COMMAND_DOCS.has(relativePath)) {
+    if (skillFile) {
       checkConsumerCommandPaths(relativePath, content);
     }
     for (const match of content.matchAll(/\]\(([^)]+)\)/g)) {

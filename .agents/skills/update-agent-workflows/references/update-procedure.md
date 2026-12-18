@@ -3,8 +3,8 @@
 Use the consumer's active checkout as the project boundary. Read its root
 `AGENTS.md`, applicable path rules, engineering/check documentation, and the
 current and destination library instructions. If configured, retrieve relevant
-Basic Memory context using the consumer's existing route. Missing
-`.agents/memory/config.md` means routing is unavailable: disclose that and
+Basic Memory context using the consumer's existing route. A missing managed
+memory block in `AGENTS.md` means routing is unavailable: disclose that and
 continue from repository evidence without inventing routing or writing memory.
 
 ## Plan before changing
@@ -36,32 +36,24 @@ reports:
 - `stops`: states that are refusals rather than a refresh — a missing or
   uninitialized pin, a dirty, ahead or diverged library, an unavailable or
   mismatched target, nested submodules in the library, existing links or files the installer would refuse,
-  unreadable recorded choices, or memory routing the helper cannot
-  refresh. The command exits 3. Report each reason to the
+  unreadable recorded choices, or a memory setup skill the installer cannot
+  link or the destination does not ship. The command exits 3. Report each reason to the
   owner; do not reset, clean, stash or force past it.
 - `install`: the exact `install` and `install --check` commands with the
   flags that apply to this checkout, and the reason for each decision.
-- `follow_ups`: the `setup_memory` and `t3_readiness`
-  commands that apply, in order, and when each runs.
+- `follow_ups`: the `t3_readiness` commands that apply, in order, and when
+  each runs. There is no memory follow-up command.
 - `git`: advisory findings from local Git state: the branch is behind its
   upstream, or the old and new pins have separate histories. They never become
   stops and never change the exit code.
-- `mcp`: advisory findings about this machine's MCP registrations, defined in
-  [MCP discovery](../../../../docs/mcp-discovery.md#update-plan-advisory).
-  They never become stops and never change the exit code.
 - `owner_questions`: choices only the owner makes, such as the
   delivery-profiles offer or selecting Claude. Ask them; add the flag the
   plan names only on an explicit yes. Each question carries what the yes
   would change or what would refuse it, such as the `@AGENTS.md` import a
   Claude selection adds to `CLAUDE.md`; a refusal must be resolved before
   the flag is added. Selecting Claude adds
-  `--claude-skills` to both `install` commands and, for a memory-enabled
-  consumer, to both `setup_memory` commands. When `.gitignore` lacks the
-  memory directory entry and nothing there is tracked, the plan asks
-  whether the consumer intentionally shares the directory; only on that
-  answer add `--share-config` to both `setup_memory` commands, otherwise
-  the helper adds the ignore entry. Existing ignore rules are never
-  removed.
+  `--claude-skills` to both `install` commands; for a memory-enabled
+  consumer that also mirrors `setup-basic-memory` into `.claude/skills`.
 - `notes`: facts to carry into the handoff.
 
 Present the Git findings to the owner with the plan review, even when there
@@ -70,14 +62,6 @@ compares local refs that may be old. If the branch is behind, let the owner
 decide whether to update it first; don't fetch or switch branches for them.
 Separate histories are not a downgrade, even when the version number is lower;
 the library's `CHANGELOG.md` explains the new numbering.
-
-Present the MCP findings to the owner with the plan review: both counts, the
-manifest notice, unreadable files, and each harness with its reason. Say that
-only this machine was inspected, and report zero findings as a result rather
-than leaving the section out. Don't repair anything during the update;
-`configure-mcp` and the memory-connection workflow need their own
-authorization. If the pinned dispatcher is v0.4.0 or older, its plan has no
-`mcp` key: say so, and present the findings from the post-adoption rerun.
 
 A missing memory choice or configuration is an initial-setup or enablement
 route, not evidence that a pin update failed. Parent dirt alone does not
@@ -127,12 +111,11 @@ lists instruction edits the install will make, such as the `@AGENTS.md`
 import it adds to an existing root `CLAUDE.md` when `--claude-skills`
 applies; show them to the owner with the rest. Once the owner accepts it, run its `install` command, then
 its `install --check` command, then each follow-up in order. Never pass
-`--skills` or `--portable`. The plan never passes `--memory`: a reviewed
+`--skills`. The plan never passes `--memory`: a reviewed
 enablement or decline transition that is part of the update is the owner's
 choice, recorded explicitly with `--memory enabled` or `--memory declined`
 on the `install` command (the helper refuses to overwrite a different
-recorded choice); then run the plan again, since the memory follow-ups
-depend on the recorded choice. Otherwise leave
+recorded choice); then run the plan again, so its preview uses the recorded choice. Otherwise leave
 `.agent-workflows-capabilities.json` untouched.
 
 The mutating install write also sets the clone-local
@@ -153,12 +136,6 @@ embedded in the consumer's `AGENTS.md`.
 
 Follow-up results that still need the owner:
 
-- `t3_readiness --check-routing-source` runs after the update's scoped
-  commit (the plan's `after the owner commits the pin`). A pin-state refusal
-  is not a routing verdict: on a local-only update report the check as
-  pending and the update as unverified.
-  Its printed repair (`--reconcile-routing-source`) runs only with owner
-  approval and a reviewed diff.
 - For every T3-enabled consumer the plan lists a registration follow-up after
   the pin commit. Capture the project's effective T3 action list with T3 tools
   as `"${TMPDIR:-/tmp}/captured-t3-actions.json"` outside the checkout in the
@@ -185,47 +162,36 @@ Follow-up results that still need the owner:
   action (`t3.json` and `.agent-workflows-t3.mjs`) is committed as well,
   fresh worktrees do not bootstrap; report it as pending on a local-only
   update. The stale `.agent-workflows-t3.py` is the owner's to remove.
-- When the reviewed routing opts into generated client connections
-  (`[connection]`, see `docs/memory/connections.md`), `setup_memory` also
-  renders the ignored connection files for the selected clients
-  (`.mcp.json`, `.codex/config.toml`, `opencode.json`) and their ownership
-  record, and requires the machine-local profile
-  (`~/.config/agent-workflows/memory-connection.toml`) to exist and stay
-  valid. Show the owner those files among the planned edits. A missing
-  profile is the owner's to provide. A profile change regenerates only
-  helper-recorded entries, and an update neither adds nor removes
-  `[connection]`.
-- A recorded Claude auto-memory opt-out (`[claude] auto_memory = "off"` in
-  the reviewed routing) replays through the same `setup_memory` follow-up
-  without a flag when the Claude adapter applies: it merges
-  `autoMemoryEnabled: false` into the untracked
-  `.claude/settings.local.json`, and the plan's note names it. The helper
-  refuses a tracked file, invalid JSON, or an explicit
-  `autoMemoryEnabled: true` — a memory-review stop, not something to edit
-  around. The update never adds or removes the opt-in; the owner opts in
-  with `setup_memory --claude-skills --claude-auto-memory off` and opts out
-  by removing the table. See `docs/claude.md` for precedence and overrides.
-- `setup_memory --check` findings (connection drift, missing ignore entries,
-  shadowed entries, missing Codex trust or Claude approval, routing-source
-  drift) are for owner reconciliation, not silent repair. The update never
-  creates, edits or reads credential values, and no live MCP probe is part
-  of these commands.
+- For an enabled memory choice the install already links (and with Claude
+  mirrors) `setup-basic-memory`; the update neither writes nor parses the
+  `AGENTS.md` memory block. A missing block or an outdated pointer to
+  `.agents/memory/config.md` is a plan note telling the owner to invoke the
+  `setup-basic-memory` skill, never a stop, and a customized block is left
+  alone; never invent a vault name. Legacy files and commands from the earlier
+  model (`.agents/memory/`, `.agents/memory-routing.md`, a
+  `memory.routing_source` key in `.agent-workflows-t3.json`, a
+  `setup_memory` or `setup_memory_connections` worktree command, an old
+  capture hook or lifecycle instruction) appear as read-only plan notes and
+  are never edited. Point the owner at `docs/memory/migration.md` to review
+  leftovers, check for possible legacy client entries and refresh a stale T3
+  launcher alongside the manifest.
+- The update no longer records or replays Claude's auto-memory opt-out; the
+  owner sets `autoMemoryEnabled: false` in the Claude settings (see
+  `docs/claude.md`). Register Basic Memory through `configure-mcp`.
+- Migration notes are for owner reconciliation, not silent repair. The update never creates, edits or reads credential values, and no
+  live MCP probe is part of these commands.
 - `memory_preflight` reads local files only and checks Basic Memory
   server-release / `skills-lock.json` compatibility. It runs during
   `setup-basic-memory` or when installing or upgrading Basic Memory's
-  server or upstream skills, using the
-  [recorded release](../../../../docs/memory/configuration.md#recording-the-server-release)
-  or an owner-confirmed `--server-release`, never guessed or read from
-  the MCP handshake. During a routine pin refresh, the `memory_preflight`
-  compatibility notice is strictly advisory: it never blocks adopting or
-  landing the update when `[server]` is absent or `skills-lock.json` is
-  unverified (an invalid or incomplete `[server]` table in `config.toml`
-  still stops routing validation). For a
+  server or upstream skills, using an owner-confirmed `--server-release`,
+  never guessed or read from the MCP handshake. During a routine pin
+  refresh, the `memory_preflight` compatibility notice is strictly advisory:
+  it never blocks adopting or landing the update. For a
   memory-enabled consumer crossing library version 0.2.1 or changing
   Basic Memory's server or upstream skills, follow
   `docs/memory/consumer-update.md` in the library and record the previous
-  pin, the installation flags, any server-release record, and the instruction
-  state before changing anything; that record is what a rollback needs.
+  pin, the installation flags, the owner-confirmed server release, and the
+  state of the `AGENTS.md` block before changing anything; that record is what a rollback needs.
 - An update past library version 0.2.1 retires the four Basic Memory skills
   the library used to vendor. Tell the owner the project has no memory skills
   until the upstream ones are installed at the release matching its server
@@ -239,7 +205,7 @@ Follow-up results that still need the owner:
 After the install refresh and the plan's after-refresh follow-ups, approving
 the exact target SHA and the planned changes authorizes the scoped
 update commit: the library gitlink plus every tracked path the refresh
-changed — installer-managed `AGENTS.md` blocks, a tracked routing source,
+changed — installer-managed `AGENTS.md` blocks, the memory block,
 generated T3 assets and the like. Create it on the branch the consumer's
 rules select for the update — its integration branch where routine pin bumps
 land directly, a topic branch where a pull request is required. An explicit
@@ -263,11 +229,10 @@ the update must commit, the update cannot be isolated: stop, name the
 blocking paths and leave everything staged and unstaged for the owner.
 
 The plan's committed-pin follow-ups run after this commit — the
-TypeScript-cutover `t3_readiness` commands, registration evidence check and
-`--check-routing-source` refuse a pin that is only staged.
+TypeScript-cutover `t3_readiness` commands and registration evidence check
+refuse a pin that is only staged.
 Their approved outputs, such as the
-regenerated `t3.json` and `.agent-workflows-t3.mjs` or a reconciled routing
-source, are tracked follow-up changes: commit them the same scoped way
+regenerated `t3.json` and `.agent-workflows-t3.mjs`, are tracked follow-up changes: commit them the same scoped way
 before landing. Then execute the consumer's required checks; a failed
 required check — consumer lint or format validation, a helper `--check`, or
 a committed-pin check — blocks landing. Keep the local commit and the

@@ -88,6 +88,18 @@ test('every-command usage and unknown command exit 2', () => {
   assert.match(unknown.stderr, /unknown command 'no-such-command'/);
 });
 
+test('the removed memory setup commands are not dispatched or listed', () => {
+  for (const removed of ['setup_memory', 'setup_memory_connections']) {
+    const result = dispatch(removed, ['--project', '.']);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, new RegExp(`unknown command '${removed}'`));
+    assert.doesNotMatch(
+      run([DISPATCHER, '--help']).stdout,
+      new RegExp(`^  ${removed}$`, 'm'),
+    );
+  }
+});
+
 test('--json wraps a successful run in the one-document envelope', () => {
   const human = dispatch('validate');
   const json = dispatch('validate', ['--json']);

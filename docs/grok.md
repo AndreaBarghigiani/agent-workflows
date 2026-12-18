@@ -94,14 +94,12 @@ Client MCP configuration and project routing are separate concerns:
   T3 does not expose configured servers to this driver, is unverified;
   the verified result is that Grok delegates could not use Basic Memory
   through the harness in these sessions.
-- Consumer project routing (`.agents/memory/config.md` and the
-  manifest's `memory.routing_source`) stays independent of any client
-  connection; no working Grok-specific memory connection or setup procedure was
-  verified. Other configurations may expose memory; those possibilities
-  were not inspected. The [project-scope connection
-  generation](memory/connections.md) does not render a Grok file — the
-  generic client steps apply until a Grok integration exists, so `grok` is
-  not a valid `clients` selection. Memory-enabled consumers should
+- Consumer project routing (the managed memory block in the tracked
+  `AGENTS.md`) stays independent of any client connection; no working
+  Grok-specific memory connection or setup procedure was verified. Other
+  configurations may expose memory; those possibilities were not inspected.
+  The generic client steps apply until a Grok integration exists.
+  Memory-enabled consumers should
   not assign capture or resume steps to Grok delegates on this
   evidence.
 - A memory-declined consumer needs no Grok-side memory configuration.

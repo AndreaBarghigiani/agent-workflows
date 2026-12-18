@@ -1,5 +1,9 @@
 <!-- agent-workflows:memory:start -->
 ## Development memory
 
-Save project decisions, findings, and handoffs to Basic Memory. Read `.agents/memory/config.md` before saving. If Basic Memory is unavailable, report the note as unsaved in the handoff and do not fall back to client-native memory.
+Save project decisions, findings, and handoffs to Basic Memory rather than client-native memory. Pass `project` explicitly on every scoped Basic Memory MCP call; do not rely on or change the service's default project. Use `search_projects` for default reads and `related_projects` only for a task-specific reason; routing identifies the destination and does not authorize writes. If Basic Memory is unavailable, report the note as unsaved in the handoff and do not fall back to client-native memory.
+
+- `write_project`: `example-app`
+- `search_projects`: `example-app`, `shared-engineering`
+- `related_projects`: `example-api`, `example-editor`
 <!-- agent-workflows:memory:end -->

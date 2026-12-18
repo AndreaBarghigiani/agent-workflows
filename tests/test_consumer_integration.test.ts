@@ -38,7 +38,6 @@ const CONFIG_T3 = '.agent-workflows-t3.json';
 const BOOTSTRAP_T3 = '.agent-workflows-t3.mjs';
 const DELIVERY_PROFILES = '.agents/delivery-profiles.json';
 const ADOPTED_MANIFEST = '.agents/adopted-skills.json';
-const MCP_CONFIG = '.agents/mcp_config.json';
 const CAPABILITIES = '.agent-workflows-capabilities.json';
 
 interface RunResult {
@@ -294,78 +293,19 @@ function assertRefreshProbe(fixture: ConsumerFixture): void {
 test('the formatter list covers every tracked file setup creates', (t) => {
   const fixture = consumerFixture(t);
 
-  // Antigravity setup reads owner-reviewed inputs; seed them before the
-  // baseline so only setup output is compared with the documented list.
-  const publicRemote = JSON.parse(
-    readText(join(MCP_FIXTURES, 'public-remote.json')),
-  ) as { services: { guidance: string[] }[] };
-  publicRemote.services[0].guidance = ['AGENTS.md'];
-  writeText(
-    join(fixture.root, '.agents/mcp-requirements.json'),
-    JSON.stringify(publicRemote, null, 2) + '\n',
-  );
-  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
-    version: 1,
-    services: {
-      'shared-docs': { registration: 'shared_docs' },
-    },
-  }, null, 2) + '\n');
-  gitOk(fixture.root, [
-    'add', '.agents/mcp-requirements.json', '.agents/antigravity-mcp.json',
-  ]);
-  commit(fixture.root, 'review MCP registration inputs');
   const baseline = trackedFiles(fixture.root);
 
+  // The normal installer links the memory setup skill into both skill
+  // directories; no separate memory command creates a tracked file.
   toolkitOk(fixture, installArgs('enabled'));
 
-  const home = join(fixture.tmp, 'home');
-  const xdg = join(home, '.config');
-  const profile = join(xdg, 'agent-workflows/memory-connection.toml');
-  writeText(profile, [
-    'schema_version = 1',
-    'endpoint = "https://memory.example.test/mcp"',
-    '',
-  ].join('\n'));
-  const routingInput = join(fixture.tmp, 'reviewed-memory.toml');
-  writeText(routingInput, `schema_version = 2
-[project]
-id = "pilot"
-[memory]
-write_project = "pilot"
-search_projects = ["pilot"]
-related_projects = []
-mcp_server = "basic_memory"
-[connection]
-clients = ["claude", "codex", "opencode"]
-`);
-  const memoryEnv = {
-    HOME: home,
-    XDG_CONFIG_HOME: xdg,
-    CLAUDE_CONFIG_DIR: join(home, '.claude'),
-  };
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.',
-    '--portable', routingInput,
-    '--claude-skills', '--share-config',
-    '--profile', profile,
-  ], memoryEnv);
-
-  // The explicit T3 routing source is the owner-reviewed tracked copy of the
-  // generated routing. Seeding it is the documented setup choice; later
-  // reconciliation owns its byte-for-byte refreshes.
-  cpSync(
-    join(fixture.root, '.agents/memory/config.md'),
-    join(fixture.root, '.agents/memory-routing.md'),
-  );
-
-  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
   const reviewedInputs = join(fixture.tmp, 'reviewed-t3-inputs.json');
   writeText(reviewedInputs, JSON.stringify({
     choice: 'enabled',
     library: LIBRARY,
     base: fixture.initialHead,
     profiles: ['issue-implementer.toml', 'issue-reviewer.toml'],
-    memory: { routing_source: '.agents/memory-routing.md' },
+    memory: {},
   }, null, 2) + '\n');
   toolkitOk(fixture, [
     't3_readiness', '--project', '.',
@@ -402,10 +342,13 @@ clients = ["claude", "codex", "opencode"]
     'the Biome example matches the list',
   );
 
-  // Machine-local connection output stays ignored, so it isn't in the list.
-  for (const path of ['.mcp.json', '.codex/config.toml', 'opencode.json']) {
-    assert.ok(existsSync(join(fixture.root, path)), `${path} was generated`);
-    assert.ok(!tracked.has(path), `${path} must remain untracked`);
+  // Setup writes no routing file, connection file or ownership record, so
+  // none exists to format or ignore.
+  for (const path of [
+    '.agents/memory', '.agents/memory-routing.md',
+    '.mcp.json', '.codex/config.toml', 'opencode.json',
+  ]) {
+    assert.ok(!existsSync(join(fixture.root, path)), `${path} must not exist`);
   }
 });
 
@@ -548,24 +491,7 @@ test('linked skill guidance resolves pinned project and adapter references', (t)
 test('nested linked reference resolves from its physical containing directory', (t) => {
   const fixture = consumerFixture(t);
   toolkitOk(fixture, installArgs('enabled'));
-  const routingInput = join(fixture.tmp, 'reviewed-memory.toml');
-  writeText(routingInput, `schema_version = 2
-[project]
-id = "pilot"
-[memory]
-write_project = "pilot"
-search_projects = ["pilot"]
-related_projects = []
-mcp_server = "basic_memory"
-`);
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.',
-    '--portable', routingInput,
-    '--claude-skills',
-  ]);
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.', '--check', '--claude-skills',
-  ]);
+  toolkitOk(fixture, installArgs(undefined, true));
 
   const skillSource = join(
     fixture.library,
@@ -690,18 +616,6 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
     join(fixture.root, '.agents/mcp-requirements.json'),
     JSON.stringify(publicRemote, null, 2) + '\n',
   );
-  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
-    version: 1,
-    services: {
-      'shared-docs': { registration: 'shared_docs' },
-    },
-  }, null, 2) + '\n');
-  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
-  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
-    mcpServers: {
-      shared_docs: { serverUrl: 'https://docs.example.test/mcp' },
-    },
-  });
 
   writeText(join(fixture.root, 't3.json'), JSON.stringify({
     unrelated: { keep: true },
@@ -713,7 +627,7 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
     library: LIBRARY,
     base: fixture.initialHead,
     profiles: ['issue-implementer.toml', 'issue-reviewer.toml'],
-    memory: { routing_source: null },
+    memory: {},
   }, null, 2) + '\n');
   toolkitOk(fixture, [
     't3_readiness', '--project', '.',
@@ -737,11 +651,9 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
   const ownerState = snapshotPaths(fixture.root, [
     DELIVERY_PROFILES,
     ADOPTED_MANIFEST,
-    MCP_CONFIG,
     CAPABILITIES,
     'CLAUDE.md',
     '.agents/mcp-requirements.json',
-    '.agents/antigravity-mcp.json',
     '.agents/skills/palette/SKILL.md',
     '.codex/agents/issue-implementer.toml',
   ]);
@@ -763,7 +675,6 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
   assertRun(bootstrap, 'fresh worktree bootstrap');
   assert.ok(existsSync(join(worktree, '.agents/skills/shape-issue')));
   assert.ok(existsSync(join(worktree, '.codex/agents/issue-reviewer.toml')));
-  assert.ok(existsSync(join(worktree, MCP_CONFIG)));
 
   advancePin(fixture);
   const refresh = toolkitOk(fixture, installArgs());
@@ -796,45 +707,19 @@ test('declined consumer install, T3 readiness, adoption and refresh preserve own
   }
 });
 
-test('enabled consumer refresh preserves memory routing, connections and Antigravity MCP registration', (t) => {
+test('enabled consumer refresh preserves the memory block and MCP requirements', (t) => {
   const fixture = consumerFixture(t);
   toolkitOk(fixture, installArgs('enabled'));
-
-  const home = join(fixture.tmp, 'home');
-  const xdg = join(home, '.config');
-  const profile = join(xdg, 'agent-workflows/memory-connection.toml');
-  writeText(profile, [
-    'schema_version = 1',
-    'endpoint = "https://memory.example.test/mcp"',
-    '',
-  ].join('\n'));
-  const routingInput = join(fixture.tmp, 'reviewed-memory.toml');
-  writeText(routingInput, `schema_version = 2
-[project]
-id = "pilot"
-[memory]
-write_project = "pilot"
-search_projects = ["pilot"]
-related_projects = []
-mcp_server = "basic_memory"
-[connection]
-clients = ["claude"]
-`);
-  const memoryEnv = {
-    HOME: home,
-    XDG_CONFIG_HOME: xdg,
-    CLAUDE_CONFIG_DIR: join(home, '.claude'),
-  };
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.',
-    '--portable', routingInput,
-    '--claude-skills',
-    '--profile', profile,
-  ], memoryEnv);
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.', '--check',
-    '--claude-skills', '--profile', profile,
-  ], memoryEnv);
+  // The reviewed routing edit is the owner's, guided by the setup skill;
+  // the fixture stands in for it with a block in the shipped format.
+  const agentsPath = join(fixture.root, 'AGENTS.md');
+  writeText(
+    agentsPath,
+    readText(agentsPath) +
+      '\n<!-- agent-workflows:memory:start -->\n## Development memory\n\n' +
+      '- `write_project`: `pilot`\n- `search_projects`: `pilot`\n' +
+      '- `related_projects`: (none)\n<!-- agent-workflows:memory:end -->\n',
+  );
 
   const basicMemory = JSON.parse(
     readText(join(MCP_FIXTURES, 'basic-memory.json')),
@@ -844,30 +729,10 @@ clients = ["claude"]
     join(fixture.root, '.agents/mcp-requirements.json'),
     JSON.stringify(basicMemory, null, 2) + '\n',
   );
-  writeText(join(fixture.root, '.agents/antigravity-mcp.json'), JSON.stringify({
-    version: 1,
-    services: {
-      'basic-memory': {
-        registration: 'basic_memory',
-        source: { client: 'claude', registration: 'basic_memory' },
-      },
-    },
-  }, null, 2) + '\n');
-  toolkitOk(fixture, ['setup_antigravity_mcp', '--project', '.']);
-  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
-    mcpServers: {
-      basic_memory: { serverUrl: 'https://memory.example.test/mcp' },
-    },
-  });
 
   const ownerState = snapshotPaths(fixture.root, [
     CAPABILITIES,
-    '.agents/memory/config.toml',
-    '.agents/memory/config.md',
-    '.mcp.json',
-    MCP_CONFIG,
     '.agents/mcp-requirements.json',
-    '.agents/antigravity-mcp.json',
     'AGENTS.md',
     'CLAUDE.md',
   ]);
@@ -878,15 +743,11 @@ clients = ["claude"]
   const memorySkill = join(fixture.root, '.agents/skills/setup-basic-memory');
   assert.ok(lstatSync(memorySkill).isSymbolicLink());
   gitOk(fixture.root, ['add', '-A']);
-  commit(fixture.root, 'configure memory and MCP');
+  commit(fixture.root, 'configure memory and MCP requirements');
 
   advancePin(fixture);
   toolkitOk(fixture, installArgs());
   toolkitOk(fixture, installArgs(undefined, true));
-  toolkitOk(fixture, [
-    'setup_memory', '--project', '.', '--check',
-    '--claude-skills', '--profile', profile,
-  ], memoryEnv);
   assertRefreshProbe(fixture);
 
   assertSnapshot(fixture.root, ownerState);
@@ -895,9 +756,10 @@ clients = ["claude"]
     memory: 'enabled',
   });
   assert.ok(lstatSync(memorySkill).isSymbolicLink());
-  assert.deepEqual(JSON.parse(readText(join(fixture.root, MCP_CONFIG))), {
-    mcpServers: {
-      basic_memory: { serverUrl: 'https://memory.example.test/mcp' },
-    },
-  });
+  assertManagedLink(
+    join(fixture.root, '.claude/skills/setup-basic-memory'),
+    join(fixture.library, '.agents/skills/setup-basic-memory'),
+  );
+  assert.ok(readText(join(fixture.root, 'AGENTS.md')).includes('agent-workflows:memory:start'));
+  assert.equal(existsSync(join(fixture.root, '.agents/memory')), false);
 });

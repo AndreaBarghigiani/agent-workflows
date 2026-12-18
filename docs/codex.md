@@ -8,7 +8,7 @@ Codex-specific commands.
 
 Codex discovers the `.agents/skills` installation and reads root `AGENTS.md`
 through the workflow install. An installed skill does not establish an MCP
-connection, and `setup_memory --check` verifies only local artifacts.
+connection, and `install --check` verifies only local links.
 
 If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
 
@@ -67,7 +67,8 @@ live-tested. See the shared
   effective value. **`codex mcp add` overwrites an existing entry with that name
   without warning.** Stop and report the conflict before changing the entry.
 - **Missing, with authorization:** the endpoint is the reviewed HTTP URL. Add it
-  with the server name recorded in local routing:
+  with the owner-chosen or existing server name (for example `basic_memory`;
+  `AGENTS.md` routing does not store a server name):
 
   ```bash
   codex mcp add <server-name> --url <reviewed-endpoint>
@@ -85,25 +86,6 @@ explicit authorization as any other. Setup never edits it implicitly. Record the
 scope the owner accepts; a project-scoped entry is a separate, reviewed edit. After
 any authorized add, confirm that other entries in the file are unchanged. The sandbox
 checked only a single entry.
-
-## Generated project layer
-
-For an opted-in consumer (routing `[connection] clients` includes `codex`),
-the helpers append the generated `[mcp_servers.<name>]` table to the checkout's
-`.codex/config.toml` — URL plus `bearer_token_env_var` naming the variable,
-never a value — and git-ignore that file. The table is appended, so existing
-untracked settings are preserved; an inline `mcp_servers` structure that
-cannot be extended, a conflicting same-name entry, and a tracked file are all
-refused for review. Two caveats stay owner-managed: trust and user-layer
-merging. Trust is recorded per path under `[projects."<path>"]`, but upstream
-resolves a linked worktree against the **main checkout's** entry through the
-common Git directory — trusting the main checkout covers its worktrees, and
-only an explicit worktree entry (with an explicit trust level) overrides
-that fallback. `--check` names the missing prerequisite and never edits
-`~/.codex/config.toml`. A user-layer same-name entry still contributes
-fields the project layer does not set — the check reports those field-level
-leaks. See
-[project-scope client connections](memory/connections.md).
 
 ## Repeat setup
 
