@@ -157,8 +157,16 @@ and say why, when the inventory cannot be read.
    propose changes, apply only the entries the owner approves with
    `t3_mcp_server_update`, and report the sign-ins still needed. That skill owns
    the scope rules and caveats.
-6. **Report** the T3 version, the harnesses detected, excluded and unmapped, the
-   derived flags, the memory choice and the MCP outcome.
+6. **Record the baseline** in `.agent-workflows-inventory.local.json` at the
+   consumer root: an untracked, machine-local file this flow owns, holding a
+   schema version, the T3 `serverVersion`, and for every provider its
+   `providerInstanceId`, `driverKind`, `displayName`, `canRunChildTask` and
+   `models` ids. Updates diff their inventory against it, so a fresh clone on
+   another machine starts without one and records its own. Never commit it and
+   never store decisions in it; it records what was observed, refreshed at each
+   check.
+7. **Report** the T3 version, the harnesses detected, excluded and unmapped, the
+   derived flags, the memory choice, the MCP outcome and the baseline file.
 
 | Provider in `orchestrator_capabilities` | Installer flag | Reason |
 | --- | --- | --- |

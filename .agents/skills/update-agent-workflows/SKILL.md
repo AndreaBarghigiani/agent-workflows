@@ -114,41 +114,59 @@ After the owner accepts the plan, and before `install`:
    `t3_environment_read` (`serverVersion`). Classify providers with the
    [setup mapping table and its rules](../setup-agent-workflows/SKILL.md#install-in-t3-code).
 2. Compare with the recorded setup: the mirrors behind the plan's
-   `--codex-agents` and `--claude-skills` decisions, the providers and models in
-   `.agents/delivery-profiles.json`, and `.agents/mcp-requirements.json` against
-   `t3_mcp_servers_read` (environment and project entries).
+   `--codex-agents` and `--claude-skills` decisions, the inventory baseline
+   `.agent-workflows-inventory.local.json` that setup records (without one,
+   record it from the current inventory and raise no prompt from it), the
+   providers and models in `.agents/delivery-profiles.json`, and
+   `.agents/mcp-requirements.json` against `t3_mcp_servers_read` (environment
+   and project entries).
 3. Report a drift summary that names the T3 version, even when nothing drifted:
    a new T3 release can change behavior such as MCP scope.
 4. Put each drift to the owner as an explicit question. Declining, or no answer,
    is a no-op: change no file, link, registration or recorded choice for it,
    keep the plan's flags and continue the update. The decline is not stored, so
-   a later update can ask again.
+   a later update can ask again. Whatever the answers are, refresh the baseline
+   from the current inventory afterwards; it records observations, never
+   decisions.
 
 The drifts:
 
-- **Harness or model added**, where a detected harness needs a mirror the
-  project lacks: offer to add it. On yes, append its flag to the `install` and
-  `install --check` commands. This is also the plan's `claude-skills` question:
-  ask once, including any refusal it carries. A partial profile selection that
-  the plan preserves counts as a mirror already present.
+- **Harness added**, where a detected harness needs a mirror the project lacks:
+  offer to add it. On yes, append its flag to the `install` and `install
+  --check` commands. This is also the plan's `claude-skills` question: ask once,
+  including any refusal it carries. A partial profile selection that the plan
+  preserves counts as a mirror already present.
+- **Provider or model added**, where the inventory lists a provider or model the
+  baseline does not: say what appeared, with the T3 version. Offer to review it
+  with
+  [`configure-delivery-profiles`](../configure-delivery-profiles/SKILL.md);
+  declining changes nothing, and the refreshed baseline records the observation,
+  not the answer.
 - **Harness removed**, where a mirror exists but every provider of its kind is
   absent or disabled: offer to retire the mirror and its links, noting that a
   tracked mirror is shared with every clone and another machine may still use
   it. A provider that is only unable to run child tasks is reported, not offered
-  for retirement. On yes, drop the flag from both commands and remove only the
-  symlinks in `.claude/skills` or `.codex/agents` that resolve into the pinned
-  library. Keep real files, other links, `.agents/skills` and `CLAUDE.md`; if
-  `.claude/skills` is itself a link or the same folder as `.agents/skills`,
-  remove nothing there and report it. When retiring Codex profiles from a
-  consumer with T3 worktree setup, also edit `profiles` in
-  `.agent-workflows-t3.json` under review, or fresh worktrees restore the links.
+  for retirement. On yes, drop the flag from both commands and remove only
+  toolkit-owned links, judged the way `update plan` judges ownership: a symlink
+  is toolkit-owned only when it resolves to the same-name path in the pinned
+  library's mirror folder, and `.claude`, `.claude/skills`, `.codex` and
+  `.codex/agents` themselves resolve inside the consumer checkout. A link that
+  resolves into the library under another name is a conflict: keep it and report
+  it. Show the exact unlink list in the retirement question and remove only what
+  the owner approved there. Keep real files, other links, `.agents/skills` and
+  `CLAUDE.md`; if `.claude/skills` is itself a link or the same folder as
+  `.agents/skills`, remove nothing there and report it. When retiring Codex
+  profiles from a consumer with T3 worktree setup, also edit `profiles` in
+  `.agent-workflows-t3.json` under review — only for the retirements the owner
+  approved — or fresh worktrees restore the links.
   Tracked removals belong to the update's scoped commit.
 - **Model removed**, where `.agents/delivery-profiles.json` names a provider or
   model that is no longer offered. The default listing is shortened, so call
-  `orchestrator_capabilities` with `search` for the exact ID first. Offer
+  `orchestrator_capabilities` with `search` for the exact provider-instance and
+  model pair first; when discovery cannot confirm the withdrawal, report it as
+  unconfirmed and offer no edit. On a confirmed withdrawal offer
   [`configure-delivery-profiles`](../configure-delivery-profiles/SKILL.md); the
-  update itself never edits that file. No other model list is recorded, so a
-  newly listed model changes no mirror.
+  update itself never edits that file.
 - **MCP drift**, where a declared service has no matching registration or its
   registration differs: offer the T3 Code alignment in
   [`configure-mcp`](../configure-mcp/SKILL.md), which owns confirmation, scope
