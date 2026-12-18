@@ -160,11 +160,17 @@ and say why, when the inventory cannot be read.
 6. **Record the baseline** in `.agent-workflows-inventory.local.json` at the
    consumer root: an untracked, machine-local file this flow owns, holding a
    schema version, the T3 `serverVersion`, and for every provider its
-   `providerInstanceId`, `driverKind`, `displayName`, `canRunChildTask` and
-   `models` ids. Updates diff their inventory against it, so a fresh clone on
-   another machine starts without one and records its own. Never commit it and
-   never store decisions in it; it records what was observed, refreshed at each
-   check.
+   `providerInstanceId`, `driverKind`, `displayName`, `canRunChildTask` and its
+   model IDs. The default listing is shortened: a provider's visible total is
+   the models shown plus `omittedModels`, so for a provider with omitted models
+   run the bounded search in
+   [capability inventory details](../inventory-delivery-capabilities/references/capability-inventory.md)
+   before recording, and when the search still cannot reach the total, record
+   the provider as partial with the remainder. Record only exact model IDs the
+   inventory actually showed, never invented ones. Updates diff their inventory
+   against it, so a fresh clone on another machine starts without one and
+   records its own. Never commit it and never store decisions in it; it records
+   what was observed, refreshed at each check.
 7. **Report** the T3 version, the harnesses detected, excluded and unmapped, the
    derived flags, the memory choice, the MCP outcome and the baseline file.
 

@@ -119,7 +119,10 @@ After the owner accepts the plan, and before `install`:
    record it from the current inventory and raise no prompt from it), the
    providers and models in `.agents/delivery-profiles.json`, and
    `.agents/mcp-requirements.json` against `t3_mcp_servers_read` (environment
-   and project entries).
+   and project entries). Compare provider and model drift as exact
+   provider-instance and model pairs in both directions: a pair the baseline
+   lacks is an addition; a pair the baseline observed that the inventory no
+   longer lists is a withdrawal.
 3. Report a drift summary that names the T3 version, even when nothing drifted:
    a new T3 release can change behavior such as MCP scope.
 4. Put each drift to the owner as an explicit question. Declining, or no answer,
@@ -136,9 +139,10 @@ The drifts:
   --check` commands. This is also the plan's `claude-skills` question: ask once,
   including any refusal it carries. A partial profile selection that the plan
   preserves counts as a mirror already present.
-- **Provider or model added**, where the inventory lists a provider or model the
-  baseline does not: say what appeared, with the T3 version. Offer to review it
-  with
+- **Provider or model added**, where the inventory lists a provider or model
+  pair the baseline does not: say what appeared, with the T3 version. When the
+  baseline marks that provider partial, a listed model may be newly offered or
+  only newly visible; say which you cannot tell. Offer to review it with
   [`configure-delivery-profiles`](../configure-delivery-profiles/SKILL.md);
   declining changes nothing, and the refreshed baseline records the observation,
   not the answer.
@@ -147,26 +151,33 @@ The drifts:
   tracked mirror is shared with every clone and another machine may still use
   it. A provider that is only unable to run child tasks is reported, not offered
   for retirement. On yes, drop the flag from both commands and remove only
-  toolkit-owned links, judged the way `update plan` judges ownership: a symlink
-  is toolkit-owned only when it resolves to the same-name path in the pinned
-  library's mirror folder, and `.claude`, `.claude/skills`, `.codex` and
-  `.codex/agents` themselves resolve inside the consumer checkout. A link that
-  resolves into the library under another name is a conflict: keep it and report
-  it. Show the exact unlink list in the retirement question and remove only what
-  the owner approved there. Keep real files, other links, `.agents/skills` and
+  toolkit-owned links, judged the way the installer and `update plan` judge a
+  managed link: the symlink's parent must resolve inside the consumer root and
+  outside the consumer's Git storage and the pinned library checkout, the
+  symlink must resolve to the same-name path in the pinned library's mirror
+  folder, and its name must belong to the toolkit set that flag installs (the
+  installed skills for `.claude/skills`, the shipped profiles for
+  `.codex/agents`). A link that fails any of these checks — for example one
+  resolving into the library under another name — is kept and reported as a
+  conflict. Show the exact unlink list in the retirement question and recheck
+  every resolved path immediately before unlinking; remove only what the owner
+  approved there. Keep real files, other links, `.agents/skills` and
   `CLAUDE.md`; if `.claude/skills` is itself a link or the same folder as
   `.agents/skills`, remove nothing there and report it. When retiring Codex
   profiles from a consumer with T3 worktree setup, also edit `profiles` in
   `.agent-workflows-t3.json` under review — only for the retirements the owner
   approved — or fresh worktrees restore the links.
   Tracked removals belong to the update's scoped commit.
-- **Model removed**, where `.agents/delivery-profiles.json` names a provider or
-  model that is no longer offered. The default listing is shortened, so call
-  `orchestrator_capabilities` with `search` for the exact provider-instance and
+- **Model withdrawn**, where the baseline observed a provider and model pair
+  the inventory no longer lists. The default listing is shortened, so confirm
+  with `orchestrator_capabilities` searched for the exact provider-instance and
   model pair first; when discovery cannot confirm the withdrawal, report it as
-  unconfirmed and offer no edit. On a confirmed withdrawal offer
+  unconfirmed and offer no edit. When `.agents/delivery-profiles.json` names the
+  pair, offer
   [`configure-delivery-profiles`](../configure-delivery-profiles/SKILL.md); the
-  update itself never edits that file.
+  update itself never edits that file. A withdrawal no profile names is still
+  reported to the owner as a drift question; declining acknowledges it, and the
+  refreshed baseline records the observation.
 - **MCP drift**, where a declared service has no matching registration or its
   registration differs: offer the T3 Code alignment in
   [`configure-mcp`](../configure-mcp/SKILL.md), which owns confirmation, scope
