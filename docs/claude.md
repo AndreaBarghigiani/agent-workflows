@@ -55,7 +55,7 @@ These default behaviors come from the official Claude Code docs
 In a T3 Code session, `setup-agent-workflows` derives `--claude-skills` from
 T3's harness inventory, and `update-agent-workflows` asks before adding or
 retiring the mirror; see
-[install in T3 Code](../.agents/skills/setup-agent-workflows/SKILL.md#install-in-t3-code).
+[install in T3 Code](../.agents/skills/setup-agent-workflows/references/t3-install.md#install-in-t3-code).
 Outside T3 Code, pass the flag yourself. From the consumer root, after adding
 the submodule (see the README):
 
