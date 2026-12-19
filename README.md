@@ -297,7 +297,7 @@ pinned at another path, replace `.agent-workflows` with that path.
 There are two ways to choose the harness flags:
 
 - **In a T3 Code session**, ask the agent to set up agent-workflows with
-  [`setup-agent-workflows`](.agents/skills/setup-agent-workflows/SKILL.md#install-in-t3-code).
+  [`setup-agent-workflows`](.agents/skills/setup-agent-workflows/references/t3-install.md#install-in-t3-code).
   It reads T3 Code's harness inventory, asks which detected harnesses to
   exclude, runs the installer with the derived flags and aligns the declared MCP
   services, registering only what you approve. You type no harness flags.
@@ -449,7 +449,7 @@ git -C .agent-workflows rev-parse HEAD
 ```
 
 In a T3 Code session the update also
-[checks for drift](.agents/skills/update-agent-workflows/SKILL.md#drift-check-in-t3-code)
+[checks for drift](.agents/skills/update-agent-workflows/references/t3-drift-check.md#drift-check-in-t3-code)
 after you accept the plan: a harness added or removed, a model the delivery
 profiles name that the inventory no longer lists, or MCP registrations that
 differ from the declaration each become a question. Each profile pair the
