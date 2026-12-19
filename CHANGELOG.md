@@ -7,6 +7,23 @@ This is the public home of the library. It continues work earlier maintained in 
 private repository, whose own changelog records those releases; version
 numbering restarts here.
 
+## [0.7.0] - 2026-12-19
+
+T3 setup, safer merges and bounded reviews.
+
+### Added
+
+- A `merge-pr` skill merges an explicitly authorized pull request, verifies the merged state, fast-forwards the current checkout to the target branch, deletes the local source branch only when Git confirms it is safe, and reconciles linked issues through `reconcile-issues-after-merge`, reporting each result separately. It never force-deletes, deletes the remote branch or changes another worktree. See [issue #115](https://github.com/AndreaBarghigiani/agent-workflows/issues/115).
+- In a T3 Code session, `setup-agent-workflows` derives the installer's harness flags from T3's own inventory through a documented provider mapping, asks one optional question about harnesses to exclude, runs the installer with the derived flags, and runs the `configure-mcp` alignment, registering only the entries the owner approves. Unmapped providers are reported, never guessed. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+- In a T3 Code session, `update-agent-workflows` turns drift into explicit owner questions after the plan is accepted: harnesses added or removed, withdrawals of models the delivery profiles name (each pair the inventory does not list confirmed with an exact provider-and-model search; a search that cannot settle it is reported as unconfirmed), and MCP registrations that differ from `.agents/mcp-requirements.json`. The summary names the T3 version and lists each detected provider's visible models and omitted-model count next to the models the profiles use. Declining changes nothing. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+
+### Changed
+
+- The README and the Claude and Codex guides document both install paths: derived flags in T3 Code and explicit flags outside it. The installer's flags and behavior are unchanged. See [issue #111](https://github.com/AndreaBarghigiani/agent-workflows/issues/111).
+- `review-issue` calibrates severity to the issue's scope, trust boundary and threat model, and states the threat model it assumed when the issue leaves it implicit. Findings now list blocking items first, then labeled non-blocking notes and design questions; notes and design questions alone no longer withhold verified approval. See [issue #116](https://github.com/AndreaBarghigiani/agent-workflows/issues/116).
+- `deliver-issue` triages each review finding against the accepted scope before starting a fix pass, and pauses for an owner decision instead of another pass when blocking findings survive two fix passes, or immediately when a fix needs a new subsystem, parser or architectural expansion. The escalation carries the open findings, the diff's growth and the smallest decision needed, and never ships unverified work; milestone children escalate to the milestone caller. See [issue #116](https://github.com/AndreaBarghigiani/agent-workflows/issues/116).
+- `t3_readiness --check`, `--prepare` and `--configure-action` on a consumer without `.agent-workflows-t3.json` now name the documented `--record-choice` setup commands, call out enabling or declining as the owner's reviewed decision and point to `docs/t3-checkout-readiness.md`, instead of a bare `Missing path` error. They still exit with status 1 and create no files. See [issue #119](https://github.com/AndreaBarghigiani/agent-workflows/issues/119).
+
 ## [0.6.0] - 2026-12-18
 
 T3-first MCP setup, minimal tracked-AGENTS.md Basic Memory, and live-session delivery profiles.

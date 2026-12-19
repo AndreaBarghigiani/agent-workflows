@@ -32,7 +32,9 @@ memory readiness separately. Memory can also be enabled later on an existing
 consumer.
 
 For a first-time installation, use the consumer's reviewed library helper from its
-root:
+root. In a T3 Code session, derive the harness flags as described in
+[install in T3 Code](references/t3-install.md#install-in-t3-code); the commands below show the explicit
+form:
 
 ```bash
 node .agent-workflows/bin/agent-workflows.ts install --project . \
@@ -118,6 +120,14 @@ belong to `update-agent-workflows`.
 
 Setup creates local changes for review. It does not stage or commit, change client
 MCP settings, deploy services, authorize remote writes, or perform tracker edits.
+In T3 Code, the only MCP writes are the registrations the owner approves in the
+[T3 install](references/t3-install.md#install-in-t3-code) alignment step.
 
 
 Use the shared [installation and Basic Memory readiness reporting contract](../setup-basic-memory/references/readiness-reporting.md) for handoffs. Report observed local and live evidence separately; an update requires no live memory probe.
+
+In a T3 Code session, where tools such as `orchestrator_capabilities` are
+available (load a deferred tool before calling it absent), read
+[install in T3 Code](references/t3-install.md) to derive the harness flags first.
+Outside T3 Code, skip it: the explicit `--codex-agents`, `--claude-skills` and
+`--memory` flags above remain the documented path, with no inventory query.

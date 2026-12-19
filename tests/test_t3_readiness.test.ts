@@ -809,6 +809,56 @@ test('test_cli_check_does_not_create_or_repair_missing_assets', async (t) => {
   assert.equal(existsSync(selected(f)), false);
 });
 
+test('test_cli_missing_manifest_names_the_documented_setup_commands', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  const path = join(f.root, CONFIG_NAME);
+  unlinkSync(path);
+  for (const mode of ['--check', '--prepare', '--configure-action']) {
+    const result = runCli(['--project', f.root, mode]);
+    assert.equal(result.status, 1, mode);
+    assert.doesNotMatch(result.stderr, /^Missing path:/, mode);
+    for (const expected of [
+      path,
+      't3_readiness --project . --record-choice enabled' +
+        ' --config-file reviewed-t3-inputs.json\n',
+      't3_readiness --project . --configure-action\n',
+      "owner's explicitly reviewed decision",
+      '--record-choice declined',
+      'docs/t3-checkout-readiness.md',
+    ]) {
+      assert.ok(result.stderr.includes(expected), `${mode}: ${expected}`);
+    }
+    assert.equal(existsSync(path), false, mode);
+  }
+  const recorded = runCli(['--project', f.root, '--record-choice', 'declined']);
+  assert.equal(recorded.status, 0, recorded.stderr);
+});
+
+test('test_other_missing_and_unsafe_paths_keep_their_diagnostics', async (t) => {
+  const f = await makeFixture();
+  t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
+  dictSet(f.config, 'library', 'absent-library');
+  save(f);
+  await rejectsRegex(
+    () => readiness.assess(f.root),
+    /^Missing path: .*absent-library$/,
+  );
+  const path = join(f.root, CONFIG_NAME);
+  unlinkSync(path);
+  symlinkSync(join(f.tmp, 'absent-manifest'), path);
+  await rejectsRegex(
+    () => readiness.assess(f.root),
+    /^Symlink path is not allowed: /,
+  );
+  unlinkSync(path);
+  mkdirSync(path);
+  await rejectsRegex(
+    () => readiness.assess(f.root),
+    /^Missing or unsafe \.agent-workflows-t3\.json; /,
+  );
+});
+
 test('test_supported_t3_contract_rejects_invalid_preserved_fields', async (t) => {
   const f = await makeFixture();
   t.after(() => rmSync(f.tmp, { recursive: true, force: true }));
