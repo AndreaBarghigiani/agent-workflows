@@ -17,6 +17,7 @@ to pin exact SHAs. See the [release versioning policy](docs/skill-distribution.m
   - [deliver-milestone](#deliver-milestone)
   - [implement-issue](#implement-issue)
   - [review-issue](#review-issue)
+  - [merge-pr](#merge-pr)
   - [reconcile-issues-after-merge](#reconcile-issues-after-merge)
   - [cut-release](#cut-release)
   - [setup-agent-workflows](#setup-agent-workflows)
@@ -49,7 +50,7 @@ A skill teaches the agent when and how to use a capability. An MCP tool performs
 
 ## Skills
 
-The project workflow skills travel with the pinned submodule. Seven cover issue work; the others cover collaboration, releases, project setup, memory setup, MCP configuration, routine updates, and third-party skill adoption. Basic Memory's own skills are installed from upstream by each memory-enabled project. Integration references stay consumer-owned and load on demand; the former `add-integration` and `use-integration` skills are retired — see the [integration reference guide](docs/integrations.md).
+The project workflow skills travel with the pinned submodule. Eight cover issue work; the others cover collaboration, releases, project setup, memory setup, MCP configuration, routine updates, and third-party skill adoption. Basic Memory's own skills are installed from upstream by each memory-enabled project. Integration references stay consumer-owned and load on demand; the former `add-integration` and `use-integration` skills are retired — see the [integration reference guide](docs/integrations.md).
 
 The issue skills have different scopes. Use `triage-issues` when you first need a read-only picture of what can be worked on and how much human involvement each issue needs; its report informs the caller and never starts shaping or delivery. Use `implement-issue` for a bounded change when the issue scope is already agreed. Use `deliver-issue` when you want the whole issue carried through planning, implementation, independent review and verified handoff. `deliver-issue` coordinates the implementation and review skills; it does not replace them. Use `shape-issue` first if the requested outcome still needs definition, or `review-issue` alone when you only need an independent review. `deliver-milestone` coordinates a GitHub milestone's issues, each delivered through a fresh `deliver-issue` coordinator.
 
@@ -132,6 +133,15 @@ Independently review an implementation, PR or local diff against issue criteria,
 > “Review the local diff for issue #42 against its acceptance criteria and the recorded checks. Report findings without modifying the implementation.”
 
 [Read the skill](.agents/skills/review-issue/SKILL.md).
+
+### `merge-pr`
+
+Merge a pull request you explicitly authorize, fast-forward the current checkout to its target branch, reconcile the linked issues through `reconcile-issues-after-merge`, and delete the local source branch only when Git confirms it is safe. Each result is reported separately, and the remote branch is left alone. Invoking the skill does not by itself authorize the merge or tracker edits. For a PR that is already merged, use `reconcile-issues-after-merge` if you only need issue updates.
+
+**Example request:**
+> “Merge PR #57, update this checkout to its target branch, and reconcile the linked issues; you may apply the supported tracker updates.”
+
+[Read the skill](.agents/skills/merge-pr/SKILL.md).
 
 ### `reconcile-issues-after-merge`
 
@@ -284,13 +294,32 @@ pinned at another path, replace `.agent-workflows` with that path.
 
 ### 1. Add the library and install the versioned toolkit
 
-From the consumer root, set `library_sha` to the reviewed release commit that
-you want to pin. Then run:
+There are two ways to choose the harness flags:
+
+- **In a T3 Code session**, ask the agent to set up agent-workflows with
+  [`setup-agent-workflows`](.agents/skills/setup-agent-workflows/references/t3-install.md#install-in-t3-code).
+  It reads T3 Code's harness inventory, asks which detected harnesses to
+  exclude, runs the installer with the derived flags and aligns the declared MCP
+  services, registering only what you approve. You type no harness flags.
+- **Outside T3 Code** (terminal, SSH, CI), pass the flags yourself:
+  `--codex-agents` for the Codex profiles, `--claude-skills` for Claude Code and
+  `--memory enabled|declined` for Basic Memory.
+
+Either way the submodule comes first. From the consumer root, set `library_sha`
+to the reviewed release commit that you want to pin. Then run:
 
 ```bash
 git submodule add https://github.com/AndreaBarghigiani/agent-workflows.git .agent-workflows
 git -C .agent-workflows checkout --no-overwrite-ignore --detach "$library_sha"
 git add .agent-workflows
+```
+
+On the T3 path, stop after the submodule and point the agent at the pinned
+skill, `.agent-workflows/.agents/skills/setup-agent-workflows/SKILL.md`; it
+takes the installation from there, including the Basic Memory question and the
+derived harness flags. Outside T3 Code, run the installer yourself:
+
+```bash
 node .agent-workflows/bin/agent-workflows.ts install --project . \
   --memory declined
 ```
@@ -418,6 +447,18 @@ git -C .agent-workflows status --short
 git -C .agent-workflows remote -v
 git -C .agent-workflows rev-parse HEAD
 ```
+
+In a T3 Code session the update also
+[checks for drift](.agents/skills/update-agent-workflows/references/t3-drift-check.md#drift-check-in-t3-code)
+after you accept the plan: a harness added or removed, a model the delivery
+profiles name that the inventory no longer lists, or MCP registrations that
+differ from the declaration each become a question. Each profile pair the
+inventory does not list is confirmed with an exact provider-and-model lookup; a
+lookup that cannot settle it is reported as unconfirmed. The summary names the
+T3 version and shows, for each detected provider, its visible models and
+omitted-model count next to the models the profiles use. Declining changes
+nothing. Outside T3 Code there are no drift questions; the plan and its flags
+work as before.
 
 **For existing custom-memory consumers, retire the old hooks and review unresolved local captures before changing the pin.** Follow [migration](docs/memory/migration.md); the new setup refuses detected legacy project registrations or policy rather than silently discarding them.
 

@@ -10,6 +10,12 @@ Codex discovers the `.agents/skills` installation and reads root `AGENTS.md`
 through the workflow install. An installed skill does not establish an MCP
 connection, and `install --check` verifies only local links.
 
+The Codex profiles in `.codex/agents` are opt-in. In a T3 Code session,
+`setup-agent-workflows` derives `--codex-agents` from T3's harness inventory, and
+`update-agent-workflows` asks before adding or retiring the profiles; see
+[install in T3 Code](../.agents/skills/setup-agent-workflows/references/t3-install.md#install-in-t3-code).
+Outside T3 Code, pass `--codex-agents` to `install` yourself.
+
 If an expected MCP tool is missing, use the shared [missing-tool checklist](../.agents/skills/setup-basic-memory/references/client-connection.md#missing-tool-checklist).
 
 ## Evidence

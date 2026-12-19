@@ -41,7 +41,9 @@ or authorize a repair.
 The existing `install` and `t3_readiness` commands remain
 the writes (there is no memory setup command; `install` links the memory
 setup skill for an enabled choice); run the ones the plan names only after the owner has accepted
-the plan. The plan's Basic Memory compatibility notice is strictly
+the plan. In a T3 Code session, run the
+[drift check](references/t3-drift-check.md#drift-check-in-t3-code) between that acceptance and `install`.
+The plan's Basic Memory compatibility notice is strictly
 advisory: routine pin updates never require `memory_preflight` to pass and
 never block on an unverified `skills-lock.json` state.
 `memory_preflight` is run only during `setup-basic-memory` or Basic Memory
@@ -95,7 +97,12 @@ authorization. Report old and new SHAs, the resulting diff and actual check
 evidence; report the update landed only after the consumer's remote target
 branch records the intended SHA.
 
-Use the shared [installation and Basic Memory readiness reporting contract](../setup-basic-memory/references/readiness-reporting.md) for handoffs. Report observed local and live evidence separately; an update requires no live memory probe. A routine update preserves existing client MCP connections and never adds, removes, or re-scopes them; connection setup belongs to `configure-mcp`.
+Use the shared [installation and Basic Memory readiness reporting contract](../setup-basic-memory/references/readiness-reporting.md) for handoffs. Report observed local and live evidence separately; an update requires no live memory probe. A routine update preserves existing client MCP connections and never adds, removes, or re-scopes them; connection setup belongs to `configure-mcp`, including any alignment the owner approves after the [T3 drift check](references/t3-drift-check.md#drift-check-in-t3-code).
 
 For Claude memory connection scope, fresh-session project reads, and an
 authorization-aware connection handoff, follow [Claude Basic Memory guidance](../../../docs/claude.md#basic-memory-connection-and-verification). Keep discovery, the local block check, and actual Claude access evidence separate.
+
+In a T3 Code session, where T3 tools such as `orchestrator_capabilities` are
+available, run [the T3 drift check](references/t3-drift-check.md) between plan
+acceptance and `install`. Outside T3 Code, skip that reference: query nothing
+and add no drift prompt; the plan's notes and owner questions apply unchanged.
