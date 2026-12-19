@@ -7,7 +7,9 @@ This is the public home of the library. It continues work earlier maintained in 
 private repository, whose own changelog records those releases; version
 numbering restarts here.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-19
+
+T3 setup, safer merges and bounded reviews.
 
 ### Added
 
