@@ -157,25 +157,8 @@ and say why, when the inventory cannot be read.
    propose changes, apply only the entries the owner approves with
    `t3_mcp_server_update`, and report the sign-ins still needed. That skill owns
    the scope rules and caveats.
-6. **Record the baseline** in `.agent-workflows-inventory.local.json` at the
-   consumer root: an untracked, machine-local file this flow owns, recorded once
-   by setup. When one already exists (re-setup), leave it byte-for-byte
-   unchanged and report it. It holds a schema version, the T3 `serverVersion`,
-   and for every provider its `providerInstanceId`, `driverKind`,
-   `displayName`, `canRunChildTask` and its model IDs. The default listing is shortened: a provider's visible total is
-   the models shown plus `omittedModels`, so for a provider with omitted models
-   run the bounded search in
-   [capability inventory details](../inventory-delivery-capabilities/references/capability-inventory.md)
-   before recording, and when the search still cannot reach the total, record
-   the provider as partial with the remainder. Record only exact model IDs the
-   inventory actually showed, never invented ones. Updates diff their inventory
-   against it, so a fresh clone on another machine starts without one until
-   setup records its own there. Never commit it and never store decisions in it;
-   it records what was observed. Updates never rewrite it as a side effect; any
-   later refresh happens only through the decision rule of the
-   [update drift check](../update-agent-workflows/SKILL.md#drift-check-in-t3-code).
-7. **Report** the T3 version, the harnesses detected, excluded and unmapped, the
-   derived flags, the memory choice, the MCP outcome and the baseline file.
+6. **Report** the T3 version, the harnesses detected, excluded and unmapped, the
+   derived flags, the memory choice and the MCP outcome.
 
 | Provider in `orchestrator_capabilities` | Installer flag | Reason |
 | --- | --- | --- |

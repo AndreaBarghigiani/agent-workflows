@@ -299,9 +299,8 @@ There are two ways to choose the harness flags:
 - **In a T3 Code session**, ask the agent to set up agent-workflows with
   [`setup-agent-workflows`](.agents/skills/setup-agent-workflows/SKILL.md#install-in-t3-code).
   It reads T3 Code's harness inventory, asks which detected harnesses to
-  exclude, runs the installer with the derived flags, aligns the declared MCP
-  services, registering only what you approve, and records a machine-local
-  inventory baseline for later drift checks. You type no harness flags.
+  exclude, runs the installer with the derived flags and aligns the declared MCP
+  services, registering only what you approve. You type no harness flags.
 - **Outside T3 Code** (terminal, SSH, CI), pass the flags yourself:
   `--codex-agents` for the Codex profiles, `--claude-skills` for Claude Code and
   `--memory enabled|declined` for Basic Memory.
@@ -451,11 +450,15 @@ git -C .agent-workflows rev-parse HEAD
 
 In a T3 Code session the update also
 [checks for drift](.agents/skills/update-agent-workflows/SKILL.md#drift-check-in-t3-code)
-after you accept the plan: a harness added or removed, a provider or model that
-appeared or disappeared against the machine-local inventory baseline, or MCP
-registrations that differ from the declaration each become a question, with the
-T3 version in the summary. Declining changes nothing. Outside T3 Code there are
-no drift questions; the plan and its flags work as before.
+after you accept the plan: a harness added or removed, a model the delivery
+profiles name that the inventory no longer lists, or MCP registrations that
+differ from the declaration each become a question. Each profile pair the
+inventory does not list is confirmed with an exact provider-and-model lookup; a
+lookup that cannot settle it is reported as unconfirmed. The summary names the
+T3 version and shows, for each detected provider, its visible models and
+omitted-model count next to the models the profiles use. Declining changes
+nothing. Outside T3 Code there are no drift questions; the plan and its flags
+work as before.
 
 **For existing custom-memory consumers, retire the old hooks and review unresolved local captures before changing the pin.** Follow [migration](docs/memory/migration.md); the new setup refuses detected legacy project registrations or policy rather than silently discarding them.
 
