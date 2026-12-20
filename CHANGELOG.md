@@ -7,6 +7,12 @@ This is the public home of the library. It continues work earlier maintained in 
 private repository, whose own changelog records those releases; version
 numbering restarts here.
 
+## [Unreleased]
+
+### Changed
+
+- `configure-mcp` keeps OAuth servers at the default project scope on T3 Code `0.1.17`, which lists project servers in Settings and offers sign-in at project scope; a project-scoped OAuth server was verified end-to-end in a fresh worktree with no client config files. It proposes all-projects scope from the start only on T3 `0.1.16` or earlier. See [issue #106](https://github.com/AndreaBarghigiani/agent-workflows/issues/106).
+
 ## [0.7.0] - 2026-12-19
 
 T3 setup, safer merges and bounded reviews.
