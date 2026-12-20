@@ -124,12 +124,19 @@ approved entries through T3's own tools. Outside T3 it follows the client's
 own CLI. Existing registrations stay usable under their own names, and
 registered, signed in and verified remain separate states.
 
+Observed on T3 `0.1.17`: with a project selected, Settings lists that
+project's own servers under "This project's servers", and an OAuth server
+registered there offers `Sign in`. After sign-in, a fresh T3 worktree with no
+`.mcp.json`, `.codex/config.toml` or `.agents/mcp_config.json` exposed the
+server's tools once, under a single prefix, and a read-only call succeeded
+(Claude Code `2.1.353`). Project scope is therefore the default for OAuth
+servers too.
+
 Observed on T3 `0.1.16`: a project-scoped entry (`projectId` set) works for
 a non-OAuth server such as Basic Memory, although T3's Settings UI does not
 list it. An OAuth server shows no `Sign in` at project scope; registered at
 all-projects scope (no `projectId`, after explicit owner confirmation and a
-scope warning) it offers sign-in both in Settings and in chat. Recheck this
-on later T3 versions.
+scope warning) it offers sign-in both in Settings and in chat.
 
 From a consumer root with the default submodule path, validate the file with:
 

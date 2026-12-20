@@ -69,12 +69,13 @@ Use this whenever the T3 tools are available.
    the manifest only names, such as the endpoint behind a
    `local_config_ref`.
 4. **Choose the scope.** Project scope (`projectId` set) is the default.
-   Without `projectId` the change applies environment-wide, to every project:
-   this is the all-projects scope that T3's OAuth gateway uses. Use it only
-   after explicit owner confirmation, and warn first that it affects all
-   projects in the environment. On T3 `0.1.16` an OAuth server offers no
-   sign-in at project scope, so propose all-projects scope for it from the
-   start, with that confirmation and warning; see the
+   Without `projectId` the change applies environment-wide, to every project
+   (the all-projects scope). Use it only after explicit owner confirmation,
+   and warn first that it affects all projects in the environment. OAuth
+   servers follow the same default: T3 `0.1.17` offers sign-in at project
+   scope. Only on T3 `0.1.16` or earlier, where it does not, propose
+   all-projects scope for an OAuth server from the start, with that
+   confirmation and warning; see the
    [observed scope behavior](../../../docs/mcp-requirements.md#use-with-configure-mcp).
 5. **Apply** the approved changes with `t3_mcp_server_update`, one server at
    a time, then re-read to confirm each. A remote server takes `url` (plus
